@@ -1,0 +1,9 @@
+#![dialect(Rattle)]
+
+// The equality case is a miss, including a cleared entry (deadline zero).
+#[total]
+pub fn live(deadline: u64, now: u64) -> bool
+    ensures { result ≡ ltb now deadline }
+{
+    now < deadline
+}

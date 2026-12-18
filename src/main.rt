@@ -1,0 +1,10 @@
+// Initial toolchain check. Network serving comes after the protocol and cache.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod policy;
+
+fn main() {
+    assert!(policy::live(123, 122));
+    assert!(!policy::live(123, 123));
+}

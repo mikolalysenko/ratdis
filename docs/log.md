@@ -21,3 +21,7 @@ Use Rattle's socket support, a single owner for the cache, and a bounded table w
 The scope now includes durability and scale-out. Keep the key commands unchanged. Put durability behind an explicit directory option and split the keyspace between static owners. This preserves the original volatile baseline. The [design](design.md) lists the failure assumptions, including when a shard must stop. The [proof plan](properties.md) gives each claim a name and a way to challenge it.
 
 A sandboxed Rattle compiler built and ran the upstream hello program. The logic step checked the library of AnTT definitions. Neither result verifies a cache. Redis 8.12.2 built with jemalloc from its source release. Building all three tools in one `make -C src` invocation avoided racing dependency builds in separate top-level make targets.
+
+## 2026-12-18 · Bootstrapping proof checks
+
+The small x86 development environment stopped the first standard-library contracts job at its memory limit. Use a manually dispatched public Linux build for the full proof path. It uses the upstream Bazel rules, checksums the preview inputs and caches the library build. The first executable only exercises the strict deadline predicate. Keeping it tiny isolates toolchain errors from protocol errors.
