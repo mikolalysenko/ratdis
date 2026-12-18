@@ -59,6 +59,29 @@ class Cache(unittest.TestCase):
         with Client(self.port) as witness:
             self.assertIsNone(witness.command("get", "k"))
 
+    def test_exact_input_limit_and_fragmented_pipeline(self):
+        echo = bytes(range(256)) * 31 + bytes(range(233))
+        self.assertEqual(len(frame("PING", echo)), 8192)
+        self.assertEqual(self.c.pipeline([("ping", echo), ("PING",)]), [echo, b"PONG"])
+        with Client(self.port) as other:
+            other.sock.sendall(frame("PING", echo + b"x"))
+            self.assertIsInstance(reply(other.file), Error)
+
+        rng = random.Random(41)
+        packets = []
+        expected = []
+        for i in range(200):
+            value = rng.randbytes(rng.randrange(60))
+            packets.extend([frame("SET", i, value), frame("GET", i), frame("DEL", i)])
+            expected.extend([b"OK", value, 1])
+        wire = b"".join(packets)
+        at = 0
+        while at < len(wire):
+            size = rng.randrange(1, 150)
+            self.c.sock.sendall(wire[at:at + size])
+            at += size
+        self.assertEqual([reply(self.c.file) for _ in expected], expected)
+
     def test_expiry(self):
         cmd = self.c.command
         self.assertEqual(cmd("set", "a", "old", "pX", 80), b"OK")
