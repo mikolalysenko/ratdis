@@ -2,9 +2,9 @@
 // has to decide which old entry was expired at the time of a SET.
 use crate::cache::{self, BUCKETS, Cache, MAX_KEY, MAX_VALUE, WAYS};
 use crate::policy::{self, Extent};
-use std::fs::{File, OpenOptions};
+use crate::storage::Directory;
+use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::fd::AsRawFd;
 
 pub const LIMIT: usize = 1 << 30;
@@ -16,6 +16,11 @@ pub struct Journal {
     file: File,
     synced: usize,
     pending: Vec<u8>,
+    dir: Directory,
+    tag: [u8; HEADER],
+    compact: usize,
+    threshold: usize,
+    pub compactions: u64,
 }
 
 // CRC32C (Castagnoli). Separate checks for the fixed header and the payload
@@ -131,15 +136,9 @@ fn signature(count: u8, owner: u8) -> [u8; HEADER] {
 }
 
 impl Journal {
-    pub fn open(directory: &str, init: bool, cache: &mut Cache, count: u8, owner: u8) -> io::Result<Self> {
-        let dir = File::open(directory)?;
-        if !dir.metadata()?.is_dir() { return Err(invalid()); }
-        let path = format!("{directory}/ratdis.wal");
-        let mut file = OpenOptions::new()
-            .read(true).append(true).create_new(init).mode(0o600)
-            .custom_flags(0o400000) // Linux O_NOFOLLOW
-            .open(path.as_str())?;
-        file.try_lock()?;
+    pub fn open(dir: Directory, init: bool, offline: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self> {
+        if init && dir.exists("ratdis.wal.next")? { return Err(invalid()); }
+        let mut file = dir.open("ratdis.wal", init)?;
         let meta = file.metadata()?;
         if !meta.is_file() || meta.len() > LIMIT as u64 { return Err(invalid()); }
         let length = meta.len() as usize;
@@ -157,14 +156,19 @@ impl Journal {
             if actual != tag { return Err(invalid()); }
             end = replay(&mut file, cache, length, count, owner)?;
             if end < length {
+                if offline { return Err(io::Error::new(ErrorKind::InvalidData, "incomplete journal tail")); }
                 let _ = writeln!(io::stderr(), "ratdis: discarding incomplete journal tail at byte {end}");
                 file.set_len(end as u64)?;
             }
         }
         // Also promote any complete but unacknowledged suffix to durable state.
-        file.sync_all()?;
-        dir.sync_all()?;
-        Ok(Self { file, synced: end, pending: Vec::new() })
+        if init || !offline {
+            file.sync_all()?;
+            dir.sync()?;
+            dir.discard("ratdis.wal.next", &tag)?;
+        }
+        Ok(Self { file, synced: end, pending: Vec::new(), dir, tag,
+            compact, threshold: compact, compactions: 0 })
     }
 
     // Offset, physical position, expiry (zero for DEL), two lengths, payload
@@ -232,10 +236,57 @@ impl Journal {
         true
     }
 
+    pub fn bytes(&self) -> usize { self.synced }
+
+    pub fn due(&self) -> bool {
+        self.threshold != 0 && self.synced >= self.threshold
+    }
+
+    // Only at a group boundary. An error after we begin renumbering cells
+    // stops this owner. Reopen will see either the old or the new generation.
+    pub fn compact(&mut self, cache: &mut Cache, now: u64) -> io::Result<()> {
+        if !self.pending.is_empty() { return Err(invalid()); }
+        let before = self.synced;
+        let mut next = self.dir.open("ratdis.wal.next", true)?;
+        next.write_all(&self.tag)?;
+        self.synced = HEADER;
+        for b in 0..cache.buckets.len() {
+            let bucket = &mut cache.buckets[b];
+            let mut index = bucket.len();
+            while index > 0 {
+                index -= 1;
+                if !policy::live(bucket[index].deadline, now) { bucket.remove(index); }
+            }
+            for i in 0..bucket.len() {
+                if b >= BUCKETS || i >= WAYS { return Err(invalid()); }
+                let e = &bucket[i];
+                if !self.stage(b, i, &e.key, &e.value, e.deadline) { return Err(invalid()); }
+            }
+            if self.pending.len() >= 65536 { self.drain_to(&mut next)?; }
+        }
+        self.drain_to(&mut next)?;
+        self.dir.replace(&next, "ratdis.wal.next", "ratdis.wal")?;
+        self.file = next;
+        self.compactions = self.compactions.saturating_add(1);
+        let after = self.synced;
+        // Leave room for at least half an interval of new mutations even
+        // when a small configured interval fits less than the live set.
+        self.threshold = self.compact.max(after + self.compact / 2);
+        let _ = writeln!(io::stderr(), "ratdis: compacted {before} bytes to {after}");
+        Ok(())
+    }
+
+    fn drain_to(&mut self, file: &mut File) -> io::Result<()> {
+        file.write_all(&self.pending)?;
+        self.synced += self.pending.len();
+        self.pending.clear();
+        Ok(())
+    }
+
     pub fn commit(&mut self) -> io::Result<()> {
         if !self.pending.is_empty() {
             if !policy::persist(self.file.as_raw_fd() as u32, &self.pending) {
-                return Err(ErrorKind::Other.into());
+                return Err(io::Error::new(ErrorKind::Other, "journal append or fdatasync failed"));
             }
             self.synced += self.pending.len();
             self.pending.clear();

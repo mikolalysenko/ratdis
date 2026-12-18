@@ -6,9 +6,11 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::linux;
+use std::signal::{Signal, Signals};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const CLIENTS: usize = 128;
+const STOP: usize = CLIENTS + 1;
 const OUTPUT: usize = 65536;
 const READ: u8 = 1;
 const WRITE: u8 = 4;
@@ -35,10 +37,11 @@ struct Peer {
     sent: usize,
     closing: bool,
     interest: u8,
+    active: u64,
 }
 
 impl Peer {
-    fn new(stream: TcpStream) -> Self {
+    fn new(stream: TcpStream, active: u64) -> Self {
         Self {
             stream,
             input: vec![0; INPUT],
@@ -47,14 +50,18 @@ impl Peer {
             sent: 0,
             closing: false,
             interest: READ,
+            active,
         }
     }
 
-    fn flush(&mut self) -> u8 {
+    fn flush(&mut self, now: u64) -> u8 {
         if self.sent < self.output.len() {
             match self.stream.write(&self.output[self.sent..]) {
                 Ok(0) => return CLOSE,
-                Ok(n) => self.sent += n,
+                Ok(n) => {
+                    self.sent += n;
+                    self.active = now;
+                }
                 Err(e) if transient(&e) => return WRITE,
                 Err(_) => return CLOSE,
             }
@@ -81,6 +88,7 @@ impl Peer {
 
         // A batch runs without interleaving and shares a logical clock sample.
         let now = clock.now();
+        self.active = now;
         let mut pos = 0;
         while pos < self.used && self.output.len() < OUTPUT {
             match resp::parse(&self.input[pos..self.used]) {
@@ -121,10 +129,12 @@ fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
     }
 }
 
-pub fn serve(listener: TcpListener, store: &mut Store) -> io::Result<()> {
+pub fn serve(listener: TcpListener, store: &mut Store, idle: u64) -> io::Result<()> {
+    let stop = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;
     listener.set_nonblocking(true)?;
     let epoll = linux::epoll_create1(0);
-    if epoll < 0 || !interest(epoll as u32, listener.as_raw_fd(), CLIENTS, READ, true) {
+    if epoll < 0 || !interest(epoll as u32, listener.as_raw_fd(), CLIENTS, READ, true)
+        || !interest(epoll as u32, stop.as_raw_fd(), STOP, READ, true) {
         return Err(ErrorKind::Other.into());
     }
     let ep = epoll as u32;
@@ -134,18 +144,36 @@ pub fn serve(listener: TcpListener, store: &mut Store) -> io::Result<()> {
     let clock = Clock { started: Instant::now(), epoch: epoch.as_millis() as u64 };
     let mut events = [0u8; 12 * EVENTS];
     let mut actions = [CLOSE; EVENTS];
+    let timeout = if idle == 0 { u32::MAX } else { 1000 };
+    let mut sweep = clock.epoch;
     loop {
-        let n = linux::epoll_wait(ep, &mut events, EVENTS as u32, u32::MAX);
+        if let Some(log) = &mut store.journal {
+            if log.due() { log.compact(&mut store.cache, clock.now())?; }
+        }
+        let n = linux::epoll_wait(ep, &mut events, EVENTS as u32, timeout);
         if n == -4 { continue; } // EINTR
         if n < 0 { return Err(ErrorKind::Other.into()); }
+        let now = clock.now();
+        // Check signals before taking work. Never exit between staging a
+        // group and finishing its durability barrier and first flush attempt.
+        for j in 0..n as usize {
+            if events[j * 12 + 4] as usize == STOP {
+                let _ = stop.wait()?;
+                return Ok(());
+            }
+        }
         for j in 0..n as usize {
             let token = events[j * 12 + 4] as usize;
             if token == CLIENTS {
-                if let Ok((stream, _)) = listener.accept() {
-                    if let Some(i) = peers.iter().position(|p| p.is_none()) {
-                        if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
-                            && interest(ep, stream.as_raw_fd(), i, READ, true) {
-                            peers[i] = Some(Peer::new(stream));
+                match listener.accept() {
+                    Err(e) if transient(&e) || e.kind() == ErrorKind::ConnectionAborted => {}
+                    Err(e) => return Err(e),
+                    Ok((stream, _)) => {
+                        if let Some(i) = peers.iter().position(|p| p.is_none()) {
+                            if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
+                                && interest(ep, stream.as_raw_fd(), i, READ, true) {
+                                peers[i] = Some(Peer::new(stream, now));
+                            }
                         }
                     }
                 }
@@ -164,13 +192,21 @@ pub fn serve(listener: TcpListener, store: &mut Store) -> io::Result<()> {
             let token = events[j * 12 + 4] as usize;
             if token < CLIENTS {
                 if let Some(peer) = &mut peers[token] {
-                    let next = if actions[j] == FLUSH { peer.flush() } else { actions[j] };
+                    let next = if actions[j] == FLUSH { peer.flush(now) } else { actions[j] };
                     if next == CLOSE || (next != peer.interest &&
                         !interest(ep, peer.stream.as_raw_fd(), token, next, false)) {
                         peers[token] = None;
                     } else {
                         peer.interest = next;
                     }
+                }
+            }
+        }
+        if idle != 0 && now.saturating_sub(sweep) >= 1000 {
+            sweep = now;
+            for peer in &mut peers {
+                if let Some(p) = peer {
+                    if now.saturating_sub(p.active) >= idle { *peer = None; }
                 }
             }
         }

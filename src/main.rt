@@ -8,6 +8,16 @@ mod journal;
 mod net;
 mod policy;
 mod resp;
+mod storage;
+
+pub const VERSION: &str = "0.1.0";
+const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N]
+              [--dir DIRECTORY [--init | --init-only | --check] [--compact-at-mib N]]
+       ratdis --version | --help
+
+Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
+Use a private directory (0700). Initialize once. --check validates without repair.
+Compact after 512 MiB by default. Set either limit to zero to disable it.";
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -28,6 +38,9 @@ struct Options {
     port: u16,
     directory: Option<String>,
     init: bool,
+    offline: bool,
+    compact: usize,
+    idle: u64,
     topology: cluster::Topology,
 }
 
@@ -37,11 +50,21 @@ fn options() -> Option<Options> {
     let mut directory = None;
     let mut init = false;
     let mut cluster = None;
+    let mut offline = false;
+    let mut compact = None;
+    let mut idle = None;
     while let Some(arg) = args.next() {
         if arg == "--port" && port.is_none() {
             port = Some(args.next()?.parse::<u16>().ok()?);
-        } else if arg == "--init" && !init {
-            init = true;
+        } else if (arg == "--init" || arg == "--init-only" || arg == "--check") && !init && !offline {
+            init = arg != "--check";
+            offline = arg != "--init";
+        } else if arg == "--compact-at-mib" && compact.is_none() {
+            let mib = args.next()?.parse::<usize>().ok()?;
+            if mib > 1023 { return None; }
+            compact = Some(mib * (1 << 20));
+        } else if arg == "--idle-seconds" && idle.is_none() {
+            idle = Some(args.next()?.parse::<u32>().ok()? as u64 * 1000);
         } else if arg == "--dir" && directory.is_none() {
             let path = args.next()?;
             if path.is_empty() { return None; }
@@ -55,24 +78,40 @@ fn options() -> Option<Options> {
             return None;
         }
     }
-    if init && directory.is_none() { return None; }
+    if (init || offline || compact.is_some()) && directory.is_none() { return None; }
     let port = port.unwrap_or(6380);
     let (base, count) = cluster.unwrap_or((port, 1));
     let topology = cluster::Topology::new(port, base, count)?;
-    Some(Options { port, directory, init, topology })
+    Some(Options { port, directory, init, topology, offline,
+        compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }
 
 fn run() -> io::Result<()> {
-    let Some(Options { port, directory, init, topology }) = options() else {
-        let _ = writeln!(io::stderr(), "usage: ratdis [--port PORT] [--dir DIRECTORY [--init]] [--cluster BASE COUNT]");
+    let mut flags = std::env::args().skip(1);
+    if let Some(first) = flags.next() {
+        if flags.next().is_none() {
+            if first == "--version" { return writeln!(io::stdout(), "ratdis {VERSION}"); }
+            if first == "--help" { return writeln!(io::stdout(), "{USAGE}"); }
+        }
+    }
+    let Some(Options { port, directory, init, topology, offline, compact, idle }) = options() else {
+        let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let mut cache = cache::Cache::new();
     let journal = match directory {
-        Some(dir) => Some(journal::Journal::open(dir.as_str(), init, &mut cache, topology.count, topology.owner)?),
+        Some(dir) => {
+            let state = storage::Directory::lock(dir.as_str())?;
+            let log = journal::Journal::open(state, init, offline, &mut cache, topology.count, topology.owner, compact)?;
+            if offline {
+                let bytes = log.bytes();
+                return writeln!(io::stdout(), "ratdis: journal OK ({bytes} bytes)");
+            }
+            Some(log)
+        }
         None => None,
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let mut store = command::Store { cache, journal, topology };
-    net::serve(listener, &mut store)
+    net::serve(listener, &mut store, idle)
 }

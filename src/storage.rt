@@ -1,0 +1,85 @@
+// One private, stable directory per process. Hold its lock even while a
+// generation change replaces the data file underneath its own inode lock.
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, ErrorKind, Read};
+use std::os::linux;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+const NOFOLLOW: i32 = 0o400000;
+const DIRECTORY: i32 = 0o200000;
+const NONBLOCK: i32 = 0o4000;
+
+pub struct Directory {
+    handle: File,
+    path: String,
+}
+
+fn private(meta: &Metadata) -> bool {
+    meta.mode() & 0o077 == 0 && meta.uid() as isize == linux::geteuid()
+}
+
+fn regular(meta: &Metadata) -> bool {
+    meta.is_file() && meta.nlink() == 1 && private(meta)
+}
+
+fn denied() -> io::Error {
+    io::Error::new(ErrorKind::PermissionDenied, "expected a private directory or single-link file owned by this user")
+}
+
+impl Directory {
+    pub fn lock(path: &str) -> io::Result<Self> {
+        let handle = OpenOptions::new().read(true).custom_flags(NOFOLLOW | DIRECTORY).open(path)?;
+        let meta = handle.metadata()?;
+        if !meta.is_dir() || !private(&meta) { return Err(denied()); }
+        handle.try_lock()?;
+        Ok(Self { handle, path: path.to_string() })
+    }
+
+    fn name(&self, name: &str) -> String {
+        let base = self.path.as_str();
+        format!("{base}/{name}")
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        self.handle.sync_all()
+    }
+
+    pub fn exists(&self, name: &str) -> io::Result<bool> {
+        match fs::symlink_metadata(self.name(name).as_str()) {
+            Ok(meta) if regular(&meta) => Ok(true),
+            Ok(_) => Err(denied()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn open(&self, name: &str, create: bool) -> io::Result<File> {
+        if !create && !self.exists(name)? { return Err(ErrorKind::NotFound.into()); }
+        let file = OpenOptions::new().read(true).append(true).create_new(create)
+            .mode(0o600).custom_flags(NOFOLLOW | NONBLOCK).open(self.name(name).as_str())?;
+        if !regular(&file.metadata()?) { return Err(denied()); }
+        file.try_lock()?;
+        Ok(file)
+    }
+
+    // Interrupted replacements own this reserved name. Only remove a regular
+    // private file with the expected format, including a cut within its tag.
+    pub fn discard(&self, name: &str, prefix: &[u8]) -> io::Result<()> {
+        if !self.exists(name)? { return Ok(()); }
+        let mut file = self.open(name, false)?;
+        let n = prefix.len().min(file.metadata()?.len() as usize);
+        let mut actual = vec![0u8; n];
+        file.read_exact(&mut actual)?;
+        if actual.as_slice() != &prefix[..n] { return Err(ErrorKind::InvalidData.into()); }
+        fs::remove_file(self.name(name).as_str())?;
+        self.sync()
+    }
+
+    // Failure after the rename is fatal. No future operation may be served
+    // until restart has revalidated the visible file and synced this directory.
+    pub fn replace(&self, file: &File, stage: &str, target: &str) -> io::Result<()> {
+        file.sync_all()?;
+        fs::rename(self.name(stage).as_str(), self.name(target).as_str())?;
+        self.sync()
+    }
+}

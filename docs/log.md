@@ -143,3 +143,9 @@ Started all 16 owners with even indices durable and odd indices volatile. Popula
 ## 2026-12-18 · Full journal boundary
 
 Filled a real 1 GiB journal via 262,144 SETs on an isolated tmpfs. Reads continued, updates and live deletes returned OOM and a missing delete still returned zero. The last value survived a full replay. Startup refused the journal one byte over the limit. The [optional test](../tests/full_journal.py) reproduced this in 19.97 seconds including 8.74 seconds for reopen. A memory-backed filesystem exercises byte handling and the cap. Physical disk latency and power failure need different experiments.
+
+## 2026-12-18 · Hardening the first release
+
+The [release plan](release-plan.md) adds three-voter replication and explicit deployment gates. Started an [independent compiler bootstrap](https://github.com/mikolalysenko/ratdis/actions/runs/50413072999) using only the pinned source tree, Rust and AnTT. The source recipe splits work at upstream's resumable frontend and stage 1.
+
+A durable owner now locks a private directory for its lifetime and compacts at a group boundary. It writes a new, dense log of live records, syncs it, replaces the original and syncs the directory. A replacement failure stops service. The original WAL format stays readable. Added offline initialization and validation, idle slot reclamation and handling for SIGTERM and SIGINT. The application theorem and 39 development tests passed, including an injected rename failure. Those tests are evidence for the integration. The original byte-cut theorem alone does not prove compaction.

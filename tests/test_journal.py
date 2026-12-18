@@ -24,9 +24,9 @@ def crc32c(data):
     return state ^ 0xffffffff
 
 
-def fail_sync():
-    # Applied only in this test's child before exec. All other calls, including
-    # the fsyncs at open, retain their normal behavior.
+def fail_syscall(name):
+    # Applied only in this test's child before exec. All other calls retain
+    # their normal behavior.
     lib = ctypes.CDLL("libseccomp.so.2")
     lib.seccomp_init.argtypes = [ctypes.c_uint32]
     lib.seccomp_init.restype = ctypes.c_void_p
@@ -36,14 +36,18 @@ def fail_sync():
     lib.seccomp_load.argtypes = [ctypes.c_void_p]
     lib.seccomp_release.argtypes = [ctypes.c_void_p]
     lib.seccomp_release.restype = None
-    fdatasync = lib.seccomp_syscall_resolve_name(b"fdatasync")
+    number = lib.seccomp_syscall_resolve_name(name)
     allow, error = 0x7fff0000, 0x00050000 | errno.EIO
     ctx = lib.seccomp_init(allow)
-    if not ctx or fdatasync < 0:
-        raise RuntimeError("libseccomp could not resolve fdatasync")
-    if lib.seccomp_rule_add(ctx, error, fdatasync, 0) or lib.seccomp_load(ctx):
-        raise RuntimeError("could not install sync failure rule")
+    if not ctx or number < 0:
+        raise RuntimeError(f"libseccomp could not resolve {name}")
+    if lib.seccomp_rule_add(ctx, error, number, 0) or lib.seccomp_load(ctx):
+        raise RuntimeError(f"could not install failure rule for {name}")
     lib.seccomp_release(ctx)
+
+
+def fail_sync():
+    fail_syscall(b"fdatasync")
 
 
 def cap_file_size():

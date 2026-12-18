@@ -27,7 +27,7 @@ class Capacity(unittest.TestCase):
     def test_capacity(self):
         with tempfile.TemporaryDirectory(dir=self.scratch) as directory:
             path = Path(directory) / "ratdis.wal"
-            args = ("--dir", directory)
+            args = ("--dir", directory, "--compact-at-mib", "0")
             # 16 signature bytes + 262,143 records of 4,096 bytes + 4,080.
             value = bytes(range(256)) * 15 + bytes(range(227))
             start = time.monotonic()
@@ -54,6 +54,16 @@ class Capacity(unittest.TestCase):
                                   capture_output=True, timeout=5)
             self.assertGreater(proc.returncode, 0)
             self.assertEqual(path.stat().st_size, LIMIT + 1)
+            # Restore the exact old boundary. A default restart compacts it
+            # before admitting more writes, with the same last live value.
+            with path.open("r+b") as f:
+                f.truncate(LIMIT)
+            with server("--dir", directory, startup_timeout=120) as (port, _), Client(port) as c:
+                self.assertEqual(c.command("GET", "k"), LAST)
+                self.assertEqual(path.stat().st_size, 16 + 4080)
+                self.assertEqual(c.command("SET", "k", "writable"), b"OK")
+            with server("--dir", directory) as (port, _), Client(port) as c:
+                self.assertEqual(c.command("GET", "k"), b"writable")
 
 
 if __name__ == "__main__":
