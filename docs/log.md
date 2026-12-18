@@ -1,0 +1,17 @@
+# Building ratdis
+
+## 2026-12-18 · Starting from an empty directory
+
+[Anthropic's Rattle preview](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle) targets x86-64 Linux with AVX2. Its Rust dialect can call modules in the contract language. That lets us prove specific decisions in the running program while using familiar Rust syntax for network I/O. The preview is unaudited and its [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md) matters even when a proof succeeds.
+
+The initial development machine is ARM macOS. Use an isolated x86-64 Linux workspace for compilation and measurement. The first compiler is an [unofficial bootstrap](https://github.com/aarondcarr/rattle-automata/releases/tag/build-3237c1496) for the above revision. Its binary SHA-256 is `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`. Checking this detects a damaged download. It leaves trust in the builder. Keep the compiler and the programs it builds inside a sandbox.
+
+### Before measuring
+
+Use [Redis 8.12.2](https://github.com/redis/redis/releases/tag/8.12.2) built from source with snapshots and AOF disabled. Run each server on the same CPU, serve the same RESP2 bytes on loopback, and check replies. Measure the median across at least five trials after warmup. Alternate server order. Include shallow pipelines to show what happens when round trips dominate.
+
+The primary workload will be 90% GET hits and 10% SET overwrites, 16,384 preloaded keys, 64-byte values, 16 connections, depth 128. The target is at least twice Redis's operations per second on this workload. Also measure reads and writes separately. A pipelined throughput result says little about single-request latency.
+
+### First design
+
+Use Rattle's socket support, a single owner for the cache, and a bounded table with exact key comparison. Keep validation ahead of mutation. Relative TTLs should use elapsed time, so setting the system clock back cannot extend a lease. Record the proof boundary separately from differential and randomized tests.

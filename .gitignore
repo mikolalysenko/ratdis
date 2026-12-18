@@ -1,0 +1,5 @@
+/build/
+/bazel-*
+/.bazelrc.local
+/MODULE.bazel.lock
+__pycache__/
