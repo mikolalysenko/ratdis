@@ -15,9 +15,19 @@ pub enum Fault {
 }
 
 use Fault::{Malformed, Partial};
+ghost { from native.List use take };
 
 #[inline]
-fn number(bytes: &[u8], pos: &mut usize, marker: u8, limit: usize) -> Result<usize, Fault> {
+#[total]
+fn number(bytes: &[u8], pos: &mut usize, marker: u8, limit: usize) -> Result<usize, Fault>
+    requires { limit ≤ 8192 }
+    ensures {
+        elim result [
+            Ok n ↦ (n ≤ limit) × specs.Header bytes.now marker pos.old pos.new n
+          | Err _ ↦ pos.new ≡ pos.old
+        ]
+    }
+{
     let mut i = *pos;
     if i >= bytes.len() { return Err(Partial); }
     if bytes[i] != marker { return Err(Malformed); }
@@ -33,7 +43,7 @@ fn number(bytes: &[u8], pos: &mut usize, marker: u8, limit: usize) -> Result<usi
             *pos = i + 2;
             return Ok(n);
         }
-        if c < b'0' || c > b'9' || (i != start && n == 0) { return Err(Malformed); }
+        if i - start >= 4 || c < b'0' || c > b'9' || (i != start && n == 0) { return Err(Malformed); }
         // n <= INPUT before every step, including on arbitrarily long digit runs.
         n = n * 10 + (c - b'0') as usize;
         if n > limit { return Err(Malformed); }
@@ -42,7 +52,18 @@ fn number(bytes: &[u8], pos: &mut usize, marker: u8, limit: usize) -> Result<usi
     Err(Partial)
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault> {
+#[total]
+pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
+    ensures {
+        elim result [
+            Ok frame ↦ (1 ≤ frame.count) × (frame.count ≤ 5)
+                × (4 + 6 * frame.count ≤ frame.used)
+                × (frame.used ≤ length bytes.now) × (frame.used ≤ 8192)
+                × specs.Prefix bytes.now frame.count (take frame.count frame.args) frame.count frame.used
+          | Err _ ↦ ⊤
+        ]
+    }
+{
     let mut pos = 0;
     let count = number(bytes, &mut pos, b'*', ARGS)?;
     if count == 0 { return Err(Malformed); }

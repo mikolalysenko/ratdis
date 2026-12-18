@@ -71,3 +71,9 @@ The application theorem passed and seven deliberately broken versions were rejec
 Replaced the high-level write and sync pair with one small function whose IO contract observes the Linux calls directly. A successful result entails a write of the exact bytes, the full byte count returned and a successful fdatasync on the same descriptor, in that order. Any short write now stops the owner immediately. Removing the sync or accepting a short write fails the IO proof.
 
 Both append and replay now call the same checked record-length function. It rejects invalid metadata or over-limit lengths before classifying a short body as incomplete. A complete record advances 28–4,636 bytes without passing the end. Accepting one byte too few or ignoring the validity flag failed the proofs. The checks of the header bytes themselves, the publication point in the event loop, and the storage device's persistence behavior are separate obligations.
+
+## 2026-12-18 · From a buffer to a valid request
+
+The parser now has totality proofs and a specification of successful parses. A length starts with the requested marker, contains one to four canonical ASCII digits and ends in CRLF. Its value agrees with a separate recursive decimal definition. A successful request consumes 10–8,192 bytes, with a positive array count of at most five and exactly that many consecutive bulk strings. The proof relates each borrowed slice to its declared payload and each boundary to the end of the previous field.
+
+Changing the decimal multiplier to 11, returning zero bytes consumed, and including the wire header in an argument all failed their respective proofs. The success implication leaves completeness and the distinction between partial and malformed input to further work. All 19 integration tests passed with these checks in place.

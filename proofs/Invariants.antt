@@ -1,11 +1,12 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.ratdis.crate.given use policy-probe-given
+from Rattle.ratdis.crate.given use policy-probe-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs use Digits, Prefix
 from RattleGenerated.Prelude use
-    Some, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from native.List use get_elem?
+    Some, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, take
 
 abbrev pub policy-probe {𝓁} : policy-probe-given {𝓁, _}
 policy-probe = record {
@@ -18,4 +19,24 @@ policy-probe = record {
     × ((j : ℕ) (e : cache-Entry) → j < now.i → get_elem? now.entries.now j ≡ Some e →
         now.now < e.deadline → e.key ≢ now.key.now);
   loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub resp-number {𝓁} : resp-number-given {𝓁, _}
+resp-number = record {
+  loop-i = λ now.
+    (now.pos ≡ now.args.pos) × (now.start ≡ now.pos.old + 1)
+    × (now.start ≤ now.i) × (now.i ≤ now.start + 4)
+    × (now.i ≤ length now.bytes.now) × (now.n ≤ now.limit)
+    × (get_elem? now.bytes.now now.pos.old ≡ Some now.marker)
+    × Digits now.bytes.now now.start now.i now.n;
+  loop-i-measure = λ now. now.start + 4 - now.i;
+}
+
+abbrev pub resp-parse {𝓁} : resp-parse-given {𝓁, _}
+resp-parse = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (now.count ≤ 5) × (1 ≤ now.count)
+    × (4 + 6 * now.i ≤ now.pos) × (now.pos ≤ 8192) × (now.pos ≤ length now.bytes.now)
+    × Prefix now.bytes.now now.count (take now.i now.args-2) now.i now.pos;
+  loop-i-measure = λ now. 5 - now.i;
 }

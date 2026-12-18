@@ -1,4 +1,5 @@
 """Negative controls for the contracts, run after a successful proof build."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -6,17 +7,20 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
-    ("extent", "if end > available {", "if end > available + 1 {"),
-    ("extent", "if !valid || at < HEADER", "if at < HEADER"),
-    ("persist-io", "std::os::linux::fdatasync(fd) == 0", "true"),
-    ("persist-io", "n as usize != batch.len()", "n as usize > batch.len()"),
-    ("live", "now < deadline\n}", "now <= deadline\n}"),
-    ("owner", "(s / 4096) as u8", "(s / 8192) as u8"),
-    ("probe", "e.key.as_slice() == key", "e.key.len() == key.len()"),
-    ("probe", "i < WAYS {", "i <= WAYS {"),
-    ("deadline", "delta = amount * 1000;", "delta = amount * 100;"),
-    ("install", "e.value.extend_from_slice(value);", "e.value.extend_from_slice(key);"),
-    ("erase", "entries[i].deadline = 0;", "entries[i].deadline = 1;"),
+    ("resp-number", "n = n * 10", "n = n * 11"),
+    ("resp-parse", "count, used: pos", "count, used: 0"),
+    ("resp-parse", "&bytes[pos..end]", "&bytes[..end]"),
+    ("policy-extent", "if end > available {", "if end > available + 1 {"),
+    ("policy-extent", "if !valid || at < HEADER", "if at < HEADER"),
+    ("policy-persist-io", "std::os::linux::fdatasync(fd) == 0", "true"),
+    ("policy-persist-io", "n as usize != batch.len()", "n as usize > batch.len()"),
+    ("policy-live", "now < deadline\n}", "now <= deadline\n}"),
+    ("policy-owner", "(s / 4096) as u8", "(s / 8192) as u8"),
+    ("policy-probe", "e.key.as_slice() == key", "e.key.len() == key.len()"),
+    ("policy-probe", "i < WAYS {", "i <= WAYS {"),
+    ("policy-deadline", "delta = amount * 1000;", "delta = amount * 100;"),
+    ("policy-install", "e.value.extend_from_slice(value);", "e.value.extend_from_slice(key);"),
+    ("policy-erase", "entries[i].deadline = 0;", "entries[i].deadline = 1;"),
 ]
 
 
@@ -27,14 +31,15 @@ def challenge(run, source, scratch):
             if (source / name).is_dir():
                 shutil.copytree(source / name, package / name)
         shutil.copy(source / "BUILD.bazel", package)
-        policy = package / "src" / "policy.rt"
-        clean = policy.read_text()
         for fn, old, wrong in BUGS:
+            path = package / "src" / (fn.split("-")[0] + ".rt")
+            clean = path.read_text()
             if clean.count(old) != 1:
                 raise SystemExit(f"stale negative control: {old!r}")
-            policy.write_text(clean.replace(old, wrong))
+            path.write_text(clean.replace(old, wrong))
             result = run(package)
-            expected = f"error: `policy-{fn}` has goals"
+            path.write_text(clean)
+            expected = f"error: `{fn}` has goals"
             if result.returncode == 0 or expected not in result.stdout:
                 print(result.stdout[-3000:])
                 raise SystemExit(f"missing rejection for {fn}: {wrong!r}")
@@ -42,7 +47,10 @@ def challenge(run, source, scratch):
 
 
 def bazel(package):
-    return subprocess.run(["bazel", "build", "--color=no", "--jobs=2",
+    flags = []
+    if cache := os.environ.get("RATDIS_BAZEL_CACHE"):
+        flags.append(f"--disk_cache={cache}")
+    return subprocess.run(["bazel", "build", "--color=no", "--jobs=2", *flags,
                            f"//{package.name}:ratdis"],
                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
