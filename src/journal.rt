@@ -52,12 +52,12 @@ fn signature(count: u8, owner: u8) -> [u8; HEADER] {
 }
 
 impl Journal {
-    pub fn open(directory: &str, cache: &mut Cache, count: u8, owner: u8) -> io::Result<Self> {
+    pub fn open(directory: &str, init: bool, cache: &mut Cache, count: u8, owner: u8) -> io::Result<Self> {
         let dir = File::open(directory)?;
         if !dir.metadata()?.is_dir() { return Err(invalid()); }
         let path = format!("{directory}/ratdis.wal");
         let mut file = OpenOptions::new()
-            .read(true).append(true).create(true).mode(0o600)
+            .read(true).append(true).create_new(init).mode(0o600)
             .custom_flags(0o400000) // Linux O_NOFOLLOW
             .open(path.as_str())?;
         file.try_lock()?;
@@ -66,10 +66,13 @@ impl Journal {
         let length = meta.len() as usize;
         let tag = signature(count, owner);
         let end;
-        if length == 0 {
+        // Creation is explicit and exclusive. A restart must never turn a
+        // missing volume or a truncated signature into a new empty cache.
+        if init {
             file.write_all(&tag)?;
             end = HEADER;
         } else {
+            if length < HEADER { return Err(invalid()); }
             let mut actual = [0u8; HEADER];
             file.read_exact(&mut actual)?;
             if actual != tag { return Err(invalid()); }

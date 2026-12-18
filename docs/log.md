@@ -77,3 +77,7 @@ Both append and replay now call the same checked record-length function. It reje
 The parser now has totality proofs and a specification of successful parses. A length starts with the requested marker, contains one to four canonical ASCII digits and ends in CRLF. Its value agrees with a separate recursive decimal definition. A successful request consumes 10–8,192 bytes, with a positive array count of at most five and exactly that many consecutive bulk strings. The proof relates each borrowed slice to its declared payload and each boundary to the end of the previous field.
 
 Changing the decimal multiplier to 11, returning zero bytes consumed, and including the wire header in an argument all failed their respective proofs. The success implication leaves completeness and the distinction between partial and malformed input to further work. All 19 integration tests passed with these checks in place.
+
+## 2026-12-18 · Separating initialization from recovery
+
+An open-or-create policy can hide a missing volume. Durable first boot now requires `--dir DIRECTORY --init`, using exclusive creation. Ordinary restarts refuse missing or empty journals, and a second initialization cannot overwrite a journal. Test 20 covers loss of the file, partial signatures and successful restoration. A correctly formed but stale backup still requires the operator to know which volume and generation are current.

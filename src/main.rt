@@ -27,6 +27,7 @@ fn main() -> ExitCode {
 struct Options {
     port: u16,
     directory: Option<String>,
+    init: bool,
     topology: cluster::Topology,
 }
 
@@ -34,10 +35,13 @@ fn options() -> Option<Options> {
     let mut args = std::env::args().skip(1);
     let mut port = None;
     let mut directory = None;
+    let mut init = false;
     let mut cluster = None;
     while let Some(arg) = args.next() {
         if arg == "--port" && port.is_none() {
             port = Some(args.next()?.parse::<u16>().ok()?);
+        } else if arg == "--init" && !init {
+            init = true;
         } else if arg == "--dir" && directory.is_none() {
             let path = args.next()?;
             if path.is_empty() { return None; }
@@ -51,20 +55,21 @@ fn options() -> Option<Options> {
             return None;
         }
     }
+    if init && directory.is_none() { return None; }
     let port = port.unwrap_or(6380);
     let (base, count) = cluster.unwrap_or((port, 1));
     let topology = cluster::Topology::new(port, base, count)?;
-    Some(Options { port, directory, topology })
+    Some(Options { port, directory, init, topology })
 }
 
 fn run() -> io::Result<()> {
-    let Some(Options { port, directory, topology }) = options() else {
-        let _ = writeln!(io::stderr(), "usage: ratdis [--port PORT] [--dir DIRECTORY] [--cluster BASE COUNT]");
+    let Some(Options { port, directory, init, topology }) = options() else {
+        let _ = writeln!(io::stderr(), "usage: ratdis [--port PORT] [--dir DIRECTORY [--init]] [--cluster BASE COUNT]");
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let mut cache = cache::Cache::new();
     let journal = match directory {
-        Some(dir) => Some(journal::Journal::open(dir.as_str(), &mut cache, topology.count, topology.owner)?),
+        Some(dir) => Some(journal::Journal::open(dir.as_str(), init, &mut cache, topology.count, topology.owner)?),
         None => None,
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;

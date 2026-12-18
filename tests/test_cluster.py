@@ -91,7 +91,7 @@ class Cluster(unittest.TestCase):
         opts = ["--cluster", str(base), "2"]
         with tempfile.TemporaryDirectory() as directory, server(*opts, port=base), Client(base) as a:
             self.assertEqual(a.command("SET", "bar", "healthy"), b"OK")
-            with server(*opts, "--dir", directory, port=base + 1), Client(base + 1) as b:
+            with server(*opts, "--dir", directory, "--init", port=base + 1), Client(base + 1) as b:
                 self.assertEqual(b.command("SET", "foo", "survives"), b"OK")
                 journal = Path(directory) / "ratdis.wal"
                 saved = journal.read_bytes()
@@ -112,7 +112,7 @@ class Cluster(unittest.TestCase):
                 self.assertEqual(a.command("GET", "bar"), b"healthy")
 
     def test_invalid_configurations(self):
-        invalid = [("--port", "0"), ("--port", "65536"), ("--dir",),
+        invalid = [("--port", "0"), ("--port", "65536"), ("--dir",), ("--init",), ("--init", "--init"),
                    ("--port", "7777", "--port", "7777"),
                    ("--cluster", "6380", "3"), ("--cluster", "6380", "1"),
                    ("--cluster", "6381", "4"), ("--port", "65535", "--cluster", "65535", "2")]

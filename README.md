@@ -4,7 +4,16 @@ A minimal Redis-compatible cache in [Rattle](https://github.com/anthropics/rattl
 
 The server speaks binary RESP2 over loopback TCP. It handles pipelines, `GET`, `SET` with optional `EX` or `PX`, single-key `DEL` and `PING`. It rejects writes to a full bucket instead of evicting a live key.
 
-Volatile by default. Add `--dir /path/to/private/directory` to sync a write-ahead journal before replying. Create a separate directory per process. The log holds plaintext, has a 1 GiB cap and has no compaction. See the [restart contract](docs/design.md#restart-and-acknowledgement).
+Volatile by default. For a durable owner, create a private directory and use `--init` **once**. Restart without it. Creation fails if the journal exists, and recovery fails if it is missing.
+
+```sh
+mkdir -m 700 state
+bazel-bin/ratdis --dir state --init    # first start
+# after stopping the server
+bazel-bin/ratdis --dir state           # every restart
+```
+
+Each process needs its own directory. The owner syncs the journal before replying. The log holds plaintext, has a 1 GiB cap and has no compaction. See the [restart contract](docs/design.md#restart-and-acknowledgement).
 
 ## Static shards
 

@@ -107,7 +107,7 @@ def measure(name, binary, cpu, clients, preload, batches, repeats, durable):
             if durable:
                 argv += ["--appendfsync", "always", "--auto-aof-rewrite-percentage", "0"]
         elif durable:
-            argv += ["--dir", directory]
+            argv += ["--dir", directory, "--init"]
         proc = stack.enter_context(running(argv, port, cwd=directory,
                                            preexec_fn=lambda: os.sched_setaffinity(0, {cpu})))
         sockets = []

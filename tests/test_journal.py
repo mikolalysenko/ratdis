@@ -19,6 +19,7 @@ class Journal(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.args = ["--dir", self.directory]
+        self.create = [*self.args, "--init"]
         self.path = Path(self.directory) / "ratdis.wal"
 
     def refuse(self, *extra):
@@ -29,7 +30,7 @@ class Journal(unittest.TestCase):
         self.assertTrue(result.stderr)
 
     def test_crash_binary_overwrite_delete_and_deadline(self):
-        with server(*self.args) as (port, proc), Client(port) as client:
+        with server(*self.create) as (port, proc), Client(port) as client:
             answers = client.pipeline([
                 ("set", b"", b"x"), ("set", b"", b"\0\r\n"),
                 ("set", "b", "remove"), ("del", "b"),
@@ -47,7 +48,7 @@ class Journal(unittest.TestCase):
             self.assertEqual(client.command("GET", b""), b"fresh")
 
     def test_every_cut_of_tail(self):
-        with server(*self.args) as (port, _), Client(port) as client:
+        with server(*self.create) as (port, _), Client(port) as client:
             self.assertEqual(client.command("SET", "k", "before"), b"OK")
             prev = self.path.read_bytes()
             self.assertEqual(client.command("SET", "k", "after"), b"OK")
@@ -64,7 +65,7 @@ class Journal(unittest.TestCase):
             self.assertEqual(client.command("GET", "k"), b"resumed")
 
     def test_complete_corruption_fails_closed(self):
-        with server(*self.args) as (port, _), Client(port) as client:
+        with server(*self.create) as (port, _), Client(port) as client:
             self.assertEqual(client.command("SET", "key", "value"), b"OK")
         full = self.path.read_bytes()
         for i in range(len(full)):
@@ -76,7 +77,7 @@ class Journal(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), damaged)
 
     def test_record_reordering_is_not_a_torn_append(self):
-        with server(*self.args) as (port, _), Client(port) as client:
+        with server(*self.create) as (port, _), Client(port) as client:
             before = self.path.read_bytes()
             self.assertEqual(client.command("SET", "k", "one"), b"OK")
             middle = self.path.read_bytes()
@@ -85,8 +86,25 @@ class Journal(unittest.TestCase):
         self.path.write_bytes(before + full[len(middle):] + middle[len(before):])
         self.refuse()
 
+    def test_restart_needs_the_original_log(self):
+        self.refuse()
+        self.assertFalse(self.path.exists())
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "k", "saved"), b"OK")
+        original = self.path.read_bytes()
+        self.refuse("--init")
+        self.assertEqual(self.path.read_bytes(), original)
+        for size in (0, 1, 15):
+            self.path.write_bytes(original[:size])
+            self.refuse()
+            self.refuse("--init")
+            self.assertEqual(self.path.read_bytes(), original[:size])
+        self.path.write_bytes(original)
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertEqual(c.command("GET", "k"), b"saved")
+
     def test_lock_and_symlink(self):
-        with server(*self.args) as (port, _), Client(port) as client:
+        with server(*self.create) as (port, _), Client(port) as client:
             self.refuse()
             self.assertEqual(client.command("PING"), b"PONG")
         real = self.path.with_suffix(".real")
@@ -96,7 +114,7 @@ class Journal(unittest.TestCase):
 
     def test_short_write_no_acknowledgement(self):
         port = port_number()
-        argv = [SERVER, "--port", str(port), *self.args]
+        argv = [SERVER, "--port", str(port), *self.create]
         with running(argv, port, preexec_fn=cap_file_size) as proc, Client(port) as c:
             c.sock.sendall(frame("SET", "k", "uncommitted") + frame("GET", "k"))
             self.assertEqual(c.file.read(1), b"")

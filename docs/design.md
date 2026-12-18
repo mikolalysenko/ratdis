@@ -5,11 +5,11 @@ This is the contract to build against. [Proof and test obligations](properties.m
 ## Interface first
 
 ```text
-ratdis [--port PORT] [--dir DIRECTORY] [--cluster BASE COUNT]
+ratdis [--port PORT] [--dir DIRECTORY [--init]] [--cluster BASE COUNT]
 ```
 
 * Listen on IPv4 loopback, default port 6380. Serve binary [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Use only with trusted local clients.
-* With no directory, start empty. With `--dir`, require an existing private directory on a local filesystem. Lock, recover and sync `ratdis.wal` before accepting clients. Give every shard its own directory.
+* With no directory, start empty. With `--dir`, require an existing private directory on a local filesystem. Use `--init` once to create `ratdis.wal` exclusively. Omit it on restart to require an existing journal. Lock, recover and sync the file before accepting clients. Give every shard its own directory.
 * `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count must be 2, 4, 8 or 16. Reject invalid options, an overflowing port range or a port outside that range.
 * There is one database. No inline commands, RESP3, transactions, background replication, eviction of live keys, or non-string data types.
 
@@ -84,4 +84,4 @@ This scales across local processes, with independent capacity per shard. For rem
 | 24 | 4 | CRC32C of header bytes 0–23 |
 | 28 | K + V | Exact key then value |
 
-A new empty file gets a signature. A partial nonempty file signature requires operator intervention. On replay an incomplete final record is distinguishable from a corrupted complete record under the stated crash model. CRC32C is the reflected Castagnoli variant with all-one initialization and final inversion. The journal contains plaintext keys and values, including old, expired and deleted values. Protect the directory and backups accordingly.
+Only explicit initialization creates the file and writes a signature. A missing file or a short signature, including a zero-length file, stops a restart. Check the mount before attempting repair. On replay an incomplete final record is distinguishable from a corrupted complete record under the stated crash model. CRC32C is the reflected Castagnoli variant with all-one initialization and final inversion. The journal contains plaintext keys and values, including old, expired and deleted values. Protect the directory and backups accordingly.
