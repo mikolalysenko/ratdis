@@ -1,0 +1,70 @@
+# ratdis v0 design
+
+This is the contract to build against. [Proof and test obligations](properties.md) track evidence separately. The goal is a cache in front of an authoritative store. An application must tolerate a cold cache. The optional durable mode gives a stronger restart contract for the same four data commands.
+
+## Interface first
+
+```text
+ratdis [--port PORT] [--dir DIRECTORY] [--cluster BASE COUNT]
+```
+
+* Listen on IPv4 loopback, default port 6380. Serve binary [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Use only with trusted local clients.
+* With no directory, start empty. With `--dir`, require an existing private directory on a local filesystem. Lock, recover and sync `ratdis.wal` before accepting clients. Give every shard its own directory.
+* `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count must be 2, 4, 8 or 16. Reject invalid options, an overflowing port range or a port outside that range.
+* There is one database. No inline commands, RESP3, transactions, background replication, eviction of live keys, or non-string data types.
+
+### Wire behavior
+
+Accept arrays of 1–5 non-null bulk strings. Use canonical, unsigned decimal lengths and exact CRLF delimiters. Match command and option names case-insensitively in ASCII. Empty keys, empty values, embedded NULs and CRLF in payloads are valid. Requests can span reads. Replies to pipelined commands preserve order.
+
+| Request | Success | Other result |
+| --- | --- | --- |
+| `PING` or `PING message` | `+PONG` or bulk echo | Wrong arity gives an error |
+| `GET key` | Bulk string | Missing or expired gives `$-1` |
+| `SET key value [EX seconds \| PX milliseconds]` | `+OK`, replacing the old value and TTL | Invalid TTL, syntax or capacity gives an error without mutation |
+| `DEL key` | `:1` when live | `:0` when absent or expired |
+| `CLUSTER SLOTS` | Static range and primary endpoint per shard | Disabled on a standalone server |
+
+For example, sending `*2\r\n$3\r\nGET\r\n$1\r\nk\r\n` after setting `k` to the empty value returns `$0\r\n\r\n`. Missing returns `$-1\r\n`.
+
+Reject malformed lengths, bad framing and frames outside parser limits with a protocol error and close that connection. Drop a partial frame on EOF. Keep a connection usable after a well-framed unsupported command, a bad argument, a redirect or a capacity error. Finish all earlier valid commands in either case. A client that disconnects after sending a complete request must allow for its execution.
+
+## State and resource limits
+
+Each command runs to completion against the shard's single state owner. A read observes the most recent preceding successful write for that exact byte key unless deleted or expired. Use a monotonic elapsed clock in the process, anchored to Unix milliseconds for restart. A key with a deadline is live strictly before the deadline. Accept only positive integral TTLs with checked unit conversion and addition. A plain SET removes the old TTL.
+
+| Limit per shard | Value | Consequence |
+| --- | ---: | --- |
+| Clients | 128 | Refuse excess connections |
+| Buffered request bytes per client | 8,192 | Never allocate from a declared wire length |
+| Key / value bytes | 512 / 4,096 | Larger items are outside the interface |
+| Buckets × ways | 4,096 × 16 | At most 65,536 records and 288 MiB of logical key/value bytes |
+| Output per client | 64 KiB plus one bounded reply | Pause input until queued output drains |
+| Journal | 1 GiB | Reject mutations that would exceed the limit |
+
+Use fixed-size buckets and full-key equality. Hashes only select candidates. Overwrite an existing key before considering a free or expired position. If every position in that bucket holds another live key, reply `-OOM`, even if other buckets have space. This trades occupancy for bounded work and protects previously acknowledged entries. A slow reader cannot create an unbounded reply queue. Bounds on payload exclude allocator slack, socket buffers, stacks, code and runtime overhead.
+
+## Restart and acknowledgement
+
+1. Validate framing, arguments, ownership and capacity before deciding a mutation. Represent mutations as position replacements or clears. Record the position so replay never chooses victims based on a later clock.
+2. In durable mode, append versioned, length-bounded records with order information, absolute expiry, a protected header and a payload checksum. Batch adjacent commands from one connection. An update may be staged in memory only while no other connection can observe it.
+3. Sync appended bytes before releasing **any** replies that can observe them. Sync the parent directory on creation as well. A write or sync failure halts service without acknowledging the batch. A client timeout is ambiguous, since a synced command may have lost its reply.
+4. Replay in order under an exclusive file lock before serving. Only an incomplete final append may be truncated to the last complete boundary. Sync the repair. Refuse corrupt complete records, gaps, invalid sizes, incompatible shard identity and unsupported versions. Preserve the file on detected corruption. Never renew a TTL on replay.
+
+The crash model assumes one writer, intact synced bytes, a possible prefix of later appends, and a filesystem and device that honor [Linux sync semantics](https://man7.org/linux/man-pages/man2/fsync.2.html). Expiry across restarts assumes a trustworthy wall clock. Checksums detect accidental damage with limited coverage. They cannot detect deletion of an entire valid suffix, authenticate hostile edits or repair lost media. The MVP omits automatic compaction. A full journal requires an operator to stop and archive the shard and explicitly start cold or restore from the authoritative store.
+
+## Availability and routing
+
+Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Hash the first nonempty brace pair only if the first opening brace has a nonempty matching tag. Otherwise hash the whole key. Compute CRC16/XMODEM modulo 16,384. Partition the slot space into equal contiguous ranges. A request to the wrong shard gets `-MOVED slot 127.0.0.1:port` without executing there. Clients can cache the static map. There is no proxy hop or peer traffic on the data path.
+
+| Assumption or failure | What stays available | Recovery and guarantees |
+| --- | --- | --- |
+| All assigned owners up, identical map | Every slot | Per-key ordering on its single owner. No cross-shard ordering. |
+| A reader stalls or sends bad frames | Other connections with free capacity | Backpressure or disconnect only that peer. Resource exhaustion can still deny new clients. |
+| Volatile owner crashes | Reachable owners' slots | Restart empty. The application refills from its source of truth. |
+| Durable owner crashes, volume intact | Other owners while it replays | Restart the same owner on the same volume. The recovered prefix includes every acknowledged mutation. Later valid mutations may also survive. |
+| Client cannot reach an owner | Only slots whose owners it reaches | Retry that owner or bypass the cache. Never treat a timeout as a miss or let another shard accept the write. |
+| Disk sync fails, checksum fails, or storage is lost | Unaffected owners | Stop the affected shard. Repair or restore from a trusted copy, or explicitly abandon the cache. A single disk cannot guarantee survival of media loss. |
+| Owners disagree on the map or two writers claim a slot | No consistency guarantee for those slots | Fence the old deployment. Change membership offline and repopulate. |
+
+This scales across local processes, with independent capacity per shard. For remote placement, each client would need the same loopback-to-owner mapping over trusted tunnels. There is no discovery of failures, live resharding or automatic failover. For a future replicated profile, a group of 2f+1 voters per shard would need f+1 durable votes, a fenced leader and a read barrier. A minority must refuse operations. Serving stale replicas during partitions would require a separate, weaker API.
