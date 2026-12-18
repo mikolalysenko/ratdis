@@ -66,14 +66,14 @@ impl Peer {
         else { READ }
     }
 
-    fn service(&mut self, store: &mut Store, clock: &Clock) -> u8 {
-        if self.sent < self.output.len() { return self.flush(); }
+    fn service(&mut self, store: &mut Store, clock: &Clock) -> io::Result<u8> {
+        if self.sent < self.output.len() { return Ok(self.flush()); }
         if self.interest == READ {
             match self.stream.read(&mut self.input[self.used..]) {
-                Ok(0) => return CLOSE,
+                Ok(0) => return Ok(CLOSE),
                 Ok(n) => self.used += n,
-                Err(e) if transient(&e) => return READ,
-                Err(_) => return CLOSE,
+                Err(e) if transient(&e) => return Ok(READ),
+                Err(_) => return Ok(CLOSE),
             }
         }
 
@@ -98,7 +98,10 @@ impl Peer {
             self.input.copy_within(pos..self.used, 0);
         }
         self.used -= pos;
-        self.flush()
+        // No reply (including a dependent read) or other peer may observe
+        // staged writes before sync. On storage error, propagate out of serve.
+        if let Some(log) = &mut store.journal { log.commit()?; }
+        Ok(self.flush())
     }
 }
 
@@ -148,7 +151,7 @@ pub fn serve(listener: TcpListener, store: &mut Store) -> io::Result<()> {
                 }
             } else if token < CLIENTS {
                 if let Some(peer) = &mut peers[token] {
-                    let next = peer.service(store, &clock);
+                    let next = peer.service(store, &clock)?;
                     if next == CLOSE || (next != peer.interest &&
                         !interest(ep, peer.stream.as_raw_fd(), token, next, false)) {
                         peers[token] = None;

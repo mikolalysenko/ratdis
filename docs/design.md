@@ -68,3 +68,20 @@ Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/refere
 | Owners disagree on the map or two writers claim a slot | No consistency guarantee for those slots | Fence the old deployment. Change membership offline and repopulate. |
 
 This scales across local processes, with independent capacity per shard. For remote placement, each client would need the same loopback-to-owner mapping over trusted tunnels. There is no discovery of failures, live resharding or automatic failover. For a future replicated profile, a group of 2f+1 voters per shard would need f+1 durable votes, a fenced leader and a read barrier. A minority must refuse operations. Serving stale replicas during partitions would require a separate, weaker API.
+
+## Journal v1 layout
+
+`RATDIS01` files begin with a 16-byte signature. All integers use little-endian order. The signature consists of the eight magic bytes, the shard count and zero-based owner index as single bytes, one byte each for ways and log₂(bucket count), then a CRC32C over the first 12 bytes. A standalone owner uses (1, 0). Each following record has a 28-byte header and two variable-length byte strings.
+
+| Offset | Size | Meaning |
+| ---: | ---: | --- |
+| 0 | 4 | Record's absolute byte offset in the file |
+| 4 | 4 | Bucket number × 16 + position within the bucket |
+| 8 | 8 | Deadline in Unix ms. Zero clears a slot, UINT64_MAX removes expiry. |
+| 16 | 2 | Key length K |
+| 18 | 2 | Value length V, zero for DEL |
+| 20 | 4 | CRC32C of the K + V payload bytes |
+| 24 | 4 | CRC32C of header bytes 0–23 |
+| 28 | K + V | Exact key then value |
+
+A new empty file gets a signature. A partial nonempty file signature requires operator intervention. On replay an incomplete final record is distinguishable from a corrupted complete record under the stated crash model. CRC32C is the reflected Castagnoli variant with all-one initialization and final inversion. The journal contains plaintext keys and values, including old, expired and deleted values. Protect the directory and backups accordingly.

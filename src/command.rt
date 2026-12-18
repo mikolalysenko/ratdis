@@ -1,4 +1,5 @@
 use crate::cache::{self, Cache, MAX_KEY, MAX_VALUE, WAYS};
+use crate::journal::Journal;
 use crate::resp::{self, Frame};
 
 const BAD: &[u8] = b"-ERR syntax error\r\n";
@@ -22,6 +23,7 @@ fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64> {
 
 pub struct Store {
     pub cache: Cache,
+    pub journal: Option<Journal>,
 }
 
 impl Store {
@@ -74,6 +76,12 @@ impl Store {
             else { out.extend_from_slice(MISS); }
         } else if del {
             if hit {
+                if let Some(log) = &mut self.journal {
+                    if !log.stage(b, i, key, b"", 0) {
+                        out.extend_from_slice(b"-OOM journal full\r\n");
+                        return;
+                    }
+                }
                 self.cache.buckets[b][i].deadline = 0;
                 out.extend_from_slice(b":1\r\n");
             } else {
@@ -82,6 +90,12 @@ impl Store {
         } else if i == WAYS {
             out.extend_from_slice(b"-OOM bucket full\r\n");
         } else {
+            if let Some(log) = &mut self.journal {
+                if !log.stage(b, i, key, args[2], deadline) {
+                    out.extend_from_slice(b"-OOM journal full\r\n");
+                    return;
+                }
+            }
             self.cache.replace(b, i, key, args[2], deadline);
             out.extend_from_slice(OK);
         }

@@ -74,9 +74,9 @@ def port_number():
 
 
 @contextlib.contextmanager
-def running(argv, port, *, cwd=None):
+def running(argv, port, *, cwd=None, preexec_fn=None):
     with tempfile.TemporaryFile() as log:
-        proc = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=log)
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=log, preexec_fn=preexec_fn)
         try:
             deadline = time.monotonic() + 12
             while proc.poll() is None and time.monotonic() < deadline:

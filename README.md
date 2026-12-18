@@ -2,7 +2,9 @@
 
 A minimal Redis-compatible cache in [Rattle](https://github.com/anthropics/rattle), for x86-64 Linux with AVX2. Research experiment for trusted local clients.
 
-The volatile server speaks binary RESP2 over loopback TCP. It handles pipelines, `GET`, `SET` with optional `EX` or `PX`, single-key `DEL` and `PING`. It rejects writes to a full bucket instead of evicting a live key.
+The server speaks binary RESP2 over loopback TCP. It handles pipelines, `GET`, `SET` with optional `EX` or `PX`, single-key `DEL` and `PING`. It rejects writes to a full bucket instead of evicting a live key.
+
+Volatile by default. Add `--dir /path/to/private/directory` to sync a write-ahead journal before replying. Create a separate directory per process. The log holds plaintext, has a 1 GiB cap and has no compaction. See the [restart contract](docs/design.md#restart-and-acknowledgement).
 
 ## Development
 
@@ -20,7 +22,7 @@ redis-cli -p 6380 GET greeting
 
 ## Goals and progress
 
-* [Interface and fault model](docs/design.md) defines the limits, journal design and sharding plan. Journal and cluster support are pending.
+* [Interface and fault model](docs/design.md) defines the limits, journal design and sharding plan. Static cluster support is pending.
 * [Proof plan](docs/properties.md) separates properties to check in Rattle from experiments and measurements.
 * [Build log](docs/log.md) records the work, including the 2× Redis throughput target chosen before tuning. No speed claim yet.
 

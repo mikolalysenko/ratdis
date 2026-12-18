@@ -37,3 +37,9 @@ The isolated development build used `make dev`, which explicitly skips proofs. S
 Nine tests passed on the first volatile build. The reference test issued 10,000 deterministic mixed commands against ratdis and a clean Redis 8.12.2. Other tests covered byte splits, rejected TTLs, empty and binary strings, maximum payloads, 16 deliberate bucket collisions, and a client that pauses while receiving about 8 MiB of replies. A passing trace does not establish linearizability. The build still needs explicit contracts on lookup, mutation and bounds.
 
 Running the compiler's library contracts a second time with a larger, capped memory allowance succeeded. The application theorem takes seconds against those contracts. The full library theorem still exceeds this small builder's budget.
+
+## 2026-12-18 · Acknowledgement and crash recovery
+
+Added the optional position-based journal. The owner queues mutations while working on a single input batch. It calls `write_all` and `sync_data` before writing any dependent replies or handling another peer. A sync failure propagates out of the event loop.
+
+All 15 tests passed, including a process kill, downtime expiry, each cut of a final overwrite, a flipped bit at every byte offset of a short log, record reordering and exclusive locking. A 32-byte file-size limit forced a partial append. The first test found that printing the error to another limited file could abort the runtime. Diagnostics are now best-effort. The server exits with a failure code, sends no reply for the affected batch and repairs the prefix on reopen. These are process and filesystem tests. No device power-loss behavior was measured.
