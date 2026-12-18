@@ -49,3 +49,7 @@ All 15 tests passed, including a process kill, downtime expiry, each cut of a fi
 Two servers exercised `MOVED` with Redis 8.12.2's cluster-aware CLI. The suite now checks all 16,384 slots for each supported shard count against Python's CRC16 implementation. It checks tag edge cases, wrong-owner reads and writes, journal identity and loss of a node. With the second node killed, the first still read its own keys and refused keys for the unavailable owner. Restarting the second owner recovered its value.
 
 All 19 tests passed. The Rattle application theorem also checked the slot-to-owner arithmetic for each width. The CRC implementation, extraction of tags and delivery over TCP still rely on tests for their functional behavior.
+
+## 2026-12-18 · Separating theorem checks from executable checks
+
+The [initial public build](https://github.com/mikolalysenko/ratdis/actions/runs/50400653493) verified the tiny deadline scaffold and filled the standard-library cache. The manual check now also runs the integration suite against a pinned Redis source build and retains the optimized executable for one day for comparison on another Linux host. Its SHA-256 identifies which executable was measured.

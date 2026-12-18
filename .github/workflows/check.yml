@@ -34,3 +34,30 @@ jobs:
       - name: Verify and optimize ratdis
         working-directory: ratdis
         run: bazel build --jobs=2 --disk_cache="$RUNNER_TEMP/rattle-cache" //:ratdis
+      - name: Collect the checked executable for comparison
+        working-directory: ratdis
+        run: |
+          mkdir build
+          cp bazel-bin/ratdis build/
+          cp -r ../rattle/rattle/build/notices build/
+          cd build
+          sha256sum ratdis | tee SHA256SUMS
+          tar czf ../ratdis-linux-x86_64.tar.gz ratdis notices SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ratdis-checked
+          path: ratdis/ratdis-linux-x86_64.tar.gz
+          retention-days: 1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: redis
+        with:
+          path: |
+            redis/src/redis-server
+            redis/src/redis-cli
+          key: redis-8.12.2-linux-ubuntu-24.04-v1
+      - name: Build Redis reference
+        if: steps.redis.outputs.cache-hit != 'true'
+        run: JOBS=4 ratdis/tools/redis-reference.sh redis
+      - name: Test checked executable against Redis
+        working-directory: ratdis
+        run: make test REDIS_CLI="$PWD/../redis/src/redis-cli" REDIS_SERVER="$PWD/../redis/src/redis-server"
