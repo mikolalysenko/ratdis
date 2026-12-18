@@ -34,8 +34,8 @@ class Journal(unittest.TestCase):
         self.create = [*self.args, "--init"]
         self.path = Path(self.directory) / "ratdis.wal"
 
-    def refuse(self, *extra):
-        result = subprocess.run([SERVER, "--port", str(port_number()), *self.args, *extra],
+    def refuse(self, *extra, port=None):
+        result = subprocess.run([SERVER, "--port", str(port or port_number()), *self.args, *extra],
                                 capture_output=True, timeout=3)
         # Refusing a corrupt journal should exit cleanly, not die by signal.
         self.assertGreater(result.returncode, 0, result)
@@ -108,6 +108,30 @@ class Journal(unittest.TestCase):
                 self.path.write_bytes(damaged)
                 self.refuse()
                 self.assertEqual(self.path.read_bytes(), damaged)
+
+    def test_invalid_metadata_even_with_intact_checksums(self):
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "foo", "bar"), b"OK")
+        valid = self.path.read_bytes()
+        # The fixed header is present and its CRC is correct in each case.
+        # An invalid size must never be treated as a torn body and truncated.
+        for at, fmt, number in [(0, "<I", 17), (4, "<I", 65536), (8, "<Q", 2**63),
+                                (8, "<Q", 0), (16, "<H", 513), (18, "<H", 4097)]:
+            with self.subTest(at=at, number=number):
+                changed = bytearray(valid)
+                struct.pack_into(fmt, changed, 16 + at, number)
+                struct.pack_into("<I", changed, 40, crc32c(changed[16:40]))
+                self.path.write_bytes(changed)
+                self.refuse()
+                self.assertEqual(self.path.read_bytes(), changed)
+        # "foo" hashes to slot 12182 on owner 1. Moving its otherwise
+        # correct record into owner 0's log is also an error.
+        tag = b"RATDIS01" + bytes([2, 0, 16, 12])
+        changed = tag + struct.pack("<I", crc32c(tag)) + valid[16:]
+        self.path.write_bytes(changed)
+        port = port_number()
+        self.refuse("--cluster", str(port), "2", port=port)
+        self.assertEqual(self.path.read_bytes(), changed)
 
     def test_record_reordering_is_not_a_torn_append(self):
         with server(*self.create) as (port, _), Client(port) as client:

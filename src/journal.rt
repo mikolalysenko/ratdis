@@ -59,8 +59,63 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 
-fn read_u32(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+// Every decoded word must round-trip to its exact field on the wire.
+macro_rules! read_le {
+    ($name:ident, $kind:ident, $size:literal) => {
+        #[total]
+        fn $name(bytes: &[u8], at: usize) -> $kind
+            requires { at + $size ≤ length bytes.now }
+            ensures { specs.Word bytes.now at $size result }
+        {
+            let mut buffer = [0u8; $size];
+            buffer.copy_from_slice(&bytes[at..at + $size]);
+            $kind::from_le_bytes(buffer)
+        }
+    };
+}
+read_le!(read_u16, u16, 2);
+read_le!(read_u32, u32, 4);
+read_le!(read_u64, u64, 8);
+
+struct Record {
+    cell: usize,
+    deadline: u64,
+    k: usize,
+    v: usize,
+    checksum: u32,
+}
+
+#[total]
+fn decode(head: &[u8; RECORD], at: usize) -> Option<Record>
+    ensures {
+        elim result [
+            Some h ↦ specs.Word head.now 0 4 at
+                × specs.Word head.now 4 4 h.cell
+                × specs.Word head.now 8 8 h.deadline
+                × specs.Word head.now 16 2 h.k
+                × specs.Word head.now 18 2 h.v
+                × specs.Word head.now 20 4 h.checksum
+                × specs.Word head.now 24 4 (specs.crc32c (take 24 head.now))
+                × (h.cell < 65536)
+                × ((h.deadline ≤ 9223372036854775807) ⊎ (h.deadline ≡ 18446744073709551615))
+                × (h.deadline ≡ 0 → h.v ≡ 0)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if read_u32(head, 0) as usize != at || crc(&head[..24]) != read_u32(head, 24) {
+        return None;
+    }
+    let cell = read_u32(head, 4) as usize;
+    let deadline = read_u64(head, 8);
+    let k = read_u16(head, 16) as usize;
+    let v = read_u16(head, 18) as usize;
+    let checksum = read_u32(head, 20);
+    if cell >= BUCKETS * WAYS || (deadline == 0 && v != 0) ||
+        (deadline > i64::MAX as u64 && deadline != u64::MAX) {
+        return None;
+    }
+    Some(Record { cell, deadline, k, v, checksum })
 }
 
 fn signature(count: u8, owner: u8) -> [u8; HEADER] {
@@ -100,7 +155,7 @@ impl Journal {
             let mut actual = [0u8; HEADER];
             file.read_exact(&mut actual)?;
             if actual != tag { return Err(invalid()); }
-            end = replay(&mut file, cache, length)?;
+            end = replay(&mut file, cache, length, count, owner)?;
             if end < length {
                 let _ = writeln!(io::stderr(), "ratdis: discarding incomplete journal tail at byte {end}");
                 file.set_len(end as u64)?;
@@ -189,20 +244,18 @@ impl Journal {
     }
 }
 
-fn replay(file: &mut File, cache: &mut Cache, length: usize) -> io::Result<usize> {
+fn replay(file: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<usize> {
     let mut at = HEADER;
     let mut head = [0u8; RECORD];
     let mut body = [0u8; MAX_KEY + MAX_VALUE];
     while at + RECORD <= length {
         file.read_exact(&mut head)?;
-        let valid = read_u32(&head, 0) as usize == at && crc(&head[..24]) == read_u32(&head, 24);
-        let slot = read_u32(&head, 4) as usize;
-        let b = slot / WAYS;
-        let i = slot % WAYS;
-        let deadline = read_u32(&head, 8) as u64 | ((read_u32(&head, 12) as u64) << 32);
-        let k = u16::from_le_bytes([head[16], head[17]]) as usize;
-        let v = u16::from_le_bytes([head[18], head[19]]) as usize;
-        let valid = valid && b < BUCKETS && i <= cache.buckets[b].len();
+        let Some(Record { cell, deadline, k, v, checksum }) = decode(&head, at) else {
+            return Err(invalid());
+        };
+        let b = cell / WAYS;
+        let i = cell % WAYS;
+        let valid = i <= cache.buckets[b].len() && (deadline != 0 || i < cache.buckets[b].len());
         let end = match policy::extent(at, length, k, v, valid) {
             Extent::Invalid => return Err(invalid()),
             Extent::Incomplete => break,
@@ -210,11 +263,12 @@ fn replay(file: &mut File, cache: &mut Cache, length: usize) -> io::Result<usize
         };
         file.read_exact(&mut body[..k + v])?;
         let key = &body[..k];
-        if crc(&body[..k + v]) != read_u32(&head, 20) || cache::bucket(key) != b {
+        if crc(&body[..k + v]) != checksum || cache::bucket(key) != b ||
+            (count > 1 && policy::owner(crate::cluster::key_slot(key), count) != owner) {
             return Err(invalid());
         }
         if deadline == 0 {
-            if v != 0 || i >= cache.buckets[b].len() || cache.buckets[b][i].key.as_slice() != key {
+            if cache.buckets[b][i].deadline == 0 || cache.buckets[b][i].key.as_slice() != key {
                 return Err(invalid());
             }
             policy::erase(&mut cache.buckets[b], i);

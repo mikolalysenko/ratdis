@@ -48,7 +48,7 @@ fn hash_input(key: &[u8]) -> &[u8]
 
 // CRC16/XMODEM, zero seed, non-reflected polynomial 0x1021.
 #[total]
-fn key_slot(key: &[u8]) -> u16
+pub fn key_slot(key: &[u8]) -> u16
     ensures bound { result < 16384 }
     ensures slot {
         (tag : List ℕ) × specs.Tag key.now tag × (result ≡ specs.xmodem tag (length tag) % 16384)

@@ -12,6 +12,7 @@ BUGS = [
     ("cluster-key_slot", "crc ^= 0x1021;", "crc ^= 0x1020;"),
     ("journal-impl-Journal-stage", "b * WAYS + i", "b * WAYS + i + 1"),
     ("journal-seal", "let header_crc = crc(&head[..24]);", "let header_crc = crc(&head[..20]);"),
+    ("journal-decode", "let k = read_u16(head, 16)", "let k = read_u16(head, 18)"),
     ("journal-crc", "^ 0x82f63b78;", "^ 0x82f63b79;"),
     ("command-expiration", "ttl.checked_mul(10)", "ttl.checked_mul(11)"),
     ("resp-number", "n = n * 10", "n = n * 11"),

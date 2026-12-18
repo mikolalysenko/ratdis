@@ -5,7 +5,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.ratdis.specs.Hash use crc32c
-from native.List use length
+from native.List use length, drop, take
 from native.Bool use leb
 from std.Bool use cond
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -16,6 +16,9 @@ pub record Mutation : Type 0 where
   pub key : List ℕ
   pub value : List ℕ
   pub deadline : ℕ
+
+abbrev pub Word : List ℕ → (start count n : ℕ) → Type 0
+Word bytes start count n = little_endian count n ≡ drop start (take (start + count) bytes)
 
 abbrev pub width : Mutation → ℕ
 width r = 28 + length r.key + length r.value

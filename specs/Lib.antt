@@ -1,5 +1,5 @@
 pub mod Recovery
-pub from Recovery use width, Mutation, fields, sealed, encoded
+pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Map
 pub from Map use Unique, OnlyAt
 pub mod Hash
