@@ -16,10 +16,7 @@ fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64> {
         if c < b'0' || c > b'9' { return None; }
         ttl = ttl.checked_mul(10)?.checked_add((c - b'0') as u64)?;
     }
-    if seconds { ttl = ttl.checked_mul(1000)?; }
-    let end = now.checked_add(ttl)?;
-    if end > 9223372036854775807 { return None; }
-    Some(end)
+    crate::policy::deadline(now, ttl, seconds)
 }
 
 pub struct Store {
@@ -78,7 +75,7 @@ impl Store {
 
         if self.topology.redirect(key, out) { return; }
         let b = cache::bucket(key);
-        let (i, hit) = cache::probe(&self.cache.buckets[b], key, now);
+        let (i, hit) = crate::policy::probe(&self.cache.buckets[b], key, now);
         if get {
             if hit { resp::bulk(out, &self.cache.buckets[b][i].value); }
             else { out.extend_from_slice(MISS); }
@@ -90,7 +87,7 @@ impl Store {
                         return;
                     }
                 }
-                self.cache.buckets[b][i].deadline = 0;
+                crate::policy::erase(&mut self.cache.buckets[b], i);
                 out.extend_from_slice(b":1\r\n");
             } else {
                 out.extend_from_slice(b":0\r\n");
@@ -104,7 +101,7 @@ impl Store {
                     return;
                 }
             }
-            self.cache.replace(b, i, key, args[2], deadline);
+            crate::policy::install(&mut self.cache.buckets[b], i, key, args[2], deadline);
             out.extend_from_slice(OK);
         }
     }

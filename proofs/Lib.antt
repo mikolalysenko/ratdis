@@ -1,1 +1,7 @@
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_same, at_set_other
+
+pub ruleset default_tactic = (with_elements, with_exact_clones, at_bound, at_front, at_set_same, at_set_other)

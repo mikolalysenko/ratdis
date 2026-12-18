@@ -24,3 +24,112 @@ pub fn owner(slot: u16, count: u8) -> u8
     if count == 16 { return (s / 1024) as u8; }
     0
 }
+
+use crate::cache::{Entry, WAYS};
+ghost { from native.List use get_elem? };
+
+// Remember an expired position but keep looking for a live match. Mark the
+// physical bound here even if a caller supplied a longer slice.
+#[total]
+pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool)
+    ensures bound { result.0 ≤ 16 }
+    ensures length_bound { result.0 ≤ length entries.now }
+    ensures full {
+        result.0 ≡ 16 → (j : ℕ) (e : types.cache-Entry) →
+        j < 16 → get_elem? entries.now j ≡ Some e → now < e.deadline
+    }
+    ensures hit_index { result.1 ≡ true → result.0 < 16 }
+    ensures present { result.1 ≡ true → result.0 < length entries.now }
+    ensures hit {
+        result.1 ≡ true →
+        (e : types.cache-Entry) × (get_elem? entries.now result.0 ≡ Some e)
+            × (e.key ≡ key.now) × (now < e.deadline)
+    }
+    ensures miss {
+        result.1 ≡ false → (j : ℕ) (e : types.cache-Entry) →
+        j < 16 → get_elem? entries.now j ≡ Some e → now < e.deadline → e.key ≢ key.now
+    }
+    ensures vacant {
+        result.1 ≡ false → result.0 < 16 → (e : types.cache-Entry) →
+        get_elem? entries.now result.0 ≡ Some e → e.deadline ≤ now
+    }
+{
+    let mut free = WAYS;
+    let mut i = 0;
+    while i < entries.len() && i < WAYS {
+        let e = &entries[i];
+        if !live(e.deadline, now) {
+            free = i;
+        } else if e.key.as_slice() == key {
+            return (i, true);
+        }
+        i += 1;
+    }
+    if free == WAYS { (i, false) } else { (free, false) }
+}
+
+// Exact over the mathematical naturals. Invalid input never wraps to a short
+// lease or to the sentinels for deleted and persistent entries.
+#[total]
+pub fn deadline(now: u64, amount: u64, seconds: bool) -> Option<u64>
+    ensures {
+        let delta = cond seconds (amount * 1000) amount in
+        result ≡ cond (ltb 0 amount && leb (now + delta) 9223372036854775807)
+            (Some (now + delta)) None
+    }
+{
+    if amount == 0 { return None; }
+    let delta;
+    if seconds {
+        if amount > 9223372036854775 { return None; }
+        delta = amount * 1000;
+    } else {
+        delta = amount;
+    }
+    if delta > 9223372036854775807 || now > 9223372036854775807 - delta {
+        return None;
+    }
+    Some(now + delta)
+}
+
+// Probe and replay must *both* establish these preconditions. A replacement
+// reuses the old allocation but must forget its previous bytes and TTL.
+#[total]
+pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], deadline: u64)
+    requires position { i ≤ length entries.old }
+    requires capacity { i < 16 }
+    ensures size { length entries.new ≡ max (length entries.old) (i + 1) }
+    ensures stored {
+        (e : types.cache-Entry) × (get_elem? entries.new i ≡ Some e)
+            × (e.key ≡ key.now) × (e.value ≡ value.now) × (e.deadline ≡ deadline)
+    }
+    ensures others {
+        (j : ℕ) → j < length entries.old → j ≢ i →
+        get_elem? entries.new j ≡ get_elem? entries.old j
+    }
+{
+    if i == entries.len() {
+        entries.push(Entry { key: key.to_vec(), value: value.to_vec(), deadline });
+    } else {
+        let e = &mut entries[i];
+        e.key.clear();
+        e.key.extend_from_slice(key);
+        e.value.clear();
+        e.value.extend_from_slice(value);
+        e.deadline = deadline;
+    }
+}
+
+#[total]
+pub fn erase(entries: &mut [Entry], i: usize)
+    requires { i < length entries.old }
+    ensures size { length entries.new ≡ length entries.old }
+    ensures cleared {
+        (e : types.cache-Entry) × (get_elem? entries.new i ≡ Some e) × (e.deadline ≡ 0)
+    }
+    ensures others {
+        (j : ℕ) → j ≢ i → get_elem? entries.new j ≡ get_elem? entries.old j
+    }
+{
+    entries[i].deadline = 0;
+}

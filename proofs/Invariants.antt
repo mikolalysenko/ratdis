@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ratdis.crate.given use policy-probe-given
+from Rattle.ratdis.types use cache-Entry
+from RattleGenerated.Prelude use
+    Some, length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+
+abbrev pub policy-probe {𝓁} : policy-probe-given {𝓁, _}
+policy-probe = record {
+  loop-i = λ now.
+    (now.i ≤ length now.entries.now) × (now.i ≤ 16)
+    × ((now.free ≡ 16) ⊎ ((now.free < now.i) ×
+        ((e : cache-Entry) → get_elem? now.entries.now now.free ≡ Some e → e.deadline ≤ now.now)))
+    × (now.free ≡ 16 → (j : ℕ) (e : cache-Entry) → j < now.i →
+        get_elem? now.entries.now j ≡ Some e → now.now < e.deadline)
+    × ((j : ℕ) (e : cache-Entry) → j < now.i → get_elem? now.entries.now j ≡ Some e →
+        now.now < e.deadline → e.key ≢ now.key.now);
+  loop-i-measure = λ now. 16 - now.i;
+}

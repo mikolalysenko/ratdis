@@ -145,9 +145,9 @@ fn replay(file: &mut File, cache: &mut Cache, length: usize) -> io::Result<usize
             if v != 0 || i >= cache.buckets[b].len() || cache.buckets[b][i].key.as_slice() != key {
                 return Err(invalid());
             }
-            cache.buckets[b][i].deadline = 0;
+            crate::policy::erase(&mut cache.buckets[b], i);
         } else {
-            cache.replace(b, i, key, &body[k..k + v], deadline);
+            crate::policy::install(&mut cache.buckets[b], i, key, &body[k..k + v], deadline);
         }
         at = end;
     }

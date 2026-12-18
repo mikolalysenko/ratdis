@@ -57,3 +57,11 @@ The [initial public build](https://github.com/mikolalysenko/ratdis/actions/runs/
 ## 2026-12-18 · First measurement harness
 
 The benchmark driver precomputes a trace and its exact expected replies, including changing values. Clients update disjoint keys to avoid a nondeterministic oracle. The first one-pair smoke run on the unproved optimizer build measured 5.22M vs 1.65M ops/s on the primary mix. This is a development observation only. The comparison to publish is the repeated run on the checked executable, with the depth-1 controls alongside it.
+
+## 2026-12-18 · Checked cache operations
+
+The [first complete server verdict](https://github.com/mikolalysenko/ratdis/actions/runs/50402290155) passed all 19 integration tests. Its five paired primary trials measured 5,221,196 vs 1,835,752 operations/s (2.84×). Further proof changes will be measured again.
+
+Moved probing, deadline conversion, replacement and deletion into total Rattle functions. The decreasing measure starts at 16 and drops once per unsuccessful comparison. The loop invariant remembers the absence of a matching live key before the cursor, and whether every earlier entry was live or a reusable position was found. It proves that a hit is exact and live, a miss cannot hide a match within the bucket, and the full sentinel entails 16 live positions. The update postconditions specify the new bytes, deadline, length and preservation of other positions.
+
+The application theorem passed and seven deliberately broken versions were rejected at their intended goals. These include comparing only lengths, permitting a seventeenth probe, storing key bytes as the value, accepting equality at expiry and routing four shards like two. The controls use temporary copies. Run `make challenge` to reproduce them.

@@ -61,3 +61,6 @@ jobs:
       - name: Test checked executable against Redis
         working-directory: ratdis
         run: make test REDIS_CLI="$PWD/../redis/src/redis-cli" REDIS_SERVER="$PWD/../redis/src/redis-server"
+      - name: Check that deliberately broken contracts are rejected
+        working-directory: ratdis
+        run: python3 tests/challenge.py

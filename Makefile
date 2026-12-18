@@ -29,3 +29,7 @@ dev fast:
 RATDIS ?= bazel-bin/ratdis
 test:
 	RATDIS=$(RATDIS) python3 -m unittest discover -s tests -v
+
+.PHONY: challenge
+challenge: check
+	python3 tests/challenge.py
