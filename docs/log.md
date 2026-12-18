@@ -123,3 +123,9 @@ A two-CPU smoke test with shared client CPUs verified every reply. The manual pr
 ## 2026-12-18 · Audit and operating model
 
 Updated the [proof ledger](properties.md) with the evidence for each of the eight original goals and explicit limits on those conclusions. Added the [owner recovery runbook](operations.md) with a two-process example, a failure matrix, the ambiguous-outcome rule and the operational difference between first boot and restart. Replaying up to J journal bytes is linear work. The storage and scheduler assumptions do not imply any absolute restart time.
+
+## 2026-12-18 · Sync failure after a full write
+
+The [checked writer and decoder build](https://github.com/mikolalysenko/ratdis/actions/runs/50407347757) passed 27 tests and rejected all 23 deliberate errors. Three further tests passed on the same executable. A child-only [libseccomp rule](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html) returned EIO for fdatasync while leaving startup fsync and the journal write alone. No SET or dependent GET reply escaped. Restarting on the same boot found the complete but unanswered change. This deliberately demonstrates the ambiguous outcome. It did not simulate power loss.
+
+The other tests verify replay after both expired and deleted positions are reused in a saturated bucket and confirm a volatile owner restarts empty while a second owner continues. The full integration suite is now 30 tests.

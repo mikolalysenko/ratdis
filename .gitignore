@@ -3,3 +3,7 @@
 /.bazelrc.local
 /MODULE.bazel.lock
 __pycache__/
+
+# Plaintext owner state and copies
+ratdis.wal
+ratdis.wal.*

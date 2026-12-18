@@ -111,6 +111,18 @@ class Cluster(unittest.TestCase):
                 self.assertEqual(b.command("GET", "foo"), b"survives")
                 self.assertEqual(a.command("GET", "bar"), b"healthy")
 
+    def test_volatile_restart_is_cold(self):
+        base = free_range(2)
+        opts = ["--cluster", str(base), "2"]
+        with server(*opts, port=base), Client(base) as a:
+            self.assertEqual(a.command("SET", "bar", "kept"), b"OK")
+            with server(*opts, port=base + 1), Client(base + 1) as b:
+                self.assertEqual(b.command("SET", "foo", "lost"), b"OK")
+            self.assertEqual(a.command("GET", "foo"), moved(slot(b"foo"), base + 1))
+            with server(*opts, port=base + 1), Client(base + 1) as b:
+                self.assertIsNone(b.command("GET", "foo"))
+                self.assertEqual(a.command("GET", "bar"), b"kept")
+
     def test_invalid_configurations(self):
         invalid = [("--port", "0"), ("--port", "65536"), ("--dir",), ("--init",), ("--init", "--init"),
                    ("--port", "7777", "--port", "7777"),

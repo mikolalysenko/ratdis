@@ -1,4 +1,6 @@
 from contextlib import ExitStack
+import ctypes
+import errno
 import os
 from pathlib import Path
 import resource
@@ -9,6 +11,7 @@ import tempfile
 import time
 import unittest
 
+from test_cache import colliders
 from wire import Client, SERVER, frame, port_number, reply, running, server
 
 
@@ -19,6 +22,28 @@ def crc32c(data):
         for _ in range(8):
             state = (state >> 1) ^ (0x82f63b78 if state & 1 else 0)
     return state ^ 0xffffffff
+
+
+def fail_sync():
+    # Applied only in this test's child before exec. All other calls, including
+    # the fsyncs at open, retain their normal behavior.
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.argtypes = [ctypes.c_uint32]
+    lib.seccomp_init.restype = ctypes.c_void_p
+    lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                     ctypes.c_int, ctypes.c_uint]
+    lib.seccomp_load.argtypes = [ctypes.c_void_p]
+    lib.seccomp_release.argtypes = [ctypes.c_void_p]
+    lib.seccomp_release.restype = None
+    fdatasync = lib.seccomp_syscall_resolve_name(b"fdatasync")
+    allow, error = 0x7fff0000, 0x00050000 | errno.EIO
+    ctx = lib.seccomp_init(allow)
+    if not ctx or fdatasync < 0:
+        raise RuntimeError("libseccomp could not resolve fdatasync")
+    if lib.seccomp_rule_add(ctx, error, fdatasync, 0) or lib.seccomp_load(ctx):
+        raise RuntimeError("could not install sync failure rule")
+    lib.seccomp_release(ctx)
 
 
 def cap_file_size():
@@ -79,6 +104,25 @@ class Journal(unittest.TestCase):
             self.assertEqual(client.command("SET", b"", b"fresh"), b"OK")
         with server(*self.args) as (port, _), Client(port) as client:
             self.assertEqual(client.command("GET", b""), b"fresh")
+
+    def test_replaying_reused_positions(self):
+        keys = colliders(18)
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("SET", k, k) for k in keys[:16]]), [b"OK"] * 16)
+            self.assertEqual(c.command("SET", keys[0], "short", "PX", 25), b"OK")
+            time.sleep(.05)
+            # The expired position comes before a later matching key. Updating
+            # that key must preserve the hole for the next insertion.
+            self.assertEqual(c.pipeline([("DEL", keys[0]), ("SET", keys[15], "fresh"),
+                                         ("SET", keys[16], "reuse"), ("DEL", keys[3]),
+                                         ("SET", keys[17], "last")]),
+                             [0, b"OK", b"OK", 1, b"OK"])
+        expected = keys[:15] + [b"fresh", b"reuse", b"last"]
+        expected[0] = expected[3] = None
+        for _ in range(2):
+            with server(*self.args) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("GET", k) for k in keys]), expected)
+                self.assertTrue(c.command("SET", keys[0], "full").startswith(b"OOM"))
 
     def test_every_cut_of_tail(self):
         with server(*self.create) as (port, _), Client(port) as client:
@@ -168,6 +212,30 @@ class Journal(unittest.TestCase):
         self.path.rename(real)
         self.path.symlink_to(real)
         self.refuse()
+
+    def test_sync_failure_withholds_dependent_read(self):
+        try:
+            ctypes.CDLL("libseccomp.so.2")
+        except OSError:
+            self.skipTest("requires libseccomp.so.2")
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "before", "stable"), b"OK")
+        old = self.path.read_bytes()
+        port = port_number()
+        argv = [SERVER, "--port", str(port), *self.args]
+        with running(argv, port, preexec_fn=fail_sync) as proc, Client(port) as c:
+            self.assertEqual(c.command("GET", "before"), b"stable")
+            c.sock.sendall(frame("SET", "after", "uncertain") + frame("GET", "after"))
+            self.assertEqual(c.file.read(1), b"")
+            self.assertGreater(proc.wait(timeout=3), 0)
+        # The successful write is in the kernel cache. Reopening in the same
+        # boot shows how an unacknowledged record can nevertheless survive.
+        data = self.path.read_bytes()
+        self.assertTrue(data.startswith(old))
+        self.assertEqual(len(data) - len(old), 28 + len("afteruncertain"))
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("GET", "before"), ("GET", "after")]),
+                             [b"stable", b"uncertain"])
 
     def test_joint_short_write_releases_no_replies(self):
         port = port_number()
