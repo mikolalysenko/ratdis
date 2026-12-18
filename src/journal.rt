@@ -10,6 +10,7 @@ use std::os::fd::AsRawFd;
 pub const LIMIT: usize = 1 << 30;
 pub const HEADER: usize = 16;
 pub const RECORD: usize = 28;
+ghost { from native.List use take, drop };
 
 pub struct Journal {
     file: File,
@@ -36,6 +37,22 @@ fn crc(bytes: &[u8]) -> u32
         i += 1;
     }
     state ^ u32::MAX
+}
+
+// Give the checksum writer access to one record only.
+#[total]
+fn seal(item: &mut [u8])
+    requires { 28 ≤ length item.old }
+    ensures size { length item.new ≡ length item.old }
+    ensures bytes { item.new ≡ specs.sealed (take 20 item.old) (drop 28 item.old) }
+    ensures fields { take 20 item.new ≡ take 20 item.old }
+    ensures payload { drop 28 item.new ≡ drop 28 item.old }
+{
+    let (head, body) = item.split_at_mut(RECORD);
+    let body_crc = crc(body);
+    head[20..24].copy_from_slice(&body_crc.to_le_bytes());
+    let header_crc = crc(&head[..24]);
+    head[24..].copy_from_slice(&header_crc.to_le_bytes());
 }
 
 fn invalid() -> io::Error {
@@ -97,7 +114,40 @@ impl Journal {
 
     // Offset, physical position, expiry (zero for DEL), two lengths, payload
     // checksum, header checksum, key and value. All integers are little-endian.
-    pub fn stage(&mut self, b: usize, i: usize, key: &[u8], value: &[u8], deadline: u64) -> bool {
+    #[total]
+    pub fn stage(&mut self, b: usize, i: usize, key: &[u8], value: &[u8], deadline: u64) -> bool
+        requires address { (b < 4096) × (i < 16) }
+        ensures offset { self.new.synced ≡ self.old.synced }
+        ensures decision {
+            let at = self.old.synced + length self.old.pending in
+            result ≡ (leb 16 at && leb (length key.now) 512 && leb (length value.now) 4096
+                && leb (at + 28 + length key.now + length value.now) 1073741824)
+        }
+        ensures refused { result ≡ false → self.new.pending ≡ self.old.pending }
+        ensures preserved {
+            take (length self.old.pending) self.new.pending ≡ self.old.pending
+        }
+        ensures payload {
+            result ≡ true →
+            drop (length self.old.pending + 28) self.new.pending ≡ key.now ++ value.now
+        }
+        ensures accepted {
+            result ≡ true →
+            let change : specs.Mutation = record {
+                cell = b * 16 + i; key = key.now; value = value.now; deadline = deadline
+            } in
+            (length self.new.pending ≡ length self.old.pending + specs.width change)
+            × (self.new.synced + length self.new.pending ≤ 1073741824)
+        }
+        ensures encoded {
+            result ≡ true →
+            let change : specs.Mutation = record {
+                cell = b * 16 + i; key = key.now; value = value.now; deadline = deadline
+            } in
+            let at = self.old.synced + length self.old.pending in
+            self.new.pending ≡ self.old.pending ++ specs.encoded at change
+        }
+    {
         let at = self.pending.len();
         let offset = self.synced.saturating_add(at);
         if !matches!(policy::extent(offset, LIMIT, key.len(), value.len(), true), Extent::Complete(_)) {
@@ -109,13 +159,21 @@ impl Journal {
         data.extend_from_slice(&deadline.to_le_bytes());
         data.extend_from_slice(&(key.len() as u16).to_le_bytes());
         data.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        prove! {
+            drop at data.old ≡ specs.fields offset record {
+                cell = b * 16 + i; key = key.now; value = value.now; deadline = deadline
+            }
+        };
         data.extend_from_slice(&[0u8; 8]);
         data.extend_from_slice(key);
         data.extend_from_slice(value);
-        let body_crc = crc(&data[at + RECORD..]);
-        data[at + 20..at + 24].copy_from_slice(&body_crc.to_le_bytes());
-        let header_crc = crc(&data[at..at + 24]);
-        data[at + 24..at + RECORD].copy_from_slice(&header_crc.to_le_bytes());
+        prove! {
+            take 20 (drop at data.old) ≡ specs.fields offset record {
+                cell = b * 16 + i; key = key.now; value = value.now; deadline = deadline
+            }
+        };
+        prove! { drop 28 (drop at data.old) ≡ key.now ++ value.now };
+        seal(&mut data[at..]);
         true
     }
 

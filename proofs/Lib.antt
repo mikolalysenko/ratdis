@@ -1,10 +1,20 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.ratdis.specs.Recovery use seal_form
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_same, at_set_other, at_take
-from native.List use take-take, take-set_of_le
+from native.List use take-take, take-set_of_le, take-append_of_le, take-length,
+    drop_left, drop-drop, drop-append_of_le, drop-append, drop_of_length-le, length, drop
+from RattleGenerated.Prelude use ℕ, List, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
+
+pub beyond : (n : ℕ) (xs ys : List ℕ) → length xs ≤ n →
+    drop n (xs ++ ys) ≡ drop (n - length xs) ys
+beyond n xs ys below = grind only (drop-append n xs ys, drop_of_length-le xs below)
 
 pub ruleset default_tactic = (
     with_elements, with_exact_clones, at_bound, at_front, at_set_same, at_set_other,
-    at_take, take-take, take-set_of_le)
+    at_take, take-take, take-set_of_le, take-append_of_le, take-length,
+    drop_left, drop-drop, drop-append_of_le, beyond)
+
+pub ruleset journal-seal-default_tactic = (default_tactic, seal_form)

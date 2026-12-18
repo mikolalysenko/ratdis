@@ -103,3 +103,9 @@ The checked [recovery model](../specs/Recovery.antt) cuts a sequence of variable
 ## 2026-12-18 · Wire limits and concurrent histories
 
 Added an 8,192-byte binary echo, a rejected 8,193-byte frame and a 600-command pipeline fragmented at pseudorandom byte offsets. A separate history checker now examines 80 short races of three clients on a single key, half durable. It tries legal orders of overlapping operations while requiring every earlier completion to precede every later invocation. The observed replies and final state admitted such an order in all runs. Hand-constructed impossible histories check the checker. These are finite observations.
+
+## 2026-12-18 · Checking the bytes in a staged record
+
+Linked the real writer to the recovery model's width and byte layout. The stage function now proves its capacity decision, that a refusal changes no buffered bytes, and that success preserves the prior buffer and appends the specified offset, cell, expiry, lengths, both CRC32Cs, key and value. The checksum helper sees one record and proves it leaves the preceding fields and payload intact. Adding one to the recorded cell or leaving four bytes out of the header checksum fails the proofs.
+
+An independent test serializes a journal using Python's little-endian struct format and checks a known CRC32C vector. Its bytes matched the running writer for a binary key, an overwrite with 4,096 bytes and a deletion. The full 26-test suite passed. The earlier [public build](https://github.com/mikolalysenko/ratdis/actions/runs/50405648424) verified the hash and expiry changes. Its checked binary measured 2.82× on the primary mix, including one pair below target when the process saw only about half a CPU.

@@ -3,6 +3,8 @@
 -- be followed by any byte prefix of the next group. Corruption is a fault,
 -- not an input to this model.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.ratdis.specs.Hash use crc32c
 from native.List use length
 from native.Bool use leb
 from std.Bool use cond
@@ -17,6 +19,27 @@ pub record Mutation : Type 0 where
 
 abbrev pub width : Mutation → ℕ
 width r = 28 + length r.key + length r.value
+
+unfoldable pub sealed : List ℕ → List ℕ → List ℕ
+sealed fields body =
+    let head = fields ++ little_endian 4 (crc32c body) in
+    (head ++ little_endian 4 (crc32c head)) ++ body
+
+pub seal_form : (fields body : List ℕ) →
+    sealed fields body ≡
+      let head = fields ++ little_endian 4 (crc32c body) in
+      (head ++ little_endian 4 (crc32c head)) ++ body
+unfolding sealed
+seal_form _ _ = refl
+
+abbrev pub fields : ℕ → Mutation → List ℕ
+fields offset r =
+    little_endian 4 offset ++ little_endian 4 r.cell
+        ++ little_endian 8 r.deadline ++ little_endian 2 (length r.key)
+        ++ little_endian 2 (length r.value)
+
+abbrev pub encoded : ℕ → Mutation → List ℕ
+encoded offset r = sealed (fields offset r) (r.key ++ r.value)
 
 abbrev pub size : List Mutation → ℕ
 size [] = 0

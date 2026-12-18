@@ -3,12 +3,22 @@ import os
 from pathlib import Path
 import resource
 import signal
+import struct
 import subprocess
 import tempfile
 import time
 import unittest
 
 from wire import Client, SERVER, frame, port_number, reply, running, server
+
+
+def crc32c(data):
+    state = 0xffffffff
+    for byte in data:
+        state ^= byte
+        for _ in range(8):
+            state = (state >> 1) ^ (0x82f63b78 if state & 1 else 0)
+    return state ^ 0xffffffff
 
 
 def cap_file_size():
@@ -30,6 +40,27 @@ class Journal(unittest.TestCase):
         # Refusing a corrupt journal should exit cleanly, not die by signal.
         self.assertGreater(result.returncode, 0, result)
         self.assertTrue(result.stderr)
+
+    def test_exact_record_format(self):
+        self.assertEqual(crc32c(b"123456789"), 0xe3069283)
+        key = b"k\0\r\n"
+        values = [b"before", bytes(range(256)) * 16, b""]
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("set", key, values[0]), ("set", key, values[1]),
+                                         ("del", key)]), [b"OK", b"OK", 1])
+        tag = b"RATDIS01" + bytes([1, 0, 16, 12])
+        expected = tag + struct.pack("<I", crc32c(tag))
+        # Calculate the single key's physical bucket without consulting the WAL.
+        h = 14695981039346656037
+        for byte in key:
+            h = ((h ^ byte) * 1099511628211) & ((1 << 64) - 1)
+        cell = ((h ^ (h >> 32)) % 4096) * 16
+        for value, deadline in zip(values, [2**64-1, 2**64-1, 0]):
+            body = key + value
+            head = struct.pack("<IIQHHI", len(expected), cell, deadline, len(key),
+                               len(value), crc32c(body))
+            expected += head + struct.pack("<I", crc32c(head)) + body
+        self.assertEqual(self.path.read_bytes(), expected)
 
     def test_crash_binary_overwrite_delete_and_deadline(self):
         with server(*self.create) as (port, proc), Client(port) as client:
