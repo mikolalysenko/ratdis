@@ -1,6 +1,6 @@
 # ratdis v0 design
 
-This is the contract to build against. [Proof and test obligations](properties.md) track evidence separately. The goal is a cache in front of an authoritative store. An application must tolerate a cold cache. The optional durable mode gives a stronger restart contract for the same four data commands.
+This is the contract to build against. [Proof and test obligations](properties.md) track evidence separately. The [runbook](operations.md) covers initialization, owner loss and recovery. The goal is a cache in front of an authoritative store. An application must tolerate a cold cache. The optional durable mode gives a stronger restart contract for the same four data commands.
 
 ## Interface first
 
@@ -31,7 +31,7 @@ Reject malformed lengths, bad framing and frames outside parser limits with a pr
 
 ## State and resource limits
 
-Each command runs to completion against the shard's single state owner. A read observes the most recent preceding successful write for that exact byte key unless deleted or expired. Use a monotonic elapsed clock in the process, anchored to Unix milliseconds for restart. A key with a deadline is live strictly before the deadline. Accept only positive integral TTLs with checked unit conversion and addition. A plain SET removes the old TTL.
+Each command runs to completion against the shard's single state owner. A read observes the most recent preceding successful write for that exact byte key unless deleted or expired. Use a monotonic elapsed clock in the process, anchored to Unix milliseconds for restart. A key with a deadline is live strictly before the deadline. Accept canonical positive decimal TTLs of at most 19 digits with checked unit conversion and addition into the signed 64-bit Unix millisecond range. A plain SET removes the old TTL.
 
 | Limit per shard | Value | Consequence |
 | --- | ---: | --- |
@@ -49,13 +49,13 @@ Use fixed-size buckets and full-key equality. Hashes only select candidates. Ove
 1. Validate framing, arguments, ownership and capacity before deciding a mutation. Represent mutations as position replacements or clears. Record the position so replay never chooses victims based on a later clock.
 2. In durable mode, append versioned, length-bounded records with order information, absolute expiry, a protected header and a payload checksum. Group up to 64 ready sockets from one epoll result. Each peer gets one input batch, with one clock sample. Process those batches serially. Later batches in the group may read earlier staged writes, but no socket receives a reply during this phase.
 3. Issue one append and one data sync for a nonempty group. Finish the sync before releasing **any** replies that can observe those mutations. Sync the parent directory on creation as well. A write or sync failure halts service without acknowledging the batch. A client timeout is ambiguous, since a synced command may have lost its reply.
-4. Replay in order under an exclusive file lock before serving. Only an incomplete final append may be truncated to the last complete boundary. Sync the repair. Refuse corrupt complete records, gaps, invalid sizes, incompatible shard identity and unsupported versions. Preserve the file on detected corruption. Never renew a TTL on replay.
+4. Replay in order under an exclusive file lock before serving. Only an incomplete final append may be truncated to the last complete boundary. Sync the repair. Refuse detected corruption, gaps, invalid sizes, invalid deadlines, keys routed to another owner, incompatible shard identity and unsupported versions. Preserve the file on detected corruption. Never renew a TTL on replay.
 
 The crash model assumes one writer, intact synced bytes, a possible prefix of later appends, and a filesystem and device that honor [Linux sync semantics](https://man7.org/linux/man-pages/man2/fsync.2.html). Expiry across restarts assumes a trustworthy wall clock. Checksums detect accidental damage with limited coverage. They cannot detect deletion of an entire valid suffix, authenticate hostile edits or repair lost media. The MVP omits automatic compaction. A full journal requires an operator to stop and archive the shard and explicitly start cold or restore from the authoritative store.
 
 ## Availability and routing
 
-Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Hash the first nonempty brace pair only if the first opening brace has a nonempty matching tag. Otherwise hash the whole key. Compute CRC16/XMODEM modulo 16,384. Partition the slot space into equal contiguous ranges. A request to the wrong shard gets `-MOVED slot 127.0.0.1:port` without executing there. Clients can cache the static map. There is no proxy hop or peer traffic on the data path.
+Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Find the first opening brace and then the first closing brace after it. Hash the bytes between those braces if nonempty. Otherwise hash the whole key, even if a later tag is nonempty. Compute CRC16/XMODEM modulo 16,384. Partition the slot space into equal contiguous ranges. A request to the wrong shard gets `-MOVED slot 127.0.0.1:port` without executing there. Clients can cache the static map. There is no proxy hop or peer traffic on the data path.
 
 | Assumption or failure | What stays available | Recovery and guarantees |
 | --- | --- | --- |

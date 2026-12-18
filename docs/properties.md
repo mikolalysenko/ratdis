@@ -1,28 +1,62 @@
-# Proof and test obligations
+# What ratdis can establish
 
-A property is a goal until it has evidence. A successful Rattle build checks precisely its contracts under the [preview's assumptions](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). A test can falsify a claim but cannot prove it. A throughput measurement is specific to its workload and machine.
+These were [the original proof obligations](https://github.com/mikolalysenko/ratdis/blob/aa22c86/docs/properties.md). They have three kinds of evidence. **Checked** means a property in the optimized Rattle build or an AnTT theorem about an explicit model. **Derived** is a paper argument below, conditional on the code, input limits and scheduling assumptions. **Tested** means specific executions passed. The [design](design.md) defines the supported protocol and fault model.
 
-| ID | Statement to establish | Planned evidence |
+## Evidence and gaps
+
+| ID | What is checked | Where the evidence stops |
 | --- | --- | --- |
-| P1 | A successful parse consumes one whole frame. Incomplete or rejected frames produce no mutation. Fragmentation does not change the ordered command stream. | Bounded parser arithmetic, all split points, random partitions, malformed lengths and truncated frames |
-| P2 | Each live key appears at most once. A successful SET affects only its key, a failed SET preserves all live bindings, and a GET cannot return a colliding key's data. | Exact lookup and replacement contracts, collision saturation tests and a reference map |
-| P3 | Equality with the deadline means expired. A replacement without TTL persists. Bad units, zero and overflowing TTLs cannot create live entries. DEL returns the prior liveness bit. | Total Rattle functions for expiry, update and delete decisions, plus boundary tests |
-| P4 | A probe examines at most 16 candidates even under arbitrary collisions. Its returned position is inside the bucket or an explicit failure. | Loop invariant and decreasing measure, or a fixed bounded traversal, plus adversarial collision tests |
-| P5 | No command amplifies buffering without a finite bound. The scheduler yields between bounded batches, including for pipelined readers. | Derive byte budgets from the implementation and exercise slow readers, short writes and concurrent clients |
-| P6 | A flushed journal prefix includes all mutations behind released success replies. Replay equals the fold of complete records. Incomplete suffixes cannot partially apply. | Commit rule and recovery model, kill/restart tests, every cut in a small journal, corrupt bytes and I/O failures |
-| P7 | Every supported slot has exactly one configured owner. Nonowners never mutate. Loss of one owner leaves all other ranges routable. | Range arithmetic, independent CRC vectors, exhaustive slot checks and multi-process fault tests |
-| P8 | The deployed code passes the Rattle theorem and verdict steps with no project axioms or foreign code. | Rebuild the optimized executable from checked MIR. Introduce deliberate faults and confirm rejection. |
+| P1 · Framing | [Parser](../src/resp.rt) totality, correct decimal value, markers and CRLF, count, size, progress and exact ordered payload slices on success. [Prefix](../specs/Lib.antt) describes the accepted wire prefix. | No completeness theorem. Partial vs malformed, dispatch only on success and handling of leftover TCP bytes are [tested](../tests/test_cache.py). |
+| P2 · Bindings | [Lookup and mutation](../src/policy.rt) give exact live hits, absence on miss within 16 ways, a safe target, exact stored bytes and preservation of other positions. [Uniqueness](../specs/Map.antt) is preserved by advancing time, selecting a replacement with probe and erasing. | Induction requires an initially well-formed bucket, consistent hashing, nondecreasing time and the specified order of calls. The complete network service has no linearizability theorem. [Contended histories](../tests/test_history.py), collision tests and 10,000 commands compared against Redis check the integration. |
+| P3 · Expiry and deletion | Equality to the deadline is expired. Successful [TTL parsing](../src/command.rt) witnesses canonical positive digits, exact units and an absolute deadline in range. Conversion handles overflow. Erase sets the targeted deadline to zero. | Clock accuracy, mapping commands to helper calls, replies and TTL persistence across downtime are tested or assumed. |
+| P4 · Bounded work | [Loop invariants and measures](../proofs/Invariants.antt) for the parser, key hash, tags, checksums, expiry text and a probe of at most 16 positions. [Hash definitions](../specs/Hash.antt) tie both key hashes to input bytes. | The command-level byte counts below are derived. There is no instruction, cycle or wall-clock theorem. |
+| P5 · Buffers and scheduling | Parser progress, record sizes and the journal cap are checked. | The [event loop](../src/net.rt) budgets are derived. Backpressure, concurrent clients and malformed peers are exercised. The kernel and clients can stall indefinitely. |
+| P6 · Recovery | [Journal](../src/journal.rt) admission, preservation of prior buffered bytes, exact record encoding, CRCs and successful header decoding. [Extent and persistence](../src/policy.rt) check record bounds and the actual write and sync trace. The [crash theorem](../specs/Recovery.antt) covers arbitrary cuts of a valid suffix. | [Kill, short-write, truncation, identity, lock and corruption tests](../tests/test_journal.py) exercise the real process. The bridge from event-loop publication and the disk reader to the model is still a code argument. Device sync, append-prefix semantics and clock integrity are assumptions. |
+| P7 · Routing | [Tag selection and slot](../src/cluster.rt) agree with the first-brace rule and CRC16/XMODEM. The [owner function](../src/policy.rt) is bounded and gives the specified partition at every supported width. | [All slots, redirects and owner loss](../tests/test_cluster.py) exercise CLI configuration, actual wire replies and restart. Membership agreement and fencing of old writers are operator responsibilities. |
+| P8 · Build | The [build](https://github.com/mikolalysenko/ratdis/actions/runs/50407347757) checks the library and application theorems and requests an optimized executable verdict. [Negative controls](../tests/challenge.py) require rejection at the intended proofs. | No project axioms, foreign code or unsafe blocks. The [research preview's trust boundary](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md) and the [third-party bootstrap](log.md) still apply. Functions without totality contracts may panic or block. |
 
-## Cost model
+## Deriving a command bound
 
-For a complete request of F bytes with key length K, value length V and W = 16 candidate positions, count inspected bytes, compared candidates, copied payload and journal bytes. The target is O(F + W·K + V) work, O(1) extra space at the fixed caps and no table-wide scans. Include the cost of re-reading bounded headers when fragmented. A slot-map reply takes O(number of owners). Replay should be linear in journal bytes with fixed working memory in addition to the cache. Keep track of what is actually machine checked.
+Let F be request bytes, K and V be key and value sizes, and W be the number of candidate positions. F ≤ 8,192, K ≤ 512, V ≤ 4,096 and W ≤ 16. These are per-request limits for the data commands. Count byte inspections, comparisons, copies and journal bytes. The arithmetic does not assume random hashes.
 
-There is no finite wall-clock bound for a stalled disk, an unscheduled thread or a peer that stops reading. The [benchmark plan](log.md) measures the in-memory target separately from synchronous persistence and routes each request to one owner.
+1. **Parsing.** Each length has one marker, at most four digits and CRLF. There are at most six length fields and ten payload delimiter bytes. The parser checks at most 52 such byte positions per attempt. It borrows payloads without scanning their contents. A fragmented frame can repeat this bounded header work. It needs at most F successful input reads, even with one byte per read. There is no retry loop on a would-block result. Buffer compaction can move at most 8,192 residual bytes per peer turn.
+2. **Hashing.** The local hash visits K bytes. A clustered request can also search for braces over at most K positions and run at most 8K CRC steps. A TTL has at most 19 decimal steps. The two hashes serve different purposes. Cluster tags do not replace local key identity.
+3. **Lookup.** The probe starts at zero, advances one candidate per unsuccessful iteration and decreases the measure 16 − i. A full bucket can cost W exact key comparisons of at most K bytes apiece. That is at most 8,192 logical key-byte comparisons. Hash collisions cannot create a longer chain. A full bucket returns an error instead of scanning elsewhere.
+4. **Copying and logging.** A replacement copies K + V bytes. A hit returns at most V payload bytes. Each durable change adds exactly 28 + K + V bytes, at most 4,636. Deletion uses V = 0. Each record's CRC32C loops run 8(K + V + 24) bit steps. The static slot map has one row per owner.
 
-## Milestones
+This gives **O(F + W·K + V)** algorithmic work for a data command, with amortized vector growth, and **O(1)** additional storage at the configured caps. Per-turn buffer movement is accounted for separately. Allocator pauses, scheduling, I/O and transport costs are outside the model. The [performance experiment](../bench/README.md) measures throughput separately.
 
-1. Freeze the [interface, limits and failure assumptions](design.md).
-2. Bring up the compiler and Redis reference. Exercise RESP2, exact-key lookup, expiry and saturation on one volatile process.
-3. Add the journal, exclusive recovery, corruption checks and acknowledgement barrier.
-4. Partition slots, redirect misrouted commands and exercise independent shard failure.
-5. Close Rattle goals, challenge the claims with negative tests, then measure the same optimized executable. Publish failures and remaining gaps alongside results.
+## Deriving the per-owner bounds
+
+| Quantity | Bound | Reason |
+| --- | ---: | --- |
+| Logical key/value bytes | 288 MiB | 4,096 buckets × 16 positions × (512 + 4,096). Collisions can cause an earlier refusal. |
+| Requests per peer turn | 819 | The shortest accepted frame is 10 bytes, including an empty command name. |
+| Requests per group | 52,416 | At most 64 ready events × 819. A socket is registered once with the level-triggered epoll loop. |
+| Logical input and output | 10 MiB | 128 × (8,192 input + 65,536 high-water mark + 8,192 maximum extra reply). Even the largest PING echo is shorter than its request. GET and the 16-row slot map fit as well. |
+| Journal bytes per group | 772,544 | A mutation consumes at least 19 + K + V request bytes, so its record adds at most 9 more bytes. At most 431 such frames fit in a peer turn. Thus 64 × (8,192 + 9 × 431). |
+| Data syncs per serving group | 1 | One combined append, then one fdatasync. Read-only groups do neither. Initialization and recovery also sync the file and directory. |
+| Complete records per restart | 38,347,921 | Floor of (1 GiB − 16) / 28. The model proves 28 × recovered count ≤ available record bytes. |
+
+Limits on logical bytes exclude allocation slack, descriptors, metadata, runtime, stack, code and kernel buffers. Large response queues can remain pinned by slow readers. Each peer gets one nonblocking read and at most one nonblocking write per ready event. A single blocked sync stalls that shard. For a journal of J bytes, recovery takes **O(J)** work with a fixed header and a 4,608-byte body buffer in addition to the cache.
+
+## Why the crash argument works
+
+Take a sequence S of stable changes and an uncertain group U. Let C(X, n) be the longest complete record prefix of X within n bytes. The model proves
+
+```text
+C(S ++ U, size(S) + n) = S ++ C(U, n)
+fold(step, initial, S ++ C(U, n)) = fold(step, fold(step, initial, S), C(U, n))
+C(C(X, n), size(C(X, n))) = C(X, n)
+```
+
+The second equation holds for any deterministic state transition. The physical cell in a record makes replay independent of the time of restart. The last equation is the idempotence of reopening a repaired prefix. Corruption is outside the prefix model. Detected corruption stops the owner.
+
+The serving loop processes a group serially, then calls the commit routine, then flushes socket replies. A failed persistence call exits before that last pass. The checked success trace requires Linux to report a complete write of the batch, then a successful fdatasync on the same descriptor. With the [storage assumptions](design.md#restart-and-acknowledgement), acknowledged mutations are included in S. A lost reply is ambiguous. A later change in U can supersede an acknowledged value.
+
+## Further proof work
+
+* Prove parser completeness and classification of incomplete requests.
+* Connect the command dispatcher, successful journal stages and socket publication to one sequential map specification.
+* Refine the actual filesystem read loop to C, including all error and restart paths. Exercise real filesystem and device faults separately.
+* Keep dynamic replication outside this profile. A new profile needs independent proofs of leader fencing, quorum intersection, durable commits and read freshness.

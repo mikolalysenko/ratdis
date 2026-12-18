@@ -119,3 +119,7 @@ A total decoder verifies each accepted fixed header against its little-endian fi
 Added a placement comparison. Two independent clients use 8,192 keys each, with tags mapped to opposite halves of the slot space. Keep the command count, 90/10 mix, value length, 16 connections and depth 128 fixed. Compare a standalone server, two live owners pinned to one CPU and those same owners on distinct CPUs. Rotate the order and measure from the first start to the last finish. This is a balanced two-owner workload. A hot tag still goes to just one owner.
 
 A two-CPU smoke test with shared client CPUs verified every reply. The manual proof workflow has an optional `measure_shards` input for six trials with separate client CPUs. The primary Redis comparison keeps its original trace generator and now shares its socket and verification helpers with this experiment.
+
+## 2026-12-18 · Audit and operating model
+
+Updated the [proof ledger](properties.md) with the evidence for each of the eight original goals and explicit limits on those conclusions. Added the [owner recovery runbook](operations.md) with a two-process example, a failure matrix, the ambiguous-outcome rule and the operational difference between first boot and restart. Replaying up to J journal bytes is linear work. The storage and scheduler assumptions do not imply any absolute restart time.
