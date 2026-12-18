@@ -28,10 +28,23 @@ pub fn bucket(key: &[u8]) -> usize
     ((h ^ (h >> 32)) as usize) & (BUCKETS - 1)
 }
 
+ghost { from native.List use get_elem? };
+
 impl Cache {
-    pub fn new() -> Self {
+    #[total]
+    pub fn new() -> Self
+        ensures count { length result.buckets ≡ 4096 }
+        ensures empty {
+            (i : ℕ) (es : List types.cache-Entry) →
+            get_elem? result.buckets i ≡ Some es → length es ≡ 0
+        }
+    {
         let mut buckets = Vec::with_capacity(BUCKETS);
-        for _ in 0..BUCKETS { buckets.push(Vec::new()); }
+        let mut i = 0usize;
+        while i < BUCKETS {
+            buckets.push(Vec::new());
+            i += 1;
+        }
         Self { buckets }
     }
 }

@@ -39,6 +39,14 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool)
         result.0 ≡ 16 → (j : ℕ) (e : types.cache-Entry) →
         j < 16 → get_elem? entries.now j ≡ Some e → now < e.deadline
     }
+    ensures first {
+        result.1 ≡ true → (j : ℕ) (e : types.cache-Entry) → j < result.0 →
+        get_elem? entries.now j ≡ Some e → now < e.deadline → e.key ≢ key.now
+    }
+    ensures durable_target {
+        length entries.now ≤ 16 → specs.Unique entries.now 0 →
+        specs.OnlyAt entries.now key.now 0 result.0
+    }
     ensures hit_index { result.1 ≡ true → result.0 < 16 }
     ensures present { result.1 ≡ true → result.0 < length entries.now }
     ensures hit {
@@ -64,17 +72,42 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool)
     }
 {
     let mut free = WAYS;
+    let mut expired = false;
     let mut i = 0;
     while i < entries.len() && i < WAYS {
         let e = &entries[i];
         if !live(e.deadline, now) {
-            free = i;
+            if !expired {
+                free = i;
+                // Prefer an expired copy of this key over any other hole.
+                expired = e.deadline != 0 && key == e.key.as_slice();
+            }
         } else if e.key.as_slice() == key {
             return (i, true);
         }
         i += 1;
     }
     if free == WAYS { (i, false) } else { (free, false) }
+}
+
+// Recovery accepts exactly the buckets on which lookup has a unique answer.
+// The first-match contract detects an earlier occurrence of a live key.
+#[total]
+pub fn valid_bucket(entries: &[Entry], now: u64) -> bool
+    ensures valid { result ≡ true → (length entries.now ≤ 16) × specs.Unique entries.now now }
+    ensures complete { length entries.now ≤ 16 → specs.Unique entries.now now → result ≡ true }
+{
+    if entries.len() > WAYS { return false; }
+    let mut i = 0usize;
+    while i < entries.len() {
+        let entry = &entries[i];
+        if live(entry.deadline, now) {
+            let (index, hit) = probe(entries, &entry.key, now);
+            if !hit || index != i { return false; }
+        }
+        i += 1;
+    }
+    true
 }
 
 // Exact over the mathematical naturals. Invalid input never wraps to a short
@@ -148,6 +181,8 @@ pub fn erase(entries: &mut [Entry], i: usize)
     }
 {
     entries[i].deadline = 0;
+    entries[i].key = Vec::new();
+    entries[i].value = Vec::new();
 }
 
 // This is the only persistence barrier for mutation batches. Stop on every

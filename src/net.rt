@@ -18,14 +18,22 @@ const CLOSE: u8 = 0;
 const FLUSH: u8 = 2; // internal action, never passed to epoll
 const EVENTS: usize = 64;
 
-struct Clock {
+pub struct Clock {
     started: Instant,
     epoch: u64,
 }
 
 impl Clock {
-    fn now(&self) -> u64 {
-        self.epoch.saturating_add(self.started.elapsed().as_millis() as u64)
+    pub fn start() -> io::Result<Self> {
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
+        let ms = unix.as_millis();
+        if ms == 0 || ms > i64::MAX as u128 { return Err(ErrorKind::InvalidData.into()); }
+        Ok(Self { started: Instant::now(), epoch: ms as u64 })
+    }
+
+    pub fn now(&self) -> u64 {
+        (self.epoch as u128 + self.started.elapsed().as_millis()).min(i64::MAX as u128) as u64
     }
 }
 
@@ -129,10 +137,10 @@ fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
     }
 }
 
-pub fn serve(listener: TcpListener, store: &mut Store, idle: u64) -> io::Result<()> {
+pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()> {
     let stop = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;
     listener.set_nonblocking(true)?;
-    let epoll = linux::epoll_create1(0);
+    let epoll = linux::epoll_create1(0x80000); // EPOLL_CLOEXEC
     if epoll < 0 || !interest(epoll as u32, listener.as_raw_fd(), CLIENTS, READ, true)
         || !interest(epoll as u32, stop.as_raw_fd(), STOP, READ, true) {
         return Err(ErrorKind::Other.into());
@@ -140,8 +148,6 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64) -> io::Result<
     let ep = epoll as u32;
     let mut peers: Vec<Option<Peer>> = Vec::with_capacity(CLIENTS);
     for _ in 0..CLIENTS { peers.push(None); }
-    let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
-    let clock = Clock { started: Instant::now(), epoch: epoch.as_millis() as u64 };
     let mut events = [0u8; 12 * EVENTS];
     let mut actions = [CLOSE; EVENTS];
     let timeout = if idle == 0 { u32::MAX } else { 1000 };

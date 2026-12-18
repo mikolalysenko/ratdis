@@ -7,6 +7,7 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("cache-impl-Cache-new", "while i < BUCKETS {", "while i + 1 < BUCKETS {"),
     ("cache-bucket", "h ^ (h >> 32)", "h ^ (h >> 31)"),
     ("cluster-hash_input", "&key[start..end]", "key"),
     ("cluster-key_slot", "crc ^= 0x1021;", "crc ^= 0x1020;"),
@@ -24,6 +25,9 @@ BUGS = [
     ("policy-persist-io", "n as usize != batch.len()", "n as usize > batch.len()"),
     ("policy-live", "now < deadline\n}", "now <= deadline\n}"),
     ("policy-owner", "(s / 4096) as u8", "(s / 8192) as u8"),
+    ("policy-valid_bucket", "if !hit || index != i {", "if !hit {"),
+    ("policy-valid_bucket", "if entries.len() > WAYS {", "if entries.len() >= WAYS {"),
+    ("policy-probe", "if !expired {", "if true {"),
     ("policy-probe", "e.key.as_slice() == key", "e.key.len() == key.len()"),
     ("policy-probe", "i < WAYS {", "i <= WAYS {"),
     ("policy-deadline", "delta = amount * 1000;", "delta = amount * 100;"),

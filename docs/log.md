@@ -149,3 +149,9 @@ Filled a real 1 GiB journal via 262,144 SETs on an isolated tmpfs. Reads continu
 The [release plan](release-plan.md) adds three-voter replication and explicit deployment gates. Started an [independent compiler bootstrap](https://github.com/mikolalysenko/ratdis/actions/runs/50413072999) using only the pinned source tree, Rust and AnTT. The source recipe splits work at upstream's resumable frontend and stage 1.
 
 A durable owner now locks a private directory for its lifetime and compacts at a group boundary. It writes a new, dense log of live records, syncs it, replaces the original and syncs the directory. A replacement failure stops service. The original WAL format stays readable. Added offline initialization and validation, idle slot reclamation and handling for SIGTERM and SIGINT. The application theorem and 39 development tests passed, including an injected rename failure. Those tests are evidence for the integration. The original byte-cut theorem alone does not prove compaction.
+
+## 2026-12-18 · Recovery must reestablish key uniqueness
+
+A review found that valid per-record checksums and correct placement still allow two live cells for one key. DEL would expose the second. Recovery now checks the final buckets before any tail repair. The validator has a two-way contract for the size and uniqueness condition. Lookup proves the first match and, from a bucket with distinct positive-deadline keys, selects the existing cell even if it has expired and another hole exists. A deletion releases the key and value allocations. There is no secure erasure guarantee.
+
+The initialization proof establishes the empty table and its size. Tests construct a duplicate with intact checksums, exercise a valid legacy dead copy, and inspect the actual WAL position after expiry. All 42 tests passed on the development executable. Correct real time on restart remains necessary for the TTL of a key whose deadline has elapsed.

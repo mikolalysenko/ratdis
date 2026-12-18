@@ -98,11 +98,12 @@ fn run() -> io::Result<()> {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
+    let clock = net::Clock::start()?;
     let mut cache = cache::Cache::new();
     let journal = match directory {
         Some(dir) => {
             let state = storage::Directory::lock(dir.as_str())?;
-            let log = journal::Journal::open(state, init, offline, &mut cache, topology.count, topology.owner, compact)?;
+            let log = journal::Journal::open(state, init, offline, &mut cache, topology.count, topology.owner, compact, &clock)?;
             if offline {
                 let bytes = log.bytes();
                 return writeln!(io::stdout(), "ratdis: journal OK ({bytes} bytes)");
@@ -113,5 +114,5 @@ fn run() -> io::Result<()> {
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let mut store = command::Store { cache, journal, topology };
-    net::serve(listener, &mut store, idle)
+    net::serve(listener, &mut store, idle, clock)
 }

@@ -2,13 +2,13 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.crate.given use
-    cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-expiration-given,
-    journal-crc-given, policy-probe-given, resp-number-given, resp-parse-given
+    cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-expiration-given,
+    journal-crc-given, policy-probe-given, policy-valid_bucket-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.types use cache-Entry
 from Rattle.ratdis.specs use Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor
 from RattleGenerated.Prelude use
-    Some, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+    Some, true, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from native.List use get_elem?, take, get_or
 
 abbrev pub policy-probe {𝓁} : policy-probe-given {𝓁, _}
@@ -17,10 +17,25 @@ policy-probe = record {
     (now.i ≤ length now.entries.now) × (now.i ≤ 16)
     × ((now.free ≡ 16) ⊎ ((now.free < now.i) ×
         ((e : cache-Entry) → get_elem? now.entries.now now.free ≡ Some e → e.deadline ≤ now.now)))
+    × (now.expired ≡ true → (e : cache-Entry) × get_elem? now.entries.now now.free ≡ Some e
+        × (0 < e.deadline) × (e.key ≡ now.key.now) × (now.free < now.i))
+    × ((j : ℕ) (e : cache-Entry) → j < now.i → get_elem? now.entries.now j ≡ Some e →
+        0 < e.deadline → e.key ≡ now.key.now → now.expired ≡ true)
     × (now.free ≡ 16 → (j : ℕ) (e : cache-Entry) → j < now.i →
         get_elem? now.entries.now j ≡ Some e → now.now < e.deadline)
     × ((j : ℕ) (e : cache-Entry) → j < now.i → get_elem? now.entries.now j ≡ Some e →
         now.now < e.deadline → e.key ≢ now.key.now);
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub policy-valid_bucket {𝓁} : policy-valid_bucket-given {𝓁, _}
+policy-valid_bucket = record {
+  loop-i = λ now.
+    (now.i ≤ length now.entries.now) × (length now.entries.now ≤ 16)
+    × ((a b : ℕ) (x y : cache-Entry) →
+        a < now.i → b < now.i →
+        get_elem? now.entries.now a ≡ Some x → get_elem? now.entries.now b ≡ Some y →
+        now.now < x.deadline → now.now < y.deadline → x.key ≡ y.key → a ≡ b);
   loop-i-measure = λ now. 16 - now.i;
 }
 
@@ -50,6 +65,14 @@ command-expiration = record {
     (now.i ≤ length now.text.now) × (length now.text.now ≤ 19)
     × Digits now.text.now 0 now.i now.ttl;
   loop-i-measure = λ now. 19 - now.i;
+}
+
+abbrev pub cache-impl-Cache-new {𝓁} : cache-impl-Cache-new-given {𝓁, _}
+cache-impl-Cache-new = record {
+  loop-i = λ now.
+    (now.i ≤ 4096) × (length now.buckets ≡ now.i)
+    × ((j : ℕ) (es : List cache-Entry) → get_elem? now.buckets j ≡ Some es → length es ≡ 0);
+  loop-i-measure = λ now. 4096 - now.i;
 }
 
 abbrev pub cache-bucket {𝓁} : cache-bucket-given {𝓁, _}

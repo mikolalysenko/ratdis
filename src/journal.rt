@@ -136,7 +136,7 @@ fn signature(count: u8, owner: u8) -> [u8; HEADER] {
 }
 
 impl Journal {
-    pub fn open(dir: Directory, init: bool, offline: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self> {
+    pub fn open(dir: Directory, init: bool, offline: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize, clock: &crate::net::Clock) -> io::Result<Self> {
         if init && dir.exists("ratdis.wal.next")? { return Err(invalid()); }
         let mut file = dir.open("ratdis.wal", init)?;
         let meta = file.metadata()?;
@@ -155,6 +155,12 @@ impl Journal {
             file.read_exact(&mut actual)?;
             if actual != tag { return Err(invalid()); }
             end = replay(&mut file, cache, length, count, owner)?;
+            let now = clock.now();
+            for bucket in &cache.buckets {
+                if !policy::valid_bucket(bucket, now) {
+                    return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
+                }
+            }
             if end < length {
                 if offline { return Err(io::Error::new(ErrorKind::InvalidData, "incomplete journal tail")); }
                 let _ = writeln!(io::stderr(), "ratdis: discarding incomplete journal tail at byte {end}");
