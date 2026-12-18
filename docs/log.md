@@ -87,3 +87,9 @@ An open-or-create policy can hide a missing volume. Durable first boot now requi
 A one-pair check found a serious cost in durable mode. Syncing a separate write per connection produced 113k ops/s vs 507k with Redis AOF always. Split the loop into a serial preparation pass over the ready sockets, a single sync for all staged writes, and a reply pass. A failure exits before the reply pass. There is no deliberate delay to form larger groups.
 
 The new build passed 22 tests. Two tests run eight connections at once. One forces a short append and watches for any reply escaping the failed group. Another kills the owner while draining eight pipelines, restarts it and checks a prefix on each stream covering every observed success. Both passed ten additional runs. Three exploratory durable pairs yielded 122k vs 117k ops/s. The large change in the reference rate makes these poor estimates of the speedup from the change. Durable results are reported separately.
+
+## 2026-12-18 · Key selection, checksums and expiry text
+
+The [public verdict](https://github.com/mikolalysenko/ratdis/actions/runs/50404688357) covered the parser, cache and persistence barrier and caught all 14 deliberate errors in that revision. The next application theorem relates the local bucket to the full-key hash and the routing slot to Redis tag selection followed by CRC16/XMODEM. The specification requires the first valid pair under Redis's rule and forbids a different substring in other cases. The journal checksum now has an analogous CRC32C recurrence. Changing one bit of the CRC16 polynomial caused the inner loop preservation goal to fail.
+
+The TTL parser shares the decimal specification. A successful result witnesses positive canonical digits and the exact absolute deadline, with at most 19 digits. All 22 tests passed. Two new primary smoke pairs on the optimized development build gave a ratio of 2.59. Rerun the full comparison after the checked build.

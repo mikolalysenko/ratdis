@@ -1,3 +1,6 @@
+pub mod Hash
+pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, crc32c
+
 -- What Linux must report before a batch can be acknowledged. This describes
 -- actual system calls in program order. Storage semantics remain an assumption.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌

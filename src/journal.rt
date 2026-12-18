@@ -19,16 +19,23 @@ pub struct Journal {
 
 // CRC32C (Castagnoli). Separate checks for the fixed header and the payload
 // keep a corrupted length from looking like an incomplete final append.
-fn crc(bytes: &[u8]) -> u32 {
+#[total]
+fn crc(bytes: &[u8]) -> u32
+    ensures { result ≡ specs.crc32c bytes.now }
+{
     let mut state = u32::MAX;
-    for &v in bytes {
-        state ^= v as u32;
-        for _ in 0..8 {
+    let mut i = 0;
+    while i < bytes.len() {
+        state ^= bytes[i] as u32;
+        let mut bit = 0usize;
+        while bit < 8 {
             if state & 1 == 0 { state >>= 1; }
             else { state = (state >> 1) ^ 0x82f63b78; }
+            bit += 1;
         }
+        i += 1;
     }
-    !state
+    state ^ u32::MAX
 }
 
 fn invalid() -> io::Error {

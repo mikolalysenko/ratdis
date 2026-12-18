@@ -7,6 +7,11 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("cache-bucket", "h ^ (h >> 32)", "h ^ (h >> 31)"),
+    ("cluster-hash_input", "&key[start..end]", "key"),
+    ("cluster-key_slot", "crc ^= 0x1021;", "crc ^= 0x1020;"),
+    ("journal-crc", "^ 0x82f63b78;", "^ 0x82f63b79;"),
+    ("command-expiration", "ttl.checked_mul(10)", "ttl.checked_mul(11)"),
     ("resp-number", "n = n * 10", "n = n * 11"),
     ("resp-parse", "count, used: pos", "count, used: 0"),
     ("resp-parse", "&bytes[pos..end]", "&bytes[..end]"),

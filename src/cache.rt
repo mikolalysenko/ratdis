@@ -14,10 +14,16 @@ pub struct Cache {
 }
 
 // The local table hashes every byte, including bytes outside cluster hash tags.
-pub fn bucket(key: &[u8]) -> usize {
+#[total]
+pub fn bucket(key: &[u8]) -> usize
+    ensures { result ≡ specs.bucket key.now }
+    ensures bound { result < 4096 }
+{
     let mut h = 14695981039346656037u64;
-    for &byte in key {
-        h = (h ^ byte as u64).wrapping_mul(1099511628211);
+    let mut i = 0;
+    while i < key.len() {
+        h = (h ^ key[i] as u64).wrapping_mul(1099511628211);
+        i += 1;
     }
     ((h ^ (h >> 32)) as usize) & (BUCKETS - 1)
 }

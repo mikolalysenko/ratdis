@@ -1,12 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.ratdis.crate.given use policy-probe-given, resp-number-given, resp-parse-given
+from Rattle.ratdis.crate.given use
+    cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-expiration-given,
+    journal-crc-given, policy-probe-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Digits, Prefix
+from Rattle.ratdis.specs use Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Prim.Native.Nat use bit_xor
 from RattleGenerated.Prelude use
     Some, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from native.List use get_elem?, take
+from native.List use get_elem?, take, get_or
 
 abbrev pub policy-probe {𝓁} : policy-probe-given {𝓁, _}
 policy-probe = record {
@@ -39,4 +42,49 @@ resp-parse = record {
     × (4 + 6 * now.i ≤ now.pos) × (now.pos ≤ 8192) × (now.pos ≤ length now.bytes.now)
     × Prefix now.bytes.now now.count (take now.i now.args-2) now.i now.pos;
   loop-i-measure = λ now. 5 - now.i;
+}
+
+abbrev pub command-expiration {𝓁} : command-expiration-given {𝓁, _}
+command-expiration = record {
+  loop-i = λ now.
+    (now.i ≤ length now.text.now) × (length now.text.now ≤ 19)
+    × Digits now.text.now 0 now.i now.ttl;
+  loop-i-measure = λ now. 19 - now.i;
+}
+
+abbrev pub cache-bucket {𝓁} : cache-bucket-given {𝓁, _}
+cache-bucket = record {
+  loop-i = λ now. (now.i ≤ length now.key.now) × (now.h ≡ fnv now.key.now now.i);
+  loop-i-measure = λ now. length now.key - now.i;
+}
+
+abbrev pub cluster-hash_input {𝓁} : cluster-hash_input-given {𝓁, _}
+cluster-hash_input = record {
+  loop-i = λ now. (now.i ≤ length now.key.now)
+    × ((j : ℕ) → j < now.i → get_elem? now.key.now j ≢ Some 123);
+  loop-i-measure = λ now. length now.key - now.i;
+  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.key.now)
+    × ((j : ℕ) → now.start ≤ j → j < now.end → get_elem? now.key.now j ≢ Some 125);
+  loop-end-measure = λ now. length now.key - now.end;
+}
+
+abbrev pub cluster-key_slot {𝓁} : cluster-key_slot-given {𝓁, _}
+cluster-key_slot = record {
+  loop-i = λ now. (now.i ≤ length now.tag.now)
+    × (now.crc ≡ xmodem now.tag.now now.i);
+  loop-i-measure = λ now. length now.tag - now.i;
+  loop-bit = λ now. (now.bit ≤ 8)
+    × (now.crc ≡ bits16 (mix16 (xmodem now.tag.now now.i) (get_or now.tag.now now.i 0)) now.bit);
+  loop-bit-measure = λ now. 8 - now.bit;
+}
+
+abbrev pub journal-crc {𝓁} : journal-crc-given {𝓁, _}
+journal-crc = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (now.state ≡ crc_state now.bytes.now now.i);
+  loop-i-measure = λ now. length now.bytes - now.i;
+  loop-bit = λ now. (now.bit ≤ 8)
+    × (now.state ≡ bits32
+        (bit_xor (crc_state now.bytes.now now.i) (get_or now.bytes.now now.i 0)) now.bit);
+  loop-bit-measure = λ now. 8 - now.bit;
 }

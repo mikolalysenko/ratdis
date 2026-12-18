@@ -1,0 +1,59 @@
+-- Redis uses the first '{', then the first '}' after it. An empty pair
+-- disables tagging, including when another pair follows.
+from Prim.Native.Nat use ℕ, zero, suc, bit_xor, bit_and, ◌<◌, ◌+◌, ◌*◌, ◌%◌, ◌/◌
+from native.List use get_elem?, get_or, drop, take, length
+from native.Bool use ltb
+from RattleGenerated.Prelude use Some, ◌≡◌, ◌≢◌
+from std.List use List
+from std.Bool use cond
+
+abbrev pub Pair : List ℕ → ℕ → ℕ → Type 0
+Pair key lo hi =
+    (lo + 1 < hi) × (hi < length key)
+    × (get_elem? key lo ≡ Some 123) × (get_elem? key hi ≡ Some 125)
+    × ((j : ℕ) → j < lo → get_elem? key j ≢ Some 123)
+    × ((j : ℕ) → lo < j → j < hi → get_elem? key j ≢ Some 125)
+
+abbrev pub Tag : List ℕ → List ℕ → Type 0
+Tag key tag =
+    ((lo hi : ℕ) → Pair key lo hi → tag ≡ drop (lo + 1) (take hi key))
+    × (tag ≢ key → (lo : ℕ) × (hi : ℕ) × Pair key lo hi × (tag ≡ drop (lo + 1) (take hi key)))
+
+-- CRC16/XMODEM, non-reflected, init 0, polynomial 0x1021, xorout 0.
+abbrev pub bits16 : ℕ → ℕ → ℕ
+bits16 c zero = c
+bits16 c (suc j) =
+    let old = bits16 c j in
+    let shifted = old * 2 % 65536 in
+    cond (ltb 0 (bit_and old 32768)) (bit_xor shifted 4129) shifted
+
+abbrev pub mix16 : ℕ → ℕ → ℕ
+mix16 crc byte = bit_xor crc (byte * 256)
+
+abbrev pub xmodem : List ℕ → ℕ → ℕ
+xmodem _ zero = 0
+xmodem bytes (suc i) = bits16 (mix16 (xmodem bytes i) (get_or bytes i 0)) 8
+
+-- Local bucket. Fold every byte of the full key, including any tag braces.
+abbrev pub fnv : List ℕ → ℕ → ℕ
+fnv _ zero = 14695981039346656037
+fnv bytes (suc i) = bit_xor (fnv bytes i) (get_or bytes i 0) * 1099511628211 % 18446744073709551616
+
+abbrev pub bucket : List ℕ → ℕ
+bucket key =
+    let h = fnv key (length key) in
+    bit_and (bit_xor h (h / 4294967296)) 4095
+
+-- CRC32C, reflected Castagnoli polynomial 0x82f63b78 and all-one xorout.
+abbrev pub bits32 : ℕ → ℕ → ℕ
+bits32 c zero = c
+bits32 c (suc j) =
+    let old = bits32 c j in
+    cond (ltb 0 (bit_and old 1)) (bit_xor (old / 2) 2197175160) (old / 2)
+
+abbrev pub crc_state : List ℕ → ℕ → ℕ
+crc_state _ zero = 4294967295
+crc_state bytes (suc i) = bits32 (bit_xor (crc_state bytes i) (get_or bytes i 0)) 8
+
+abbrev pub crc32c : List ℕ → ℕ
+crc32c bytes = bit_xor (crc_state bytes (length bytes)) 4294967295

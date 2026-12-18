@@ -32,7 +32,11 @@ impl Topology {
     }
 }
 
-fn hash_input(key: &[u8]) -> &[u8] {
+#[total]
+fn hash_input(key: &[u8]) -> &[u8]
+    ensures size { length result.now ≤ length key.now }
+    ensures { specs.Tag key.now result.now }
+{
     let mut i = 0;
     while i < key.len() && key[i] != b'{' { i += 1; }
     if i == key.len() { return key; }
@@ -43,15 +47,26 @@ fn hash_input(key: &[u8]) -> &[u8] {
 }
 
 // CRC16/XMODEM, zero seed, non-reflected polynomial 0x1021.
-fn key_slot(key: &[u8]) -> u16 {
+#[total]
+fn key_slot(key: &[u8]) -> u16
+    ensures bound { result < 16384 }
+    ensures slot {
+        (tag : List ℕ) × specs.Tag key.now tag × (result ≡ specs.xmodem tag (length tag) % 16384)
+    }
+{
     let mut crc = 0u16;
-    for &c in hash_input(key) {
-        crc ^= (c as u16) << 8;
-        for _ in 0..8 {
+    let tag = hash_input(key);
+    let mut i = 0;
+    while i < tag.len() {
+        crc ^= (tag[i] as u16) << 8;
+        let mut bit = 0usize;
+        while bit < 8 {
             let high = crc & 0x8000;
             crc <<= 1;
             if high != 0 { crc ^= 0x1021; }
+            bit += 1;
         }
+        i += 1;
     }
     crc % 16384
 }

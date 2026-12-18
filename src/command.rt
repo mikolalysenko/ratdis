@@ -9,12 +9,30 @@ const MISS: &[u8] = b"$-1\r\n";
 const OK: &[u8] = b"+OK\r\n";
 const INVALID_TTL: &[u8] = b"-ERR invalid expire time in 'set' command\r\n";
 
-fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64> {
-    if text.is_empty() || text[0] == b'0' { return None; }
+// Only positive canonical base-ten integers can create a lease. All
+// acceptable absolute times fit within the signed 64-bit millisecond range.
+#[total]
+fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64>
+    ensures {
+        elim result [
+            Some end ↦
+                let n = specs.decimal text.now 0 (length text.now) in
+                (0 < length text.now) × (length text.now ≤ 19)
+                × specs.Digits text.now 0 (length text.now) n
+                × (0 < n) × (end ≡ now + cond seconds (n * 1000) n)
+                × (now < end) × (end ≤ 9223372036854775807)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if text.is_empty() || text.len() > 19 || text[0] == b'0' { return None; }
     let mut ttl = 0u64;
-    for &c in text {
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
         if c < b'0' || c > b'9' { return None; }
         ttl = ttl.checked_mul(10)?.checked_add((c - b'0') as u64)?;
+        i += 1;
     }
     crate::policy::deadline(now, ttl, seconds)
 }
