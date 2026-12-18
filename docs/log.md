@@ -113,3 +113,9 @@ An independent test serializes a journal using Python's little-endian struct for
 ## 2026-12-18 · Checking replay metadata
 
 A total decoder verifies each accepted fixed header against its little-endian fields, physical cell bound, allowed deadlines, position and header checksum. The disk reader also checks shard ownership of the actual key. New cases use internally consistent CRCs on an impossible position, invalid sizes, invalid deadlines and a record copied to the wrong shard. All were rejected without changing the file. All 27 integration tests passed on the optimized iteration build. Checksums do not authenticate a journal or prevent an operator from restoring a stale, valid one.
+
+## 2026-12-18 · Testing parallel owners
+
+Added a placement comparison. Two independent clients use 8,192 keys each, with tags mapped to opposite halves of the slot space. Keep the command count, 90/10 mix, value length, 16 connections and depth 128 fixed. Compare a standalone server, two live owners pinned to one CPU and those same owners on distinct CPUs. Rotate the order and measure from the first start to the last finish. This is a balanced two-owner workload. A hot tag still goes to just one owner.
+
+A two-CPU smoke test with shared client CPUs verified every reply. The manual proof workflow has an optional `measure_shards` input for six trials with separate client CPUs. The primary Redis comparison keeps its original trace generator and now shares its socket and verification helpers with this experiment.

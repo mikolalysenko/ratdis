@@ -29,18 +29,19 @@ def bulk(value):
     return b"$%d\r\n" % len(value) + value + b"\r\n"
 
 
-def generate(workload, depth, clients, seed):
+def generate(workload, depth, clients, seed, *, keys=None):
     """Each connection owns disjoint keys so response bytes never depend on timing."""
     rng = random.Random(seed)
     writes = {"get": 0, "mixed": TRACE // 10, "set": TRACE}[workload]
     is_set = bytearray([1]) * writes + bytearray(TRACE - writes)
     rng.shuffle(is_set)
-    keys = [b"key:%08x" % i for i in range(KEYS)]
+    if keys is None:
+        keys = [b"key:%08x" % i for i in range(KEYS)]
     state = [rng.randbytes(64) for _ in keys]
     requests = []
     for i in range(TRACE):
         client = i // depth % clients
-        k = rng.randrange(KEYS // clients) * clients + client
+        k = rng.randrange(len(keys) // clients) * clients + client
         value = rng.randbytes(64) if is_set[i] else None
         requests.append((k, value))
         if value is not None:
@@ -91,6 +92,26 @@ def exchange(sockets, batches, repeats):
                 sock.sendall(batches[j - len(batches)][0])
 
 
+def connect(stack, port, clients, preload, batches):
+    sockets = []
+    for _ in range(clients):
+        sock = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sockets.append(sock)
+    for i in range(0, len(preload), 128):
+        sockets[0].sendall(b"".join(preload[i:i + 128]))
+        check(sockets[0], b"+OK\r\n" * 128)
+    exchange(sockets, batches, 1)
+    return sockets
+
+
+def finish(sockets):
+    # Detect a trailing surplus reply and check each stream's final alignment.
+    for sock in sockets:
+        sock.sendall(frame("PING"))
+        check(sock, b"+PONG\r\n")
+
+
 def cpu_seconds(pid):
     fields = Path(f"/proc/{pid}/stat").read_text().split()
     return (int(fields[13]) + int(fields[14])) / os.sysconf("SC_CLK_TCK")
@@ -110,15 +131,7 @@ def measure(name, binary, cpu, clients, preload, batches, repeats, durable):
             argv += ["--dir", directory, "--init"]
         proc = stack.enter_context(running(argv, port, cwd=directory,
                                            preexec_fn=lambda: os.sched_setaffinity(0, {cpu})))
-        sockets = []
-        for _ in range(clients):
-            sock = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            sockets.append(sock)
-        for i in range(0, len(preload), 128):
-            sockets[0].sendall(b"".join(preload[i:i + 128]))
-            check(sockets[0], b"+OK\r\n" * 128)
-        exchange(sockets, batches, 1)
+        sockets = connect(stack, port, clients, preload, batches)
 
         s0 = cpu_seconds(proc.pid)
         c0 = time.process_time()
@@ -127,10 +140,7 @@ def measure(name, binary, cpu, clients, preload, batches, repeats, durable):
         elapsed = (time.monotonic_ns() - start) / 1e9
         client = time.process_time() - c0
         server = cpu_seconds(proc.pid) - s0
-        # Detect a trailing surplus reply and check each stream's final alignment.
-        for sock in sockets:
-            sock.sendall(frame("PING"))
-            check(sock, b"+PONG\r\n")
+        finish(sockets)
         return dict(ops_s=round(TRACE * repeats / elapsed), seconds=round(elapsed, 6),
                     client_cpu=round(client / elapsed, 3), server_cpu=round(server / elapsed, 3))
 
