@@ -1,0 +1,83 @@
+// RESP2 requests are arrays of bulk strings. A frame borrows its input until
+// dispatch finishes, so pipelining does not allocate one object per argument.
+pub const INPUT: usize = 8192;
+const ARGS: usize = 5;
+
+pub struct Frame<'a> {
+    pub args: [&'a [u8]; ARGS],
+    pub count: usize,
+    pub used: usize,
+}
+
+pub enum Fault {
+    Partial,
+    Malformed,
+}
+
+use Fault::{Malformed, Partial};
+
+#[inline]
+fn number(bytes: &[u8], pos: &mut usize, marker: u8, limit: usize) -> Result<usize, Fault> {
+    let mut i = *pos;
+    if i >= bytes.len() { return Err(Partial); }
+    if bytes[i] != marker { return Err(Malformed); }
+    i += 1;
+    let start = i;
+    let mut n = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\r' {
+            if i == start { return Err(Malformed); }
+            if i + 1 >= bytes.len() { return Err(Partial); }
+            if bytes[i + 1] != b'\n' { return Err(Malformed); }
+            *pos = i + 2;
+            return Ok(n);
+        }
+        if c < b'0' || c > b'9' || (i != start && n == 0) { return Err(Malformed); }
+        // n <= INPUT before every step, including on arbitrarily long digit runs.
+        n = n * 10 + (c - b'0') as usize;
+        if n > limit { return Err(Malformed); }
+        i += 1;
+    }
+    Err(Partial)
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault> {
+    let mut pos = 0;
+    let count = number(bytes, &mut pos, b'*', ARGS)?;
+    if count == 0 { return Err(Malformed); }
+    let empty: &[u8] = b"";
+    let mut args = [empty; ARGS];
+    let mut i = 0;
+    while i < count {
+        let len = number(bytes, &mut pos, b'$', INPUT)?;
+        let end = pos + len;
+        if end + 2 > INPUT { return Err(Malformed); }
+        if end + 2 > bytes.len() { return Err(Partial); }
+        if bytes[end] != b'\r' || bytes[end + 1] != b'\n' { return Err(Malformed); }
+        args[i] = &bytes[pos..end];
+        pos = end + 2;
+        i += 1;
+    }
+    Ok(Frame { args, count, used: pos })
+}
+
+pub fn decimal(out: &mut Vec<u8>, mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 { break; }
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+pub fn bulk(out: &mut Vec<u8>, data: &[u8]) {
+    out.push(b'$');
+    decimal(out, data.len());
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\r\n");
+}

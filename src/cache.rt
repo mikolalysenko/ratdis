@@ -1,0 +1,64 @@
+use crate::policy;
+
+pub const WAYS: usize = 16;
+pub const BUCKETS: usize = 4096;
+pub const MAX_KEY: usize = 512;
+pub const MAX_VALUE: usize = 4096;
+
+pub struct Entry {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+    pub deadline: u64,
+}
+
+pub struct Cache {
+    pub buckets: Vec<Vec<Entry>>,
+}
+
+// The local table hashes every byte, including bytes outside cluster hash tags.
+pub fn bucket(key: &[u8]) -> usize {
+    let mut h = 14695981039346656037u64;
+    for &byte in key {
+        h = (h ^ byte as u64).wrapping_mul(1099511628211);
+    }
+    ((h ^ (h >> 32)) as usize) & (BUCKETS - 1)
+}
+
+// One pass. Remember an expired position but keep looking for a live match.
+// A miss returns either a reusable position or the bucket's current length.
+pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool) {
+    let mut free = entries.len();
+    let mut i = 0;
+    while i < entries.len() {
+        let e = &entries[i];
+        if !policy::live(e.deadline, now) {
+            free = i;
+        } else if e.key.as_slice() == key {
+            return (i, true);
+        }
+        i += 1;
+    }
+    (free, false)
+}
+
+impl Cache {
+    pub fn new() -> Self {
+        let mut buckets = Vec::with_capacity(BUCKETS);
+        for _ in 0..BUCKETS { buckets.push(Vec::new()); }
+        Self { buckets }
+    }
+
+    pub fn replace(&mut self, b: usize, i: usize, key: &[u8], value: &[u8], deadline: u64) {
+        let entries = &mut self.buckets[b];
+        if i == entries.len() {
+            entries.push(Entry { key: key.to_vec(), value: value.to_vec(), deadline });
+        } else {
+            let e = &mut entries[i];
+            e.key.clear();
+            e.key.extend_from_slice(key);
+            e.value.clear();
+            e.value.extend_from_slice(value);
+            e.deadline = deadline;
+        }
+    }
+}

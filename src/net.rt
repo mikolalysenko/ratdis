@@ -1,0 +1,162 @@
+// One level-triggered epoll loop owns all cache state. The only writable
+// interest is a short write or work left in the input buffer after a full batch.
+use crate::command::Store;
+use crate::resp::{self, Fault, INPUT};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const CLIENTS: usize = 128;
+const OUTPUT: usize = 65536;
+const READ: u8 = 1;
+const WRITE: u8 = 4;
+const CLOSE: u8 = 0;
+
+struct Clock {
+    started: Instant,
+    epoch: u64,
+}
+
+impl Clock {
+    fn now(&self) -> u64 {
+        self.epoch.saturating_add(self.started.elapsed().as_millis() as u64)
+    }
+}
+
+struct Peer {
+    stream: TcpStream,
+    input: Vec<u8>,
+    used: usize,
+    output: Vec<u8>,
+    sent: usize,
+    closing: bool,
+    interest: u8,
+}
+
+impl Peer {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            input: vec![0; INPUT],
+            used: 0,
+            output: Vec::with_capacity(16384),
+            sent: 0,
+            closing: false,
+            interest: READ,
+        }
+    }
+
+    fn flush(&mut self) -> u8 {
+        if self.sent < self.output.len() {
+            match self.stream.write(&self.output[self.sent..]) {
+                Ok(0) => return CLOSE,
+                Ok(n) => self.sent += n,
+                Err(e) if transient(&e) => return WRITE,
+                Err(_) => return CLOSE,
+            }
+            if self.sent < self.output.len() { return WRITE; }
+        }
+        let full = self.output.len() >= OUTPUT;
+        self.sent = 0;
+        self.output.clear();
+        if self.closing { CLOSE }
+        else if full && self.used > 0 { WRITE }
+        else { READ }
+    }
+
+    fn service(&mut self, store: &mut Store, clock: &Clock) -> u8 {
+        if self.sent < self.output.len() { return self.flush(); }
+        if self.interest == READ {
+            match self.stream.read(&mut self.input[self.used..]) {
+                Ok(0) => return CLOSE,
+                Ok(n) => self.used += n,
+                Err(e) if transient(&e) => return READ,
+                Err(_) => return CLOSE,
+            }
+        }
+
+        // A batch runs without interleaving and shares a logical clock sample.
+        let now = clock.now();
+        let mut pos = 0;
+        while pos < self.used && self.output.len() < OUTPUT {
+            match resp::parse(&self.input[pos..self.used]) {
+                Ok(request) => {
+                    store.execute(&request, now, &mut self.output);
+                    pos += request.used;
+                }
+                Err(Fault::Partial) if self.used - pos < INPUT => break,
+                Err(_) => {
+                    self.output.extend_from_slice(b"-ERR Protocol error\r\n");
+                    self.closing = true;
+                    break;
+                }
+            }
+        }
+        if pos != 0 && pos < self.used {
+            self.input.copy_within(pos..self.used, 0);
+        }
+        self.used -= pos;
+        self.flush()
+    }
+}
+
+fn transient(e: &io::Error) -> bool {
+    e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted
+}
+
+// Linux x86-64 uses a packed 4-byte mask and an 8-byte user token. We need
+// only the low byte of each. Closing the last socket handle unregisters it.
+fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
+    let mut event = [0u8; 12];
+    event[0] = mask;
+    event[4] = token as u8;
+    if add {
+        linux::epoll_ctl_add(ep, 1, fd as u32, Some(&event)) == 0
+    } else {
+        linux::epoll_ctl_mod(ep, 3, fd as u32, Some(&event)) == 0
+    }
+}
+
+pub fn serve(listener: TcpListener, store: &mut Store) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let epoll = linux::epoll_create1(0);
+    if epoll < 0 || !interest(epoll as u32, listener.as_raw_fd(), CLIENTS, READ, true) {
+        return Err(ErrorKind::Other.into());
+    }
+    let ep = epoll as u32;
+    let mut peers: Vec<Option<Peer>> = Vec::with_capacity(CLIENTS);
+    for _ in 0..CLIENTS { peers.push(None); }
+    let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
+    let clock = Clock { started: Instant::now(), epoch: epoch.as_millis() as u64 };
+    let mut events = [0u8; 768];
+    loop {
+        let n = linux::epoll_wait(ep, &mut events, 64, u32::MAX);
+        if n == -4 { continue; } // EINTR
+        if n < 0 { return Err(ErrorKind::Other.into()); }
+        for j in 0..n as usize {
+            let token = events[j * 12 + 4] as usize;
+            if token == CLIENTS {
+                if let Ok((stream, _)) = listener.accept() {
+                    if let Some(i) = peers.iter().position(|p| p.is_none()) {
+                        if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
+                            && interest(ep, stream.as_raw_fd(), i, READ, true) {
+                            peers[i] = Some(Peer::new(stream));
+                        }
+                    }
+                }
+            } else if token < CLIENTS {
+                if let Some(peer) = &mut peers[token] {
+                    let next = peer.service(store, &clock);
+                    if next == CLOSE || (next != peer.interest &&
+                        !interest(ep, peer.stream.as_raw_fd(), token, next, false)) {
+                        peers[token] = None;
+                    } else {
+                        peer.interest = next;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -2,10 +2,24 @@
 
 A minimal Redis-compatible cache in [Rattle](https://github.com/anthropics/rattle), for x86-64 Linux with AVX2. Research experiment for trusted local clients.
 
-The MVP targets four RESP2 commands, bounded per-key work and a 2× throughput improvement over Redis on a specified pipelined workload. An optional synced journal and static Redis hash slots give the same small interface different recovery and availability choices.
+The volatile server speaks binary RESP2 over loopback TCP. It handles pipelines, `GET`, `SET` with optional `EX` or `PX`, single-key `DEL` and `PING`. It rejects writes to a full bucket instead of evicting a live key.
 
-* [Interface and fault model](docs/design.md) defines the protocol, resource limits, acknowledgement point and behavior during failures.
-* [Proof plan](docs/properties.md) separates properties to check in Rattle from experiments and performance measurements.
-* [Build log](docs/log.md) records the work as it happens, including the benchmark workload chosen before tuning.
+## Development
 
-Design stage. No working-server, proof or speed claims yet.
+Put a [bootstrapped Rattle checkout](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle#building-from-source) at `../rattle` beside this repo. Its compiler should be `../rattle/rattle/build/rattle`. See the [build log](docs/log.md) for the third-party compiler used in isolated development.
+
+```sh
+make dev                          # unproved iteration build
+build/ratdis-dev --port 6380
+# in another terminal
+redis-cli -p 6380 SET greeting hello EX 60
+redis-cli -p 6380 GET greeting
+```
+
+`make fast` uses whole-program optimization and still skips proofs. `make check` uses the upstream Bazel rules to request a verified, optimized executable at `bazel-bin/ratdis`. Rattle is a research preview with [known limitations](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). Use an isolated environment.
+
+## Goals and progress
+
+* [Interface and fault model](docs/design.md) defines the limits, journal design and sharding plan. Journal and cluster support are pending.
+* [Proof plan](docs/properties.md) separates properties to check in Rattle from experiments and measurements.
+* [Build log](docs/log.md) records the work, including the 2× Redis throughput target chosen before tuning. No speed claim yet.

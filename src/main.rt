@@ -1,10 +1,30 @@
-// Initial toolchain check. Network serving comes after the protocol and cache.
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
+mod cache;
+mod command;
+mod net;
 mod policy;
+mod resp;
 
-fn main() {
-    assert!(policy::live(123, 122));
-    assert!(!policy::live(123, 123));
+use std::io;
+use std::net::{Ipv4Addr, TcpListener};
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let mut port = 6380u16;
+    while let Some(arg) = args.next() {
+        if arg == "--port" {
+            port = args.next().and_then(|n| n.parse::<u16>().ok()).unwrap_or(0);
+        } else {
+            port = 0;
+        }
+        if port == 0 {
+            eprintln!("usage: ratdis [--port PORT]");
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let mut store = command::Store { cache: cache::Cache::new() };
+    net::serve(listener, &mut store)
 }

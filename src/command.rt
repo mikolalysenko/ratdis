@@ -1,0 +1,89 @@
+use crate::cache::{self, Cache, MAX_KEY, MAX_VALUE, WAYS};
+use crate::resp::{self, Frame};
+
+const BAD: &[u8] = b"-ERR syntax error\r\n";
+const SIZE: &[u8] = b"-ERR item too large\r\n";
+const MISS: &[u8] = b"$-1\r\n";
+const OK: &[u8] = b"+OK\r\n";
+const INVALID_TTL: &[u8] = b"-ERR invalid expire time in 'set' command\r\n";
+
+fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64> {
+    if text.is_empty() || text[0] == b'0' { return None; }
+    let mut ttl = 0u64;
+    for &c in text {
+        if c < b'0' || c > b'9' { return None; }
+        ttl = ttl.checked_mul(10)?.checked_add((c - b'0') as u64)?;
+    }
+    if seconds { ttl = ttl.checked_mul(1000)?; }
+    let end = now.checked_add(ttl)?;
+    if end > 9223372036854775807 { return None; }
+    Some(end)
+}
+
+pub struct Store {
+    pub cache: Cache,
+}
+
+impl Store {
+    pub fn execute(&mut self, request: &Frame<'_>, now: u64, out: &mut Vec<u8>) {
+        let args = &request.args;
+        let count = request.count;
+        let name = args[0];
+        if name.eq_ignore_ascii_case(b"PING") {
+            if count == 1 { out.extend_from_slice(b"+PONG\r\n"); }
+            else if count == 2 { resp::bulk(out, args[1]); }
+            else { out.extend_from_slice(BAD); }
+            return;
+        }
+        let get = name.eq_ignore_ascii_case(b"GET");
+        let set = name.eq_ignore_ascii_case(b"SET");
+        let del = name.eq_ignore_ascii_case(b"DEL");
+        if !get && !set && !del {
+            out.extend_from_slice(b"-ERR unknown command\r\n");
+            return;
+        }
+        if (set && count != 3 && count != 5) || (!set && count != 2) {
+            out.extend_from_slice(BAD);
+            return;
+        }
+        let key = args[1];
+        if key.len() > MAX_KEY || (set && args[2].len() > MAX_VALUE) {
+            out.extend_from_slice(SIZE);
+            return;
+        }
+        let mut deadline = u64::MAX;
+        if count == 5 {
+            let seconds = args[3].eq_ignore_ascii_case(b"EX");
+            if !seconds && !args[3].eq_ignore_ascii_case(b"PX") {
+                out.extend_from_slice(BAD);
+                return;
+            }
+            match expiration(now, args[4], seconds) {
+                Some(end) => deadline = end,
+                None => {
+                    out.extend_from_slice(INVALID_TTL);
+                    return;
+                }
+            }
+        }
+
+        let b = cache::bucket(key);
+        let (i, hit) = cache::probe(&self.cache.buckets[b], key, now);
+        if get {
+            if hit { resp::bulk(out, &self.cache.buckets[b][i].value); }
+            else { out.extend_from_slice(MISS); }
+        } else if del {
+            if hit {
+                self.cache.buckets[b][i].deadline = 0;
+                out.extend_from_slice(b":1\r\n");
+            } else {
+                out.extend_from_slice(b":0\r\n");
+            }
+        } else if i == WAYS {
+            out.extend_from_slice(b"-OOM bucket full\r\n");
+        } else {
+            self.cache.replace(b, i, key, args[2], deadline);
+            out.extend_from_slice(OK);
+        }
+    }
+}

@@ -25,3 +25,9 @@ A sandboxed Rattle compiler built and ran the upstream hello program. The logic 
 ## 2026-12-18 · Bootstrapping proof checks
 
 The small x86 development environment stopped the first standard-library contracts job at its memory limit. Use a manually dispatched public Linux build for the full proof path. It uses the upstream Bazel rules, checksums the preview inputs and caches the library build. The first executable only exercises the strict deadline predicate. Keeping it tiny isolates toolchain errors from protocol errors.
+
+## 2026-12-18 · First TCP round trip
+
+The initial Rattle server now answers Redis 8.12.2's `redis-cli` on loopback. PING, SET, GET, DEL, a missing key, and a short PX expiry behaved as expected. The implementation uses level-triggered epoll, one clock sample per batch, byte-slice parsing, exact byte equality and a single owner for the bounded table. It has no foreign calls in the application.
+
+The isolated development build used `make dev`, which explicitly skips proofs. Separately, the compiler's `theorem` step accepted the server against the library contracts, including the strict deadline predicate. A complete executable verdict still needs the library proofs. Persistence and sharding are still pending at this point.
