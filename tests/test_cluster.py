@@ -40,13 +40,17 @@ def moved(s, port):
     return b"MOVED %d 127.0.0.1:%d" % (s, port)
 
 
+def slot_keys():
+    keys = {}
+    for i in range(65536):
+        k = i.to_bytes(2, "big")
+        keys[slot(k)] = k
+    return [keys[i] for i in range(16384)]
+
+
 class Cluster(unittest.TestCase):
     def test_every_slot_and_topology(self):
-        keys = {}
-        for i in range(65536):
-            k = i.to_bytes(2, "big")
-            keys[slot(k)] = k
-        self.assertEqual(len(keys), 16384)
+        keys = slot_keys()
         for count in (2, 4, 8, 16):
             base = free_range(count)
             width = 16384 // count
@@ -66,6 +70,54 @@ class Cluster(unittest.TestCase):
                         else:
                             self.assertIsInstance(r, Error)
                             self.assertEqual(r, moved(s, base + s // width))
+
+    def test_all_owners_and_partial_loss(self):
+        count, width = 16, 1024
+        base = free_range(count)
+        keys = slot_keys()
+        opts = ["--cluster", str(base), str(count)]
+        # Even owners are durable. Losing both profiles in the same incident
+        # must leave every unaffected slot available under the original map.
+        lost = {0, 5, 10, 15}
+        with ExitStack() as pool:
+            nodes = {}
+            disks = {i: pool.enter_context(tempfile.TemporaryDirectory())
+                     for i in range(0, count, 2)}
+
+            def start(i, initialize):
+                extra = []
+                if i in disks:
+                    extra = ["--dir", disks[i]] + (["--init"] if initialize else [])
+                nodes[i] = pool.enter_context(ExitStack())
+                nodes[i].enter_context(server(*opts, *extra, port=base + i))
+
+            def bank(i):
+                return keys[i * width:(i + 1) * width]
+
+            def verify(i, cold=False):
+                names = bank(i)
+                with Client(base + i) as c:
+                    result = c.pipeline([("GET", k) for k in names])
+                self.assertEqual(result, [None] * width if cold else names, i)
+
+            for i in range(count):
+                start(i, True)
+            for i in range(count):
+                with Client(base + i) as c:
+                    self.assertEqual(c.pipeline([("SET", k, k) for k in bank(i)]), [b"OK"] * width)
+            for i in lost:
+                nodes[i].close()
+            for i in range(count):
+                if i not in lost:
+                    verify(i)
+            with Client(base + 1) as c:
+                for i in lost:
+                    self.assertEqual(c.command("SET", keys[i * width], "wrong"),
+                                     moved(i * width, base + i))
+            for i in lost:
+                start(i, False)
+            for i in range(count):
+                verify(i, cold=i in lost and i not in disks)
 
     def test_tags_redirects_and_redis_cli(self):
         base = free_range(2)

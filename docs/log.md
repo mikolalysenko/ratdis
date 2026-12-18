@@ -135,3 +135,7 @@ The other tests verify replay after both expired and deleted positions are reuse
 The [seven-pair primary comparison and controls](performance.md) used the public build of `e221e9d`. All seven primary ratios exceeded 2×. The ratio of median rates was 2.82×. At depth 16 it fell to 1.69×. With 16 clients at depth 1, Redis won every pair. The durable ratio was 1.42×, with storage-sensitive results. Five pairs using the stock Redis benchmark client independently measured 2.68× on GET and 2.44× on SET.
 
 A [second proof build](https://github.com/mikolalysenko/ratdis/actions/runs/50407618363) produced the same binary SHA-256. Six trials comparing two owners sharing one CPU with the same owners on separate cores showed 1.73× scaling for balanced traffic. Both builds rejected all 23 deliberate faults.
+
+## 2026-12-18 · Maximum topology failure drill
+
+Started all 16 owners with even indices durable and odd indices volatile. Populated one key in every hash slot. Stopped owners 0, 5, 10 and 15. All 12,288 unaffected keys remained readable, and a surviving owner redirected attempted writes to the missing owners. After restart all 2,048 affected durable keys were restored and all 2,048 affected volatile keys were absent. The suite now has 31 tests.

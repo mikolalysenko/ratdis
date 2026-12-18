@@ -31,7 +31,7 @@ bazel-bin/ratdis --port 7001 --cluster 7000 2 --dir shard1
 redis-cli -2 -c -p 7000 GET foo
 ```
 
-Expect `east` after successful replay. The [automated failure test](../tests/test_cluster.py) also rejects that journal under a different owner or shard count.
+Expect `east` after successful replay. The [automated failure tests](../tests/test_cluster.py) also reject that journal under a different owner or shard count. The largest test starts 16 owners with one key per slot, stops two durable and two volatile owners together and reads all 12,288 unaffected slots during the outage. It then restarts the four owners and checks all 16,384 keys. The 2,048 affected durable keys return, and the 2,048 affected volatile keys are missing.
 
 ## Availability contract
 
