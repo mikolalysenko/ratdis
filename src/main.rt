@@ -2,6 +2,7 @@
 #![targets("x86_64-linux")]
 
 mod cache;
+mod cluster;
 mod command;
 mod journal;
 mod net;
@@ -23,30 +24,50 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> io::Result<()> {
+struct Options {
+    port: u16,
+    directory: Option<String>,
+    topology: cluster::Topology,
+}
+
+fn options() -> Option<Options> {
     let mut args = std::env::args().skip(1);
-    let mut port = 6380u16;
+    let mut port = None;
     let mut directory = None;
+    let mut cluster = None;
     while let Some(arg) = args.next() {
-        if arg == "--port" {
-            port = args.next().and_then(|n| n.parse::<u16>().ok()).unwrap_or(0);
-        } else if arg == "--dir" {
-            directory = args.next();
-            if directory.is_none() { port = 0; }
+        if arg == "--port" && port.is_none() {
+            port = Some(args.next()?.parse::<u16>().ok()?);
+        } else if arg == "--dir" && directory.is_none() {
+            let path = args.next()?;
+            if path.is_empty() { return None; }
+            directory = Some(path);
+        } else if arg == "--cluster" && cluster.is_none() {
+            let base = args.next()?.parse::<u16>().ok()?;
+            let count = args.next()?.parse::<u8>().ok()?;
+            if count < 2 { return None; }
+            cluster = Some((base, count));
         } else {
-            port = 0;
-        }
-        if port == 0 {
-            let _ = writeln!(io::stderr(), "usage: ratdis [--port PORT] [--dir DIRECTORY]");
-            return Err(io::ErrorKind::InvalidInput.into());
+            return None;
         }
     }
+    let port = port.unwrap_or(6380);
+    let (base, count) = cluster.unwrap_or((port, 1));
+    let topology = cluster::Topology::new(port, base, count)?;
+    Some(Options { port, directory, topology })
+}
+
+fn run() -> io::Result<()> {
+    let Some(Options { port, directory, topology }) = options() else {
+        let _ = writeln!(io::stderr(), "usage: ratdis [--port PORT] [--dir DIRECTORY] [--cluster BASE COUNT]");
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
     let mut cache = cache::Cache::new();
     let journal = match directory {
-        Some(dir) => Some(journal::Journal::open(dir.as_str(), &mut cache, 1, 0)?),
+        Some(dir) => Some(journal::Journal::open(dir.as_str(), &mut cache, topology.count, topology.owner)?),
         None => None,
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-    let mut store = command::Store { cache, journal };
+    let mut store = command::Store { cache, journal, topology };
     net::serve(listener, &mut store)
 }

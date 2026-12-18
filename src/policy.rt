@@ -7,3 +7,20 @@ pub fn live(deadline: u64, now: u64) -> bool
 {
     now < deadline
 }
+
+// Index of the primary for this Redis slot. A singleton owns all slots.
+#[total]
+pub fn owner(slot: u16, count: u8) -> u8
+    ensures pair { count ≡ 2 → result ≡ slot % 16384 / 8192 }
+    ensures four { count ≡ 4 → result ≡ slot % 16384 / 4096 }
+    ensures eight { count ≡ 8 → result ≡ slot % 16384 / 2048 }
+    ensures sixteen { count ≡ 16 → result ≡ slot % 16384 / 1024 }
+    ensures bound { 0 < count → result < count }
+{
+    let s = slot % 16384;
+    if count == 2 { return (s / 8192) as u8; }
+    if count == 4 { return (s / 4096) as u8; }
+    if count == 8 { return (s / 2048) as u8; }
+    if count == 16 { return (s / 1024) as u8; }
+    0
+}

@@ -1,0 +1,70 @@
+// Static primary-only Redis slots. Clients route directly to a shard.
+use crate::{policy, resp};
+
+pub struct Topology {
+    base: u16,
+    pub count: u8,
+    pub owner: u8,
+    pub slots: Vec<u8>,
+}
+
+impl Topology {
+    pub fn new(port: u16, base: u16, count: u8) -> Option<Self> {
+        if port == 0 || base == 0 || !matches!(count, 1 | 2 | 4 | 8 | 16) { return None; }
+        let last = base.checked_add(count as u16 - 1)?;
+        if port < base || port > last { return None; }
+        let owner = (port - base) as u8;
+        let slots = if count == 1 { Vec::new() } else { slot_map(base, count) };
+        Some(Self { base, count, owner, slots })
+    }
+
+    pub fn redirect(&self, key: &[u8], out: &mut Vec<u8>) -> bool {
+        if self.count == 1 { return false; }
+        let slot = key_slot(key);
+        let target = policy::owner(slot, self.count);
+        if target == self.owner { return false; }
+        out.extend_from_slice(b"-MOVED ");
+        resp::decimal(out, slot as usize);
+        out.extend_from_slice(b" 127.0.0.1:");
+        resp::decimal(out, self.base as usize + target as usize);
+        out.extend_from_slice(b"\r\n");
+        true
+    }
+}
+
+fn hash_input(key: &[u8]) -> &[u8] {
+    let mut i = 0;
+    while i < key.len() && key[i] != b'{' { i += 1; }
+    if i == key.len() { return key; }
+    let start = i + 1;
+    let mut end = start;
+    while end < key.len() && key[end] != b'}' { end += 1; }
+    if end == key.len() || end == start { key } else { &key[start..end] }
+}
+
+// CRC16/XMODEM, zero seed, non-reflected polynomial 0x1021.
+fn key_slot(key: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &c in hash_input(key) {
+        crc ^= (c as u16) << 8;
+        for _ in 0..8 {
+            let high = crc & 0x8000;
+            crc <<= 1;
+            if high != 0 { crc ^= 0x1021; }
+        }
+    }
+    crc % 16384
+}
+
+fn slot_map(base: u16, count: u8) -> Vec<u8> {
+    let mut data = format!("*{count}\r\n").into_bytes();
+    let width = 16384 / count as usize;
+    for i in 0..count as usize {
+        let lo = i * width;
+        let hi = lo + width - 1;
+        let port = base as usize + i;
+        let row = format!("*3\r\n:{lo}\r\n:{hi}\r\n*3\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{port:040x}\r\n");
+        data.extend_from_slice(row.as_bytes());
+    }
+    data
+}

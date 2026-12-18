@@ -1,4 +1,5 @@
 use crate::cache::{self, Cache, MAX_KEY, MAX_VALUE, WAYS};
+use crate::cluster::Topology;
 use crate::journal::Journal;
 use crate::resp::{self, Frame};
 
@@ -24,6 +25,7 @@ fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64> {
 pub struct Store {
     pub cache: Cache,
     pub journal: Option<Journal>,
+    pub topology: Topology,
 }
 
 impl Store {
@@ -35,6 +37,11 @@ impl Store {
             if count == 1 { out.extend_from_slice(b"+PONG\r\n"); }
             else if count == 2 { resp::bulk(out, args[1]); }
             else { out.extend_from_slice(BAD); }
+            return;
+        }
+        if count == 2 && name.eq_ignore_ascii_case(b"CLUSTER") && args[1].eq_ignore_ascii_case(b"SLOTS") {
+            if self.topology.count == 1 { out.extend_from_slice(b"-ERR cluster support disabled\r\n"); }
+            else { out.extend_from_slice(&self.topology.slots); }
             return;
         }
         let get = name.eq_ignore_ascii_case(b"GET");
@@ -69,6 +76,7 @@ impl Store {
             }
         }
 
+        if self.topology.redirect(key, out) { return; }
         let b = cache::bucket(key);
         let (i, hit) = cache::probe(&self.cache.buckets[b], key, now);
         if get {

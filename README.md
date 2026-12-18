@@ -6,6 +6,19 @@ The server speaks binary RESP2 over loopback TCP. It handles pipelines, `GET`, `
 
 Volatile by default. Add `--dir /path/to/private/directory` to sync a write-ahead journal before replying. Create a separate directory per process. The log holds plaintext, has a 1 GiB cap and has no compaction. See the [restart contract](docs/design.md#restart-and-acknowledgement).
 
+## Static shards
+
+Start one process per port in the same range. For example, run these commands in separate terminals using a verified build.
+
+```sh
+bazel-bin/ratdis --port 7000 --cluster 7000 2
+bazel-bin/ratdis --port 7001 --cluster 7000 2
+redis-cli -c -p 7000 SET foo bar
+redis-cli -c -p 7000 GET foo
+```
+
+Clients can read `CLUSTER SLOTS` or follow `MOVED`. The supported shard counts are 2, 4, 8 and 16. This is static partitioning on loopback. An unreachable owner makes its slots unavailable. There is no automatic failover. To recover each owner independently, give it its own `--dir`.
+
 ## Development
 
 Put a [bootstrapped Rattle checkout](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle#building-from-source) at `../rattle` beside this repo. Its compiler should be `../rattle/rattle/build/rattle`. See the [build log](docs/log.md) for the third-party compiler used in isolated development.
@@ -22,7 +35,7 @@ redis-cli -p 6380 GET greeting
 
 ## Goals and progress
 
-* [Interface and fault model](docs/design.md) defines the limits, journal design and sharding plan. Static cluster support is pending.
+* [Interface and fault model](docs/design.md) defines the limits, journal design and sharding behavior.
 * [Proof plan](docs/properties.md) separates properties to check in Rattle from experiments and measurements.
 * [Build log](docs/log.md) records the work, including the 2× Redis throughput target chosen before tuning. No speed claim yet.
 

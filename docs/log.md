@@ -43,3 +43,9 @@ Running the compiler's library contracts a second time with a larger, capped mem
 Added the optional position-based journal. The owner queues mutations while working on a single input batch. It calls `write_all` and `sync_data` before writing any dependent replies or handling another peer. A sync failure propagates out of the event loop.
 
 All 15 tests passed, including a process kill, downtime expiry, each cut of a final overwrite, a flipped bit at every byte offset of a short log, record reordering and exclusive locking. A 32-byte file-size limit forced a partial append. The first test found that printing the error to another limited file could abort the runtime. Diagnostics are now best-effort. The server exits with a failure code, sends no reply for the affected batch and repairs the prefix on reopen. These are process and filesystem tests. No device power-loss behavior was measured.
+
+## 2026-12-18 · Static shard owners
+
+Two servers exercised `MOVED` with Redis 8.12.2's cluster-aware CLI. The suite now checks all 16,384 slots for each supported shard count against Python's CRC16 implementation. It checks tag edge cases, wrong-owner reads and writes, journal identity and loss of a node. With the second node killed, the first still read its own keys and refused keys for the unavailable owner. Restarting the second owner recovered its value.
+
+All 19 tests passed. The Rattle application theorem also checked the slot-to-owner arithmetic for each width. The CRC implementation, extraction of tags and delivery over TCP still rely on tests for their functional behavior.
