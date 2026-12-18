@@ -50,6 +50,14 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool)
         result.1 ≡ false → (j : ℕ) (e : types.cache-Entry) →
         j < 16 → get_elem? entries.now j ≡ Some e → now < e.deadline → e.key ≢ key.now
     }
+    ensures sole {
+        length entries.now ≤ 16 → specs.Unique entries.now now →
+        specs.OnlyAt entries.now key.now now result.0
+    }
+    ensures safe_target {
+        (e : types.cache-Entry) → result.0 < 16 →
+        get_elem? entries.now result.0 ≡ Some e → now < e.deadline → e.key ≡ key.now
+    }
     ensures vacant {
         result.1 ≡ false → result.0 < 16 → (e : types.cache-Entry) →
         get_elem? entries.now result.0 ≡ Some e → e.deadline ≤ now
@@ -100,6 +108,10 @@ pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], dea
     requires position { i ≤ length entries.old }
     requires capacity { i < 16 }
     ensures size { length entries.new ≡ max (length entries.old) (i + 1) }
+    ensures unique {
+        (now : ℕ) → specs.Unique entries.old now →
+        specs.OnlyAt entries.old key.now now i → specs.Unique entries.new now
+    }
     ensures stored {
         (e : types.cache-Entry) × (get_elem? entries.new i ≡ Some e)
             × (e.key ≡ key.now) × (e.value ≡ value.now) × (e.deadline ≡ deadline)
@@ -125,6 +137,9 @@ pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], dea
 pub fn erase(entries: &mut [Entry], i: usize)
     requires { i < length entries.old }
     ensures size { length entries.new ≡ length entries.old }
+    ensures unique {
+        (now : ℕ) → specs.Unique entries.old now → specs.Unique entries.new now
+    }
     ensures cleared {
         (e : types.cache-Entry) × (get_elem? entries.new i ≡ Some e) × (e.deadline ≡ 0)
     }

@@ -1,3 +1,6 @@
+pub mod Recovery
+pub mod Map
+pub from Map use Unique, OnlyAt
 pub mod Hash
 pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, crc32c
 

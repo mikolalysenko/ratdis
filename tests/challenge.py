@@ -50,6 +50,19 @@ def challenge(run, source, scratch):
                 raise SystemExit(f"missing rejection for {fn}: {wrong!r}")
             print(f"rejected {fn}: {wrong!r}", flush=True)
 
+        model = package / "specs" / "Recovery.antt"
+        original = model.read_text()
+        condition = "(leb (width r) n) (r ∷ complete"
+        if original.count(condition) != 1:
+            raise SystemExit("stale model control")
+        model.write_text(original.replace(condition, "(leb (width r) (n + 1)) (r ∷ complete"))
+        result = run(package)
+        if (result.returncode == 0 or "Recovery.antt" not in result.stdout
+                or "prefix (r ∷ rs) n =" not in result.stdout):
+            print(result.stdout[-3000:])
+            raise SystemExit("missing rejection for premature recovery")
+        print("rejected one-byte-short record in recovery model", flush=True)
+
 
 def bazel(package):
     flags = []

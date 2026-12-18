@@ -1,0 +1,21 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.ratdis.types use cache-Entry
+from RattleGenerated.Prelude use Some, ◌≡◌
+from native.List use get_elem?
+from std.List use List
+
+abbrev pub Unique : List cache-Entry → ℕ → Type 0
+Unique entries now =
+    (i j : ℕ) (x y : cache-Entry) →
+    get_elem? entries i ≡ Some x → get_elem? entries j ≡ Some y →
+    now < x.deadline → now < y.deadline → x.key ≡ y.key → i ≡ j
+
+abbrev pub OnlyAt : List cache-Entry → List ℕ → ℕ → ℕ → Type 0
+OnlyAt entries key now i =
+    (j : ℕ) (e : cache-Entry) →
+    get_elem? entries j ≡ Some e → now < e.deadline → e.key ≡ key → j ≡ i
+
+-- Advancing time can only remove live entries.
+pub later : (entries : List cache-Entry) (t u : ℕ) → t < u → Unique entries t → Unique entries u
+later entries t u advances unique i j x y hx hy lx ly same =
+    unique i j x y hx hy (omega only (advances, lx)) (omega only (advances, ly)) same
