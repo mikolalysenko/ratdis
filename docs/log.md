@@ -53,3 +53,7 @@ All 19 tests passed. The Rattle application theorem also checked the slot-to-own
 ## 2026-12-18 · Separating theorem checks from executable checks
 
 The [initial public build](https://github.com/mikolalysenko/ratdis/actions/runs/50400653493) verified the tiny deadline scaffold and filled the standard-library cache. The manual check now also runs the integration suite against a pinned Redis source build and retains the optimized executable for one day for comparison on another Linux host. Its SHA-256 identifies which executable was measured.
+
+## 2026-12-18 · First measurement harness
+
+The benchmark driver precomputes a trace and its exact expected replies, including changing values. Clients update disjoint keys to avoid a nondeterministic oracle. The first one-pair smoke run on the unproved optimizer build measured 5.22M vs 1.65M ops/s on the primary mix. This is a development observation only. The comparison to publish is the repeated run on the checked executable, with the depth-1 controls alongside it.
