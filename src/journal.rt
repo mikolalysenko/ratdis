@@ -1,13 +1,15 @@
 // Append-only replacement log. Store the physical position so replay never
 // has to decide which old entry was expired at the time of a SET.
 use crate::cache::{self, BUCKETS, Cache, MAX_KEY, MAX_VALUE, WAYS};
+use crate::policy::{self, Extent};
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::AsRawFd;
 
-const LIMIT: usize = 1 << 30;
-const HEADER: usize = 16;
-const RECORD: usize = 28;
+pub const LIMIT: usize = 1 << 30;
+pub const HEADER: usize = 16;
+pub const RECORD: usize = 28;
 
 pub struct Journal {
     file: File,
@@ -87,8 +89,10 @@ impl Journal {
     // checksum, header checksum, key and value. All integers are little-endian.
     pub fn stage(&mut self, b: usize, i: usize, key: &[u8], value: &[u8], deadline: u64) -> bool {
         let at = self.pending.len();
-        let offset = self.synced + at;
-        if offset + RECORD + key.len() + value.len() > LIMIT { return false; }
+        let offset = self.synced.saturating_add(at);
+        if !matches!(policy::extent(offset, LIMIT, key.len(), value.len(), true), Extent::Complete(_)) {
+            return false;
+        }
         let data = &mut self.pending;
         data.extend_from_slice(&(offset as u32).to_le_bytes());
         data.extend_from_slice(&((b * WAYS + i) as u32).to_le_bytes());
@@ -107,8 +111,9 @@ impl Journal {
 
     pub fn commit(&mut self) -> io::Result<()> {
         if !self.pending.is_empty() {
-            self.file.write_all(&self.pending)?;
-            self.file.sync_data()?;
+            if !policy::persist(self.file.as_raw_fd() as u32, &self.pending) {
+                return Err(ErrorKind::Other.into());
+            }
             self.synced += self.pending.len();
             self.pending.clear();
         }
@@ -122,20 +127,19 @@ fn replay(file: &mut File, cache: &mut Cache, length: usize) -> io::Result<usize
     let mut body = [0u8; MAX_KEY + MAX_VALUE];
     while at + RECORD <= length {
         file.read_exact(&mut head)?;
-        if read_u32(&head, 0) as usize != at || crc(&head[..24]) != read_u32(&head, 24) {
-            return Err(invalid());
-        }
+        let valid = read_u32(&head, 0) as usize == at && crc(&head[..24]) == read_u32(&head, 24);
         let slot = read_u32(&head, 4) as usize;
         let b = slot / WAYS;
         let i = slot % WAYS;
         let deadline = read_u32(&head, 8) as u64 | ((read_u32(&head, 12) as u64) << 32);
         let k = u16::from_le_bytes([head[16], head[17]]) as usize;
         let v = u16::from_le_bytes([head[18], head[19]]) as usize;
-        if b >= BUCKETS || i > cache.buckets[b].len() || k > MAX_KEY || v > MAX_VALUE {
-            return Err(invalid());
-        }
-        let end = at + RECORD + k + v;
-        if end > length { break; }
+        let valid = valid && b < BUCKETS && i <= cache.buckets[b].len();
+        let end = match policy::extent(at, length, k, v, valid) {
+            Extent::Invalid => return Err(invalid()),
+            Extent::Incomplete => break,
+            Extent::Complete(next) => next,
+        };
         file.read_exact(&mut body[..k + v])?;
         let key = &body[..k];
         if crc(&body[..k + v]) != read_u32(&head, 20) || cache::bucket(key) != b {
@@ -145,9 +149,9 @@ fn replay(file: &mut File, cache: &mut Cache, length: usize) -> io::Result<usize
             if v != 0 || i >= cache.buckets[b].len() || cache.buckets[b][i].key.as_slice() != key {
                 return Err(invalid());
             }
-            crate::policy::erase(&mut cache.buckets[b], i);
+            policy::erase(&mut cache.buckets[b], i);
         } else {
-            crate::policy::install(&mut cache.buckets[b], i, key, &body[k..k + v], deadline);
+            policy::install(&mut cache.buckets[b], i, key, &body[k..k + v], deadline);
         }
         at = end;
     }

@@ -25,7 +25,8 @@ pub fn owner(slot: u16, count: u8) -> u8
     0
 }
 
-use crate::cache::{Entry, WAYS};
+use crate::cache::{Entry, MAX_KEY, MAX_VALUE, WAYS};
+use crate::journal::{HEADER, RECORD, LIMIT};
 ghost { from native.List use get_elem? };
 
 // Remember an expired position but keep looking for a live match. Mark the
@@ -132,4 +133,50 @@ pub fn erase(entries: &mut [Entry], i: usize)
     }
 {
     entries[i].deadline = 0;
+}
+
+// This is the only persistence barrier for mutation batches. Stop on every
+// short write, and leave any tail for recovery on the next start.
+#[never_panics]
+#[unconfined]
+pub fn persist(fd: u32, batch: &[u8]) -> bool
+    always io { specs.Own (specs.Attempt fd batch.now io.old) io.log }
+    ensures io { specs.Committed fd batch.now io.old io.new result }
+{
+    let n = std::os::linux::write(fd, batch);
+    if n < 0 || n as usize != batch.len() { return false; }
+    std::os::linux::fdatasync(fd) == 0
+}
+
+#[derive(Drop)]
+pub enum Extent {
+    Invalid,
+    Incomplete,
+    Complete(usize),
+}
+
+// Both the writer and the reader use this framing rule. 'available' is the
+// journal cap on append, or the observed length on replay.
+#[total]
+pub fn extent(at: usize, available: usize, k: usize, v: usize, valid: bool) -> Extent
+    ensures {
+        let end = at + 28 + k + v in
+        let fits = valid && leb 16 at && leb at available && leb available 1073741824
+            && leb k 512 && leb v 4096 && leb end 1073741824 in
+        result ≡ cond fits
+            (cond (leb end available) (types.policy-Extent.Complete end) types.policy-Extent.Incomplete)
+            types.policy-Extent.Invalid
+    }
+    ensures progress {
+        (end : ℕ) → result ≡ types.policy-Extent.Complete end →
+        (at + 28 ≤ end) × (end ≤ at + 4636) × (end ≤ available)
+    }
+{
+    if !valid || at < HEADER || at > available || available > LIMIT || k > MAX_KEY || v > MAX_VALUE {
+        return Extent::Invalid;
+    }
+    let end = at + RECORD + k + v;
+    if end > LIMIT { return Extent::Invalid; }
+    if end > available { return Extent::Incomplete; }
+    Extent::Complete(end)
 }

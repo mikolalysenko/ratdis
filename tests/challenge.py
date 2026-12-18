@@ -6,6 +6,10 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("extent", "if end > available {", "if end > available + 1 {"),
+    ("extent", "if !valid || at < HEADER", "if at < HEADER"),
+    ("persist-io", "std::os::linux::fdatasync(fd) == 0", "true"),
+    ("persist-io", "n as usize != batch.len()", "n as usize > batch.len()"),
     ("live", "now < deadline\n}", "now <= deadline\n}"),
     ("owner", "(s / 4096) as u8", "(s / 8192) as u8"),
     ("probe", "e.key.as_slice() == key", "e.key.len() == key.len()"),

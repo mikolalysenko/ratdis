@@ -65,3 +65,9 @@ The [first complete server verdict](https://github.com/mikolalysenko/ratdis/acti
 Moved probing, deadline conversion, replacement and deletion into total Rattle functions. The decreasing measure starts at 16 and drops once per unsuccessful comparison. The loop invariant remembers the absence of a matching live key before the cursor, and whether every earlier entry was live or a reusable position was found. It proves that a hit is exact and live, a miss cannot hide a match within the bucket, and the full sentinel entails 16 live positions. The update postconditions specify the new bytes, deadline, length and preservation of other positions.
 
 The application theorem passed and seven deliberately broken versions were rejected at their intended goals. These include comparing only lengths, permitting a seventeenth probe, storing key bytes as the value, accepting equality at expiry and routing four shards like two. The controls use temporary copies. Run `make challenge` to reproduce them.
+
+## 2026-12-18 · Proving the journal barrier
+
+Replaced the high-level write and sync pair with one small function whose IO contract observes the Linux calls directly. A successful result entails a write of the exact bytes, the full byte count returned and a successful fdatasync on the same descriptor, in that order. Any short write now stops the owner immediately. Removing the sync or accepting a short write fails the IO proof.
+
+Both append and replay now call the same checked record-length function. It rejects invalid metadata or over-limit lengths before classifying a short body as incomplete. A complete record advances 28–4,636 bytes without passing the end. Accepting one byte too few or ignoring the validity flag failed the proofs. The checks of the header bytes themselves, the publication point in the event loop, and the storage device's persistence behavior are separate obligations.
