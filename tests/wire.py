@@ -74,11 +74,11 @@ def port_number():
 
 
 @contextlib.contextmanager
-def running(argv, port, *, cwd=None, preexec_fn=None):
+def running(argv, port, *, cwd=None, preexec_fn=None, startup_timeout=12):
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=log, preexec_fn=preexec_fn)
         try:
-            deadline = time.monotonic() + 12
+            deadline = time.monotonic() + startup_timeout
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
                     with Client(port) as client:
@@ -97,9 +97,9 @@ def running(argv, port, *, cwd=None, preexec_fn=None):
 
 
 @contextlib.contextmanager
-def server(*extra, port=None):
+def server(*extra, port=None, startup_timeout=12):
     port = port or port_number()
-    with running([SERVER, "--port", str(port), *extra], port) as proc:
+    with running([SERVER, "--port", str(port), *extra], port, startup_timeout=startup_timeout) as proc:
         yield port, proc
 
 

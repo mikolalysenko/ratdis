@@ -69,4 +69,6 @@ make test REDIS_SERVER="$PWD/../redis-8.12.2/src/redis-server" REDIS_CLI="$PWD/.
 make challenge
 ```
 
+For an optional full-capacity recovery test, run `python3 tests/full_journal.py /path/to/scratch` with a free 1 GiB plus filesystem overhead on the scratch volume. It creates a temporary journal, fills it using the client protocol, checks refusal at capacity, restarts and tests a file one byte over the limit. The temporary directory is removed on completion.
+
 `make challenge` checks that deliberately broken implementations fail the intended proofs. `make dev` and `make fast` skip proof checking for local iteration. Only use `make check` for proof evidence.

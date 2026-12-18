@@ -139,3 +139,7 @@ A [second proof build](https://github.com/mikolalysenko/ratdis/actions/runs/5040
 ## 2026-12-18 · Maximum topology failure drill
 
 Started all 16 owners with even indices durable and odd indices volatile. Populated one key in every hash slot. Stopped owners 0, 5, 10 and 15. All 12,288 unaffected keys remained readable, and a surviving owner redirected attempted writes to the missing owners. After restart all 2,048 affected durable keys were restored and all 2,048 affected volatile keys were absent. The suite now has 31 tests.
+
+## 2026-12-18 · Full journal boundary
+
+Filled a real 1 GiB journal via 262,144 SETs on an isolated tmpfs. Reads continued, updates and live deletes returned OOM and a missing delete still returned zero. The last value survived a full replay. Startup refused the journal one byte over the limit. The [optional test](../tests/full_journal.py) reproduced this in 19.97 seconds including 8.74 seconds for reopen. A memory-backed filesystem exercises byte handling and the cap. Physical disk latency and power failure need different experiments.
