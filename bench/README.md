@@ -17,3 +17,18 @@ The primary measurement was [specified before implementing the server](../docs/l
 * `--suite durable` tests the same mixed workload at depth 128 with ratdis's synced journal and Redis AOF `appendfsync always` on the same temporary filesystem. Set `TMPDIR` to a local disk. The two servers can group writes differently. The durable suite is outside the volatile performance target.
 
 This measures end-to-end loopback throughput. Different item sizes, misses, clocks, numbers of connections, traffic distributions, durability policies and physical networks can change the result substantially.
+
+## Reproducing the published controls
+
+See the [measurements and raw trial links](../docs/performance.md). From the project root, use a local disk for `TMPDIR`. Pick two distinct available cores with `--cpus` or leave it out to use the first two.
+
+```sh
+python3 bench/compare.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --suite all --trials 7
+python3 bench/compare.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --suite durable --trials 7
+python3 bench/stock.py bazel-bin/ratdis ../redis-8.12.2/src --trials 5
+python3 bench/scale.py bazel-bin/ratdis --trials 6
+```
+
+`stock.py` runs the upstream redis-benchmark binary, verifies preloading, warms up both commands and checks every value length afterwards. Its traffic is randomized independently by the stock client. It reports throughput for separate SET and GET runs.
+
+`scale.py` needs four available logical CPUs. Use `--cpus SERVER0 SERVER1 CLIENT0 CLIENT1` to control placement or `--share` for a two-CPU smoke test. Two independent client processes each send a checked 90/10 trace to an 8,192-key bank. The tags `{b}` and `{a}` give slots 3300 and 15495. They divide traffic equally between the two owners. Both clients start after a common warmup barrier. Throughput counts both clients' commands over the interval from the first start to the last finish. The three cases rotate in order over trials. The optional `measure_shards` input in the manual GitHub build runs this same experiment.

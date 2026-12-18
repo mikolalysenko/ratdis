@@ -129,3 +129,9 @@ Updated the [proof ledger](properties.md) with the evidence for each of the eigh
 The [checked writer and decoder build](https://github.com/mikolalysenko/ratdis/actions/runs/50407347757) passed 27 tests and rejected all 23 deliberate errors. Three further tests passed on the same executable. A child-only [libseccomp rule](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html) returned EIO for fdatasync while leaving startup fsync and the journal write alone. No SET or dependent GET reply escaped. Restarting on the same boot found the complete but unanswered change. This deliberately demonstrates the ambiguous outcome. It did not simulate power loss.
 
 The other tests verify replay after both expired and deleted positions are reused in a saturated bucket and confirm a volatile owner restarts empty while a second owner continues. The full integration suite is now 30 tests.
+
+## 2026-12-18 · Measurements on the checked executable
+
+The [seven-pair primary comparison and controls](performance.md) used the public build of `e221e9d`. All seven primary ratios exceeded 2×. The ratio of median rates was 2.82×. At depth 16 it fell to 1.69×. With 16 clients at depth 1, Redis won every pair. The durable ratio was 1.42×, with storage-sensitive results. Five pairs using the stock Redis benchmark client independently measured 2.68× on GET and 2.44× on SET.
+
+A [second proof build](https://github.com/mikolalysenko/ratdis/actions/runs/50407618363) produced the same binary SHA-256. Six trials comparing two owners sharing one CPU with the same owners on separate cores showed 1.73× scaling for balanced traffic. Both builds rejected all 23 deliberate faults.

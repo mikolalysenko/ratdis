@@ -1,0 +1,8 @@
+{"sha256": {"ratdis": "d2c5ffb28d64a17121dbf6c794d1c4508db315fbe94310edf9761205bfe4f04a", "redis": "2eb5f64d200b0e27148d8abb1533827e82f2231f2ec4d76e55a0e26e92c77db1", "tool": "b3ea4d7f0a74e4d0470edd674db33ea935240154dbd383b391691db556fec725"}, "cpus": [13, 14]}
+{"trial": 1, "ratdis": {"SET": 2755929, "GET": 5056790}, "redis": {"SET": 1508656, "GET": 1965687}}
+{"trial": 2, "redis": {"SET": 1524802, "GET": 1882137}, "ratdis": {"SET": 3736374, "GET": 5048998}}
+{"trial": 3, "ratdis": {"SET": 3685939, "GET": 5072446}, "redis": {"SET": 1212731, "GET": 1192431}}
+{"trial": 4, "redis": {"SET": 1304458, "GET": 1932076}, "ratdis": {"SET": 3263745, "GET": 5041231}}
+{"trial": 5, "ratdis": {"SET": 3736374, "GET": 3653066}, "redis": {"SET": 1525512, "GET": 1696066}}
+{"workload": "SET", "median": {"ratdis": 3685939, "redis": 1508656}, "ratio": 2.4432}
+{"workload": "GET", "median": {"ratdis": 5048998, "redis": 1882137}, "ratio": 2.6826}
