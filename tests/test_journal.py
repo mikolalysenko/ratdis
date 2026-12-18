@@ -1,3 +1,5 @@
+from contextlib import ExitStack
+import os
 from pathlib import Path
 import resource
 import signal
@@ -6,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-from wire import Client, SERVER, frame, port_number, running, server
+from wire import Client, SERVER, frame, port_number, reply, running, server
 
 
 def cap_file_size():
@@ -111,6 +113,60 @@ class Journal(unittest.TestCase):
         self.path.rename(real)
         self.path.symlink_to(real)
         self.refuse()
+
+    def test_joint_short_write_releases_no_replies(self):
+        port = port_number()
+        argv = [SERVER, "--port", str(port), *self.create]
+        with running(argv, port, preexec_fn=cap_file_size) as proc, ExitStack() as stack:
+            peers = [stack.enter_context(Client(port)) for _ in range(8)]
+            for c in peers:
+                self.assertEqual(c.command("PING"), b"PONG")
+            # Queue one failing batch while the owner is stopped. A staged
+            # value must never reach the socket, even via another connection.
+            proc.send_signal(signal.SIGSTOP)
+            _, status = os.waitpid(proc.pid, os.WUNTRACED)
+            self.assertTrue(os.WIFSTOPPED(status))
+            for i, c in enumerate(peers):
+                c.sock.sendall(frame("SET", "shared", i) + frame("GET", "shared"))
+            proc.send_signal(signal.SIGCONT)
+            self.assertGreater(proc.wait(timeout=3), 0)
+            for c in peers:
+                try:
+                    self.assertEqual(c.file.read(1), b"")
+                except ConnectionResetError:
+                    pass  # kernel discarded unread input when the owner exited
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertIsNone(c.command("GET", "shared"))
+
+    def test_kill_with_concurrent_pipelines(self):
+        streams, count = 8, 256
+        keys = [[f"key:{i}:{j}" for j in range(count)] for i in range(streams)]
+        values = [bytes([i]) * 256 for i in range(streams)]
+        with server(*self.create) as (port, proc), ExitStack() as stack:
+            peers = [stack.enter_context(Client(port)) for _ in range(streams)]
+            for c, names, v in zip(peers, keys, values):
+                c.sock.sendall(b"".join(frame("set", k, v) for k in names))
+            # Know a nonempty prefix on every connection, kill without
+            # draining the rest, then count all replies that made it out.
+            observed = []
+            for c in peers:
+                self.assertEqual(reply(c.file), b"OK")
+                observed.append(1)
+            proc.kill()
+            proc.wait(timeout=3)
+            for i, c in enumerate(peers):
+                try:
+                    while observed[i] < count:
+                        self.assertEqual(reply(c.file), b"OK")
+                        observed[i] += 1
+                except (EOFError, ConnectionResetError):
+                    pass
+        with server(*self.args) as (port, _), Client(port) as c:
+            for names, v, acknowledged in zip(keys, values, observed):
+                results = c.pipeline([("GET", k) for k in names])
+                survived = results.count(v)
+                self.assertGreaterEqual(survived, acknowledged)
+                self.assertEqual(results, [v] * survived + [None] * (count - survived))
 
     def test_short_write_no_acknowledgement(self):
         port = port_number()

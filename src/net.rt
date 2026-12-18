@@ -13,6 +13,8 @@ const OUTPUT: usize = 65536;
 const READ: u8 = 1;
 const WRITE: u8 = 4;
 const CLOSE: u8 = 0;
+const FLUSH: u8 = 2; // internal action, never passed to epoll
+const EVENTS: usize = 64;
 
 struct Clock {
     started: Instant,
@@ -66,14 +68,14 @@ impl Peer {
         else { READ }
     }
 
-    fn service(&mut self, store: &mut Store, clock: &Clock) -> io::Result<u8> {
-        if self.sent < self.output.len() { return Ok(self.flush()); }
+    fn prepare(&mut self, store: &mut Store, clock: &Clock) -> u8 {
+        if self.sent < self.output.len() { return FLUSH; }
         if self.interest == READ {
             match self.stream.read(&mut self.input[self.used..]) {
-                Ok(0) => return Ok(CLOSE),
+                Ok(0) => return CLOSE,
                 Ok(n) => self.used += n,
-                Err(e) if transient(&e) => return Ok(READ),
-                Err(_) => return Ok(CLOSE),
+                Err(e) if transient(&e) => return READ,
+                Err(_) => return CLOSE,
             }
         }
 
@@ -98,10 +100,7 @@ impl Peer {
             self.input.copy_within(pos..self.used, 0);
         }
         self.used -= pos;
-        // No reply (including a dependent read) or other peer may observe
-        // staged writes before sync. On storage error, propagate out of serve.
-        if let Some(log) = &mut store.journal { log.commit()?; }
-        Ok(self.flush())
+        FLUSH
     }
 }
 
@@ -133,9 +132,10 @@ pub fn serve(listener: TcpListener, store: &mut Store) -> io::Result<()> {
     for _ in 0..CLIENTS { peers.push(None); }
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
     let clock = Clock { started: Instant::now(), epoch: epoch.as_millis() as u64 };
-    let mut events = [0u8; 768];
+    let mut events = [0u8; 12 * EVENTS];
+    let mut actions = [CLOSE; EVENTS];
     loop {
-        let n = linux::epoll_wait(ep, &mut events, 64, u32::MAX);
+        let n = linux::epoll_wait(ep, &mut events, EVENTS as u32, u32::MAX);
         if n == -4 { continue; } // EINTR
         if n < 0 { return Err(ErrorKind::Other.into()); }
         for j in 0..n as usize {
@@ -151,7 +151,20 @@ pub fn serve(listener: TcpListener, store: &mut Store) -> io::Result<()> {
                 }
             } else if token < CLIENTS {
                 if let Some(peer) = &mut peers[token] {
-                    let next = peer.service(store, &clock)?;
+                    actions[j] = peer.prepare(store, &clock);
+                }
+            }
+        }
+
+        // An epoll result contains each registered socket at most once.
+        // The whole group runs serially. Release no reply, including a read
+        // dependent on another peer's write, until the joint barrier succeeds.
+        if let Some(log) = &mut store.journal { log.commit()?; }
+        for j in 0..n as usize {
+            let token = events[j * 12 + 4] as usize;
+            if token < CLIENTS {
+                if let Some(peer) = &mut peers[token] {
+                    let next = if actions[j] == FLUSH { peer.flush() } else { actions[j] };
                     if next == CLOSE || (next != peer.interest &&
                         !interest(ep, peer.stream.as_raw_fd(), token, next, false)) {
                         peers[token] = None;

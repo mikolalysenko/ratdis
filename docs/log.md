@@ -81,3 +81,9 @@ Changing the decimal multiplier to 11, returning zero bytes consumed, and includ
 ## 2026-12-18 · Separating initialization from recovery
 
 An open-or-create policy can hide a missing volume. Durable first boot now requires `--dir DIRECTORY --init`, using exclusive creation. Ordinary restarts refuse missing or empty journals, and a second initialization cannot overwrite a journal. Test 20 covers loss of the file, partial signatures and successful restoration. A correctly formed but stale backup still requires the operator to know which volume and generation are current.
+
+## 2026-12-18 · Group commit
+
+A one-pair check found a serious cost in durable mode. Syncing a separate write per connection produced 113k ops/s vs 507k with Redis AOF always. Split the loop into a serial preparation pass over the ready sockets, a single sync for all staged writes, and a reply pass. A failure exits before the reply pass. There is no deliberate delay to form larger groups.
+
+The new build passed 22 tests. Two tests run eight connections at once. One forces a short append and watches for any reply escaping the failed group. Another kills the owner while draining eight pipelines, restarts it and checks a prefix on each stream covering every observed success. Both passed ten additional runs. Three exploratory durable pairs yielded 122k vs 117k ops/s. The large change in the reference rate makes these poor estimates of the speedup from the change. Durable results are reported separately.
