@@ -1,0 +1,147 @@
+import os
+import random
+import shutil
+import socket
+import subprocess
+import time
+import unittest
+
+from wire import Client, Error, frame, redis, reply, server
+
+REDIS = os.environ.get("REDIS_SERVER") or shutil.which("redis-server")
+CLI = os.environ.get("REDIS_CLI") or shutil.which("redis-cli")
+
+
+def bucket(key):
+    h = 14695981039346656037
+    for c in key:
+        h = ((h ^ c) * 1099511628211) % (1 << 64)
+    return (h ^ (h >> 32)) & 4095
+
+
+def colliders(n):
+    keys = []
+    i = 0
+    while len(keys) < n:
+        key = i.to_bytes(4, "little")
+        if bucket(key) == 0:
+            keys.append(key)
+        i += 1
+    return keys
+
+
+class Cache(unittest.TestCase):
+    def setUp(self):
+        self.port, self.proc = self.enterContext(server())
+        self.c = self.enterContext(Client(self.port))
+
+    def test_binary_and_pipeline(self):
+        k, v = b"\0a\r\nb", bytes(range(256)) * 16
+        commands = [("PING",), ("ping", k), ("GET", k), ("sEt", k, v),
+                    ("Get", k), ("set", k, b""), ("get", k), ("DEL", k),
+                    ("del", k), ("set", b"", k), ("get", b""), ("GET", k)]
+        self.assertEqual(self.c.pipeline(commands),
+                         [b"PONG", k, None, b"OK", v, b"OK", b"", 1, 0, b"OK", k, None])
+
+    def test_split_at_every_byte(self):
+        request = frame("SET", b"k", b"a\r\n$3\0", "PX", 60000)
+        with Client(self.port) as witness:
+            for cut in range(1, len(request)):
+                self.c.sock.sendall(request[:cut])
+                self.assertIsNone(witness.command("get", "k"))
+                self.c.sock.sendall(request[cut:] + frame("get", "k"))
+                self.assertEqual(reply(self.c.file), b"OK")
+                self.assertEqual(reply(self.c.file), b"a\r\n$3\0")
+                self.assertEqual(witness.command("del", "k"), 1)
+        self.c.sock.sendall(request[:-1])
+        self.c.sock.shutdown(socket.SHUT_WR)
+        self.assertEqual(self.c.file.read(1), b"")
+        with Client(self.port) as witness:
+            self.assertIsNone(witness.command("get", "k"))
+
+    def test_expiry(self):
+        cmd = self.c.command
+        self.assertEqual(cmd("set", "a", "old", "pX", 80), b"OK")
+        self.assertEqual(cmd("set", "b", "old", "px", 80), b"OK")
+        self.assertEqual(cmd("set", "a", "new"), b"OK")
+        self.assertEqual(cmd("set", "c", "kept", "ex", 10), b"OK")
+        time.sleep(.12)
+        self.assertIsNone(cmd("GET", "b"))
+        self.assertEqual(cmd("DEL", "b"), 0)
+        self.assertEqual(cmd("GET", "a"), b"new")
+        self.assertEqual(cmd("GET", "c"), b"kept")
+
+    def test_rejected_commands_preserve_state_and_alignment(self):
+        key = b"k" * 512
+        self.assertEqual(self.c.command("SET", key, "old"), b"OK")
+        invalid = [("SET", key), ("SET", key, "v", "NX"),
+                   ("SET", key, "v", "KEEPTTL", "1"), ("GET", key, "extra"),
+                   ("DEL", key, key), ("unknown",), ("SET", key, b"x" * 4097),
+                   ("SET", key + b"!", b"v"), ("GET", key + b"!")]
+        for ttl in (0, -1, b"", b"0x1", b"+1", b"01", b"1 ", 2**64, 2**63-1, b"9"*40):
+            invalid.append(("SET", key, "v", "PX", ttl))
+        invalid.append(("SET", key, "v", "EX", 2**62))
+        answers = self.c.pipeline(invalid + [("GET", key), ("PING",)])
+        for ans in answers[:-2]:
+            self.assertIsInstance(ans, Error)
+        self.assertEqual(answers[-2:], [b"old", b"PONG"])
+
+    def test_malformed_closes_only_that_peer(self):
+        bad = [b"GET k\r\n", b"*0\r\n", b"*6\r\n", b"*-1\r\n",
+               b"*1\r\n$99999999999999\r\n", b"*1\r\n$8192\r\n",
+               b"*01\r\n", b"*1\r\n$-1\r\n", b"*1\r\n$4\r\nPING\n\n",
+               b"*1\r\n$X\r\n", b"*1\r\n$\r\n", b"*1\r\n$01\r\nx\r\n"]
+        for data in bad:
+            with Client(self.port) as peer:
+                peer.sock.sendall(frame("set", "k", "kept") + data + frame("del", "k"))
+                self.assertEqual(reply(peer.file), b"OK")
+                self.assertIsInstance(reply(peer.file), Error)
+                self.assertEqual(peer.file.read(1), b"")
+            self.assertEqual(self.c.command("get", "k"), b"kept")
+
+    def test_full_bucket_does_not_evict_or_alias(self):
+        keys = colliders(17)
+        for k in keys[:16]:
+            self.assertEqual(self.c.command("SET", k, k), b"OK")
+        self.assertTrue(self.c.command("SET", keys[-1], "bad").startswith(b"OOM"))
+        self.assertEqual(self.c.pipeline([("GET", k) for k in keys]), keys[:16] + [None])
+        self.assertEqual(self.c.command("DEL", keys[0]), 1)
+        self.assertEqual(self.c.command("SET", keys[15], "overwrite"), b"OK")
+        self.assertEqual(self.c.command("SET", keys[16], "new"), b"OK")
+        self.assertEqual(self.c.command("GET", keys[15]), b"overwrite")
+        self.assertEqual(self.c.command("GET", keys[16]), b"new")
+        self.assertIsNone(self.c.command("GET", keys[0]))
+
+    def test_backpressure_and_order(self):
+        value = bytes(range(256)) * 16
+        self.c.command("SET", "k", value)
+        with Client(self.port) as slow:
+            count = 2048
+            slow.sock.sendall(frame("get", "k") * count + frame("ping"))
+            time.sleep(.03)
+            self.assertEqual(self.c.command("PING"), b"PONG")
+            for _ in range(count):
+                self.assertEqual(reply(slow.file), value)
+            self.assertEqual(reply(slow.file), b"PONG")
+        self.assertEqual(self.c.command("DEL", "k"), 1)
+
+    @unittest.skipUnless(CLI, "requires redis-cli")
+    def test_redis_cli(self):
+        result = subprocess.check_output([CLI, "-p", str(self.port), "set", "foo", "bar"])
+        self.assertEqual(result, b"OK\n")
+        self.assertEqual(self.c.command("get", "foo"), b"bar")
+
+    @unittest.skipUnless(REDIS, "requires redis-server")
+    def test_randomized_against_redis(self):
+        rng = random.Random(7)
+        keys = [rng.randbytes(rng.randrange(33)) for _ in range(256)]
+        with redis(REDIS) as port, Client(port) as reference:
+            for _ in range(100):
+                commands = []
+                for _ in range(100):
+                    cmd, k = rng.choice(["GET", "GET", "SET", "DEL"]), rng.choice(keys)
+                    if cmd == "SET":
+                        commands.append((cmd, k, rng.randbytes(rng.randrange(256))))
+                    else:
+                        commands.append((cmd, k))
+                self.assertEqual(self.c.pipeline(commands), reference.pipeline(commands))

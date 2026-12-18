@@ -23,3 +23,5 @@ redis-cli -p 6380 GET greeting
 * [Interface and fault model](docs/design.md) defines the limits, journal design and sharding plan. Journal and cluster support are pending.
 * [Proof plan](docs/properties.md) separates properties to check in Rattle from experiments and measurements.
 * [Build log](docs/log.md) records the work, including the 2× Redis throughput target chosen before tuning. No speed claim yet.
+
+Run `make test RATDIS=build/ratdis-dev` with Python 3.11 or newer. The tests start and stop private loopback subprocesses. Set `REDIS_SERVER` and `REDIS_CLI` to executable paths if they are outside PATH. The reference and CLI tests skip when those tools are absent.

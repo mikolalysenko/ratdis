@@ -31,3 +31,9 @@ The small x86 development environment stopped the first standard-library contrac
 The initial Rattle server now answers Redis 8.12.2's `redis-cli` on loopback. PING, SET, GET, DEL, a missing key, and a short PX expiry behaved as expected. The implementation uses level-triggered epoll, one clock sample per batch, byte-slice parsing, exact byte equality and a single owner for the bounded table. It has no foreign calls in the application.
 
 The isolated development build used `make dev`, which explicitly skips proofs. Separately, the compiler's `theorem` step accepted the server against the library contracts, including the strict deadline predicate. A complete executable verdict still needs the library proofs. Persistence and sharding are still pending at this point.
+
+## 2026-12-18 · Differential and pressure tests
+
+Nine tests passed on the first volatile build. The reference test issued 10,000 deterministic mixed commands against ratdis and a clean Redis 8.12.2. Other tests covered byte splits, rejected TTLs, empty and binary strings, maximum payloads, 16 deliberate bucket collisions, and a client that pauses while receiving about 8 MiB of replies. A passing trace does not establish linearizability. The build still needs explicit contracts on lookup, mutation and bounds.
+
+Running the compiler's library contracts a second time with a larger, capped memory allowance succeeded. The application theorem takes seconds against those contracts. The full library theorem still exceeds this small builder's budget.

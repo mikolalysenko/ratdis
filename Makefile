@@ -24,3 +24,8 @@ dev fast:
 	$(RATTLE)/build/rattle build --unproved $(flags) --crate-name ratdis \
 		--library-crates core,os,access,heap,global,alloc,std \
 		--output $(OUT)/ratdis-$@ $(inputs) ratdis=src/main.rt,core,std
+
+.PHONY: test
+RATDIS ?= bazel-bin/ratdis
+test:
+	RATDIS=$(RATDIS) python3 -m unittest discover -s tests -v
