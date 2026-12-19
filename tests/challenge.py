@@ -18,6 +18,7 @@ BUGS = [
     ("frontier-publish-io", "linux::fsync(fd) == 0", "true"),
     ("frontier-publish-io", "if !crate::policy::persist(fd, batch)", "if false"),
     ("journal-impl-Journal-stage", "b * WAYS + i", "b * WAYS + i + 1"),
+    ("journal-impl-Journal-observe", "self.floor = now;", "self.floor = now - 1;"),
     ("journal-seal", "let header_crc = crc(&head[..24]);", "let header_crc = crc(&head[..20]);"),
     ("journal-decode", "let k = read_u16(head, 16)", "let k = read_u16(head, 18)"),
     ("journal-crc", "^ 0x82f63b78;", "^ 0x82f63b79;"),

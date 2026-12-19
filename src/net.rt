@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::linux;
 use std::signal::{Signal, Signals};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const CLIENTS: usize = 128;
 const STOP: usize = CLIENTS + 1;
@@ -19,21 +19,33 @@ const FLUSH: u8 = 2; // internal action, never passed to epoll
 const EVENTS: usize = 64;
 
 pub struct Clock {
-    started: Instant,
+    started: u64,
     epoch: u64,
 }
 
 impl Clock {
-    pub fn start() -> io::Result<Self> {
+    fn boottime() -> io::Result<u64> {
+        let mut time = [0u8; 16];
+        if linux::clock_gettime(7, &mut time) != 0 { return Err(ErrorKind::Other.into()); }
+        let seconds = crate::journal::read_u64(&time, 0);
+        let nanos = crate::journal::read_u64(&time, 8);
+        if seconds > i64::MAX as u64 / 1000 || nanos >= 1000000000 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(seconds * 1000 + nanos / 1000000)
+    }
+
+    pub fn start(floor: u64) -> io::Result<Self> {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
         let ms = unix.as_millis();
         if ms == 0 || ms > i64::MAX as u128 { return Err(ErrorKind::InvalidData.into()); }
-        Ok(Self { started: Instant::now(), epoch: ms as u64 })
+        Ok(Self { started: Self::boottime()?, epoch: floor.max(ms as u64) })
     }
 
-    pub fn now(&self) -> u64 {
-        (self.epoch as u128 + self.started.elapsed().as_millis()).min(i64::MAX as u128) as u64
+    fn now(&self) -> io::Result<u64> {
+        let elapsed = Self::boottime()?.checked_sub(self.started).ok_or(ErrorKind::InvalidData)?;
+        Ok(self.epoch.saturating_add(elapsed).min(i64::MAX as u64))
     }
 }
 
@@ -83,7 +95,7 @@ impl Peer {
         else { READ }
     }
 
-    fn prepare(&mut self, store: &mut Store, clock: &Clock) -> u8 {
+    fn prepare(&mut self, store: &mut Store, now: u64) -> u8 {
         if self.sent < self.output.len() { return FLUSH; }
         if self.interest == READ {
             match self.stream.read(&mut self.input[self.used..]) {
@@ -95,7 +107,6 @@ impl Peer {
         }
 
         // A batch runs without interleaving and shares a logical clock sample.
-        let now = clock.now();
         self.active = now;
         let mut pos = 0;
         while pos < self.used && self.output.len() < OUTPUT {
@@ -155,12 +166,12 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
     let mut sweep = clock.epoch;
     loop {
         if let Some(log) = &mut store.journal {
-            if log.due() { log.compact(&mut store.cache, clock.now())?; }
+            if log.due() { log.compact(&mut store.cache, clock.now()?)?; }
         }
         let n = linux::epoll_wait(ep, &mut events, EVENTS as u32, timeout);
         if n == -4 { continue; } // EINTR
         if n < 0 { return Err(ErrorKind::Other.into()); }
-        let now = clock.now();
+        let now = clock.now()?;
         // Check signals before taking work. Never exit between staging a
         // group and finishing its durability barrier and first flush attempt.
         for j in 0..n as usize {
@@ -186,7 +197,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                 }
             } else if token < CLIENTS {
                 if let Some(peer) = &mut peers[token] {
-                    actions[j] = peer.prepare(store, &clock);
+                    actions[j] = peer.prepare(store, now);
                 }
             }
         }

@@ -3,7 +3,7 @@
 use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
-use crate::net::{self, Clock};
+use crate::net;
 use crate::frontier;
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
@@ -23,7 +23,6 @@ const CLIENTS: usize = 16;
 
 struct Voter {
     id: Identity,
-    clock: Clock,
     dir: Directory,
     file: File,
     promise: u64,
@@ -73,7 +72,7 @@ fn create(dir: &Directory, id: Identity, source: Option<&mut Voter>) -> io::Resu
 }
 
 impl Voter {
-    fn open(dir: Directory, id: Identity, offline: bool, recover: bool, clock: Clock) -> io::Result<Self> {
+    fn open(dir: Directory, id: Identity, offline: bool, recover: bool) -> io::Result<Self> {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.mirror")? {
             return Err(rpc::invalid());
         }
@@ -93,10 +92,8 @@ impl Voter {
         }
         let length = len - rpc::HEADER;
         let end = frontier::read(&file, length)?;
-        if end < point.bytes || (end < length && offline && !recover) ||
-            journal::validate(&mut file, &mut Cache::new(), end, id.count, id.owner, &clock)? != end {
-            return Err(rpc::invalid());
-        }
+        if end < point.bytes || (end < length && offline && !recover) { return Err(rpc::invalid()); }
+        journal::validate(&mut file, &mut Cache::new(), end, id.count, id.owner)?;
         point.bytes = end;
         if !offline || recover {
             dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;
@@ -104,7 +101,7 @@ impl Voter {
             file = frontier::renew(&dir, &mut file, rpc::HEADER, end, DATA_NEXT, DATA)?;
             if recover { dir.clear_failure()?; }
         }
-        Ok(Self { id, clock, dir, file, promise, point, contact: None,
+        Ok(Self { id, dir, file, promise, point, contact: None,
             buffer: vec![0u8; rpc::MAX_BATCH] })
     }
 
@@ -153,9 +150,13 @@ impl Voter {
             left -= n;
         }
         file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
-        let end = journal::validate(&mut file, &mut Cache::new(), next.bytes,
-            self.id.count, self.id.owner, &self.clock)?;
-        if end != next.bytes { return Err(rpc::invalid()); }
+        if let Err(e) = journal::validate(&mut file, &mut Cache::new(), next.bytes,
+            self.id.count, self.id.owner) {
+            if e.kind() != ErrorKind::InvalidData { return Err(e); }
+            drop(file);
+            self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
+            return Ok(false);
+        }
         frontier::stamp(&file, next.bytes)?;
         self.dir.replace(&file, DATA_NEXT, DATA)?;
         self.file = file;
@@ -204,12 +205,12 @@ impl Voter {
     }
 }
 
-pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool, clock: Clock,
+pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
     address: (std::net::Ipv4Addr, u16)) -> io::Result<()> {
     if dir.exists(RETIRED)? {
         return Err(io::Error::new(ErrorKind::InvalidData, "retired voter cannot rejoin"));
     }
-    let mut voter = Voter::open(dir, id, offline, recover, clock)?;
+    let mut voter = Voter::open(dir, id, offline, recover)?;
     if offline {
         let term = voter.promise;
         let bytes = voter.point.bytes;
@@ -300,9 +301,9 @@ pub fn bootstrap(rebuild: bool, args: &[String]) -> io::Result<u64> {
         let j = small(&args[5])?;
         if old == group || i == j { return Err(rpc::invalid()); }
         let a = Voter::open(Directory::lock(&args[4])?,
-            Identity::new(old, count, owner, i).ok_or_else(rpc::invalid)?, true, false, Clock::start()?)?;
+            Identity::new(old, count, owner, i).ok_or_else(rpc::invalid)?, true, false)?;
         let b = Voter::open(Directory::lock(&args[6])?,
-            Identity::new(old, count, owner, j).ok_or_else(rpc::invalid)?, true, false, Clock::start()?)?;
+            Identity::new(old, count, owner, j).ok_or_else(rpc::invalid)?, true, false)?;
         retire(&a.dir)?;
         retire(&b.dir)?;
         if consensus::newer(a.point, b.point) {

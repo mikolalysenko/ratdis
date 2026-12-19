@@ -19,6 +19,11 @@ def encode(at, i, key, value, deadline=2**64 - 1):
     return head + struct.pack("<I", crc32c(head)) + body
 
 
+def watermark(at, ms):
+    head = struct.pack("<IIQHHI", at, 65536, ms, 0, 0, 0)
+    return head + struct.pack("<I", crc32c(head))
+
+
 class RecoveredMap(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -43,17 +48,40 @@ class RecoveredMap(unittest.TestCase):
                 self.assertIn(b"duplicate live", result.stderr)
                 self.assertEqual(self.log.read_bytes(), data)
 
-    def test_old_dead_duplicate_remains_compatible(self):
+    def test_even_expired_duplicate_refused_independent_of_clock(self):
         tag = self.log.read_bytes()
         key = b"old"
         old = encode(len(tag), 0, key, b"obsolete", 1)
         self.log.write_bytes(tag + old + encode(len(tag + old), 1, key, b"current"))
         os.setxattr(self.log, FRONTIER, boundary(self.log.stat().st_size))
+        self.assertGreater(cli(*self.args, "--check").returncode, 0)
+        self.assertGreater(cli(*self.args).returncode, 0)
+
+    def test_restart_behind_last_observed_expiry(self):
+        # Synthetic committed prefix from a node 5 minutes ahead.
+        floor = int(time.time() * 1000) + 300_000
+        data = self.log.read_bytes()
+        data += watermark(len(data), floor-5000)
+        data += encode(len(data), 0, b"key", b"gone", floor-1)
+        data += watermark(len(data), floor)
+        self.log.write_bytes(data)
+        os.setxattr(self.log, FRONTIER, boundary(len(data)))
         with server(*self.args) as (port, _), Client(port) as c:
-            self.assertEqual(c.pipeline([("GET", key), ("DEL", key), ("GET", key)]),
-                             [b"current", 1, None])
+            self.assertIsNone(c.command("GET", "key"))
+            self.assertEqual(c.command("SET", "key", "new", "PX", 30), b"OK")
+            self.assertEqual(c.command("GET", "key"), b"new")
+            time.sleep(.06)
+            self.assertIsNone(c.command("GET", "key"))
         with server(*self.args) as (port, _), Client(port) as c:
-            self.assertIsNone(c.command("GET", key))
+            self.assertIsNone(c.command("GET", "key"))
+
+    def test_nonmonotone_observation_refused(self):
+        data = self.log.read_bytes() + watermark(16, 3000)
+        for bad in (0, 42, 3000, 2**63, 2**64-1):
+            forged = data + watermark(len(data), bad)
+            self.log.write_bytes(forged)
+            os.setxattr(self.log, FRONTIER, boundary(len(forged)))
+            self.assertGreater(cli(*self.args, "--check").returncode, 0)
 
     def test_overwrite_reuses_expired_identity_despite_later_vacancy(self):
         key, other = colliders(2)
@@ -66,8 +94,10 @@ class RecoveredMap(unittest.TestCase):
             self.assertEqual(c.command("SET", key, "current"), b"OK")
         # Even if a future boot saw an earlier time, the old copy has been
         # overwritten in its original cell. There is no later copy to expose.
-        self.assertEqual(self.log.read_bytes()[at:], encode(at, 0, key, b"current"))
-        os.setxattr(self.log, FRONTIER, boundary(self.log.stat().st_size))
+        data = self.log.read_bytes()
+        floor = struct.unpack_from("<Q", data, at+8)[0]
+        self.assertEqual(data[at:], watermark(at, floor) + encode(at+28, 0, key, b"current"))
+        self.assertEqual(os.getxattr(self.log, FRONTIER), boundary(len(data)))
         with server(*self.args) as (port, _), Client(port) as c:
             self.assertEqual(c.pipeline([("GET", key), ("DEL", key), ("GET", key)]),
                              [b"current", 1, None])

@@ -179,24 +179,23 @@ fn run() -> io::Result<()> {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
-    let clock = net::Clock::start()?;
     if let Some(id) = voter {
         let dir = directory.ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
-        return voter::run(storage::Directory::lock(dir.as_str())?, id, offline, recover, clock, (bind, port));
+        return voter::run(storage::Directory::lock(dir.as_str())?, id, offline, recover, (bind, port));
     }
     let mut cache = cache::Cache::new();
     let journal = match directory {
         Some(dir) => {
             let state = storage::Directory::lock(dir.as_str())?;
             let log = if let Some(config) = group {
-                let (leader, file) = quorum::Owner::elect(config, &state, topology.count,
-                    topology.owner, standby, &mut cache, &clock)?;
-                journal::Journal::mirror(state, file, leader, topology.count, topology.owner, compact)
+                let (leader, file, floor) = quorum::Owner::elect(config, &state, topology.count,
+                    topology.owner, standby, &mut cache)?;
+                journal::Journal::mirror(state, file, leader, topology.count, topology.owner, compact, floor)
             } else {
                 if state.exists("ratdis.promise")? || state.exists("ratdis.replica")? ||
                     state.exists("ratdis.mirror")? { return Err(replication::invalid()); }
                 journal::Journal::open(state, init, offline, recover, &mut cache, topology.count,
-                    topology.owner, compact, &clock)?
+                    topology.owner, compact)?
             };
             if offline {
                 let bytes = log.bytes();
@@ -206,6 +205,8 @@ fn run() -> io::Result<()> {
         }
         None => None,
     };
+    let floor = journal.as_ref().map_or(0, |log| log.floor);
+    let clock = net::Clock::start(floor)?;
     let listener = TcpListener::bind((bind, port))?;
     let mut store = command::Store { cache, journal, topology };
     net::serve(listener, &mut store, idle, clock)

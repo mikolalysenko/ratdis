@@ -3,7 +3,6 @@
 use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
-use crate::net::Clock;
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
 use std::fs::File;
@@ -163,7 +162,7 @@ fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, us
 
 impl Owner {
     pub fn elect(group: Group, dir: &Directory, count: u8, owner: u8, wait: bool,
-        cache: &mut Cache, clock: &Clock) -> io::Result<(Self, File)> {
+        cache: &mut Cache) -> io::Result<(Self, File, u64)> {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
             return Err(rpc::invalid());
         }
@@ -182,13 +181,11 @@ impl Owner {
         let term = active.point.term;
         active.links[source].fetch(term, parent, &mut file)?;
         file.seek(SeekFrom::Start(0))?;
-        if journal::validate(&mut file, cache, parent.bytes, count, owner, clock)? != parent.bytes {
-            return Err(rpc::invalid());
-        }
+        let floor = journal::validate(&mut file, cache, parent.bytes, count, owner)?;
         dir.replace(&file, NEXT, MIRROR)?;
         active.broadcast(&mut file)?;
         let _ = writeln!(io::stderr(), "ratdis: installed term {term} from voter {source}");
-        Ok((active, file))
+        Ok((active, file, floor))
     }
 
     fn broadcast(&mut self, file: &mut File) -> io::Result<()> {

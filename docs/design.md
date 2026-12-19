@@ -1,16 +1,19 @@
-# ratdis v0 design
+# Ratdis interface and fault model
 
 This is the contract to build against. [Proof and test obligations](properties.md) track evidence separately. The [runbook](operations.md) covers initialization, owner loss and recovery. The goal is a cache in front of an authoritative store. An application must tolerate a cold cache. The optional durable mode gives a stronger restart contract for the same four data commands.
 
 ## Interface first
 
 ```text
-ratdis [--port PORT] [--dir DIRECTORY [--init]] [--cluster BASE COUNT]
+ratdis [--bind IP] [--port PORT] [--idle-seconds N]
+       [--cluster BASE COUNT] [--advertise IP,IP,...]
+       [--dir DIRECTORY [--init | --init-only | --check | --recover] [--compact-at-mib N]]
+       [--quorum GROUP ENDPOINT0 ENDPOINT1 ENDPOINT2 [--standby]]
 ```
 
-* Listen on IPv4 loopback, default port 6380. Serve binary [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Use only with trusted local clients.
+* Default to IPv4 loopback, port 6380. Private IPv4 binds require network isolation. Serve binary [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Allow only trusted clients. The [replication contract](replication.md) defines voter commands and endpoint ordering.
 * With no directory, start empty. With `--dir`, require an existing private directory on a local filesystem. Use `--init` once to create `ratdis.wal` exclusively. Omit it on restart to require an existing journal. Lock, recover and sync the file before accepting clients. Give every shard its own directory.
-* `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count must be 2, 4, 8 or 16. Reject invalid options, an overflowing port range or a port outside that range.
+* `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count must be 2, 4, 8, 16, 32 or 64. Reject invalid options, an overflowing port range or a port outside that range.
 * There is one database. No inline commands, RESP3, transactions, background replication, eviction of live keys, or non-string data types.
 
 ### Wire behavior
@@ -31,7 +34,7 @@ Reject malformed lengths, bad framing and frames outside parser limits with a pr
 
 ## State and resource limits
 
-Each command runs to completion against the shard's single state owner. A read observes the most recent preceding successful write for that exact byte key unless deleted or expired. Use a monotonic elapsed clock in the process, anchored to Unix milliseconds for restart. A key with a deadline is live strictly before the deadline. Accept canonical positive decimal TTLs of at most 19 digits with checked unit conversion and addition into the signed 64-bit Unix millisecond range. A plain SET removes the old TTL.
+Each command runs to completion against the shard's single state owner. A read observes the most recent preceding successful write for that exact byte key unless deleted or expired. Use [Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) for elapsed time including suspend. Anchor at startup to the greater of Unix milliseconds and the recovered clock floor. A key with a deadline is live strictly before the deadline. Accept canonical positive decimal TTLs of at most 19 digits with checked unit conversion and addition into the signed 64-bit Unix millisecond range. A plain SET removes the old TTL.
 
 | Limit per shard | Value | Consequence |
 | --- | ---: | --- |
@@ -47,15 +50,17 @@ Use fixed-size buckets and full-key equality. Hashes only select candidates. Ove
 ## Restart and acknowledgement
 
 1. Validate framing, arguments, ownership and capacity before deciding a mutation. Represent mutations as position replacements or clears. Record the position so replay never chooses victims based on a later clock.
-2. In durable mode, append versioned, length-bounded records with order information, absolute expiry, a protected header and a payload checksum. Group up to 64 ready sockets from one epoll result. Each peer gets one input batch, with one clock sample. Process those batches serially. Later batches in the group may read earlier staged writes, but no socket receives a reply during this phase.
-3. Issue one append and one data sync for a nonempty group. Finish the sync before releasing **any** replies that can observe those mutations. Sync the parent directory on creation as well. A write or sync failure halts service without acknowledging the batch. A client timeout is ambiguous, since a synced command may have lost its reply.
-4. Replay in order under an exclusive file lock before serving. Only an incomplete final append may be truncated to the last complete boundary. Sync the repair. Refuse detected corruption, gaps, invalid sizes, invalid deadlines, keys routed to another owner, incompatible shard identity and unsupported versions. Preserve the file on detected corruption. Never renew a TTL on replay.
+2. In durable mode, append versioned, length-bounded records with order information, absolute expiry, a protected header and a payload checksum. Group up to 64 ready sockets from one epoll result. Each peer gets one input batch and the group shares one clock sample. Process those batches serially. Later batches in the group may read earlier staged writes, but no socket receives a reply during this phase.
+3. Issue one append and data sync, then publish and sync the [committed length](storage.md) for a nonempty group. Finish both syncs before releasing **any** replies that can observe those mutations. Sync the parent directory on creation as well. A write or sync failure halts service without acknowledging the batch. A client timeout is ambiguous, since a synced command may have lost its reply.
+4. Replay in order under an exclusive file lock before serving. Require all bytes up to the committed end, ignore any uncommitted tail and sync a fresh copy. Refuse detected corruption, gaps, invalid sizes, invalid deadlines, keys routed to another owner, incompatible shard identity and unsupported versions. Preserve the file on detected corruption. Never renew a TTL on replay.
 
-The crash model assumes one writer, intact synced bytes, a possible prefix of later appends, and a filesystem and device that honor [Linux sync semantics](https://man7.org/linux/man-pages/man2/fsync.2.html). Expiry across restarts assumes a trustworthy wall clock. Checksums detect accidental damage with limited coverage. They cannot detect deletion of an entire valid suffix, authenticate hostile edits or repair lost media. The MVP omits automatic compaction. A full journal requires an operator to stop and archive the shard and explicitly start cold or restore from the authoritative store.
+The crash model assumes one writer, intact synced bytes and metadata, a possibly torn later append, and a filesystem and device that honor [Linux sync semantics](https://man7.org/linux/man-pages/man2/fsync.2.html). Expiry across restarts assumes a trustworthy wall clock. Checksums detect accidental damage with limited coverage. The boundary detects a missing suffix unless its metadata was also rolled back. Checksums cannot authenticate hostile edits or repair lost media. Compaction normally starts at 512 MiB. Zero disables it. At the cap writes or clock advances without space return an error. Reopening with compaction enabled can recover space.
+
+Durable TTL changes and newly observed expirations advance the clock floor in the same ordered journal. A group adds at most one 28-byte time record. A miss after expiry cannot be published before that observation is durable. On failover the floor follows the selected prefix, including across compaction. A wall clock behind this floor starts there and continues advancing. Unobserved deadlines and time spent offline still require trustworthy UTC on every host. A badly skewed clock can expire entries early or late. Avoid using this cache as the authority for security deadlines.
 
 ## Availability and routing
 
-Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Find the first opening brace and then the first closing brace after it. Hash the bytes between those braces if nonempty. Otherwise hash the whole key, even if a later tag is nonempty. Compute CRC16/XMODEM modulo 16,384. Partition the slot space into equal contiguous ranges. A request to the wrong shard gets `-MOVED slot 127.0.0.1:port` without executing there. Clients can cache the static map. There is no proxy hop or peer traffic on the data path.
+Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Find the first opening brace and then the first closing brace after it. Hash the bytes between those braces if nonempty. Otherwise hash the whole key, even if a later tag is nonempty. Compute CRC16/XMODEM modulo 16,384. Partition the slot space into equal contiguous ranges. A request to the wrong shard gets `-MOVED slot 127.0.0.1:port` without executing there. Clients can cache the static map. There is no proxy hop. Replicated owners also contact their voters. Private clusters advertise their configured address for each owner.
 
 | Assumption or failure | What stays available | Recovery and guarantees |
 | --- | --- | --- |
@@ -67,7 +72,7 @@ Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/refere
 | Disk sync fails, checksum fails, or storage is lost | Unaffected owners | Stop the affected shard. Repair or restore from a trusted copy, or explicitly abandon the cache. A single disk cannot guarantee survival of media loss. |
 | Owners disagree on the map or two writers claim a slot | No consistency guarantee for those slots | Fence the old deployment. Change membership offline and repopulate. |
 
-This scales across local processes, with independent capacity per shard. For remote placement, each client would need the same loopback-to-owner mapping over trusted tunnels. There is no discovery of failures, live resharding or automatic failover. For a future replicated profile, a group of 2f+1 voters per shard would need f+1 durable votes, a fenced leader and a read barrier. A minority must refuse operations. Serving stale replicas during partitions would require a separate, weaker API.
+For replicas, see [three-voter elections and recovery](replication.md). Each owner has an independent fixed group. Reads and writes need a fresh majority. A minority stops serving its shard. A hot key still uses one owner. The shard map changes offline and there is no atomic operation spanning shards.
 
 ## Journal v1 layout
 
@@ -76,7 +81,7 @@ This scales across local processes, with independent capacity per shard. For rem
 | Offset | Size | Meaning |
 | ---: | ---: | --- |
 | 0 | 4 | Record's absolute byte offset in the file |
-| 4 | 4 | Bucket number × 16 + position within the bucket |
+| 4 | 4 | Bucket number × 16 + position, or 65,536 for a time observation |
 | 8 | 8 | Deadline in Unix ms. Zero clears a slot, UINT64_MAX removes expiry. |
 | 16 | 2 | Key length K |
 | 18 | 2 | Value length V, zero for DEL |
@@ -84,4 +89,4 @@ This scales across local processes, with independent capacity per shard. For rem
 | 24 | 4 | CRC32C of header bytes 0–23 |
 | 28 | K + V | Exact key then value |
 
-Only explicit initialization creates the file and writes a signature. A missing file or a short signature, including a zero-length file, stops a restart. Check the mount before attempting repair. On replay an incomplete final record is distinguishable from a corrupted complete record under the stated crash model. CRC32C is the reflected Castagnoli variant with all-one initialization and final inversion. The journal contains plaintext keys and values, including old, expired and deleted values. Protect the directory and backups accordingly.
+Only explicit initialization creates the file and writes a signature. A missing file or a short signature, including a zero-length file, stops a restart. Check the mount before attempting repair. Time observations have no key or value, carry a strictly increasing positive signed-range millisecond deadline, and use the same checksums. Every record must end within the committed length. CRC32C is the reflected Castagnoli variant with all-one initialization and final inversion. The journal contains plaintext keys and values, including old, expired and deleted values. Protect the directory and backups accordingly.

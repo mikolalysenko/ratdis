@@ -94,6 +94,17 @@ impl Store {
         if self.topology.redirect(key, out) { return; }
         let b = cache::bucket(key);
         let (i, hit) = crate::policy::probe(&self.cache.buckets[b], key, now);
+        if let Some(log) = &mut self.journal {
+            // Expired holes can make a SET possible, even for a different
+            // key. Persist that time before either a miss or reuse is visible.
+            let stale = !hit && i < self.cache.buckets[b].len()
+                && self.cache.buckets[b][i].deadline > log.floor
+                && (set || self.cache.buckets[b][i].key.as_slice() == key);
+            if (deadline != u64::MAX || stale) && !log.observe(now) {
+                out.extend_from_slice(b"-OOM journal full\r\n");
+                return;
+            }
+        }
         if get {
             if hit { resp::bulk(out, &self.cache.buckets[b][i].value); }
             else { out.extend_from_slice(MISS); }

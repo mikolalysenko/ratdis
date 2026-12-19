@@ -10,11 +10,13 @@ use crate::frontier;
 pub const LIMIT: usize = 1 << 30;
 pub const HEADER: usize = 16;
 pub const RECORD: usize = 28;
+const TIME: usize = BUCKETS * WAYS;
 ghost { from native.List use take, drop };
 
 pub struct Journal {
     file: File,
     synced: usize,
+    pub floor: u64,
     pending: Vec<u8>,
     dir: Directory,
     tag: [u8; HEADER],
@@ -102,7 +104,8 @@ fn decode(head: &[u8; RECORD], at: usize) -> Option<Record>
                 × specs.Word head.now 18 2 h.v
                 × specs.Word head.now 20 4 h.checksum
                 × specs.Word head.now 24 4 (specs.crc32c (take 24 head.now))
-                × (h.cell < 65536)
+                × ((h.cell < 65536) ⊎ ((h.cell ≡ 65536) × (h.k ≡ 0) × (h.v ≡ 0)
+                    × (0 < h.deadline) × (h.deadline ≤ 9223372036854775807) × (h.checksum ≡ 0)))
                 × ((h.deadline ≤ 9223372036854775807) ⊎ (h.deadline ≡ 18446744073709551615))
                 × (h.deadline ≡ 0 → h.v ≡ 0)
           | None ↦ ⊤
@@ -117,7 +120,8 @@ fn decode(head: &[u8; RECORD], at: usize) -> Option<Record>
     let k = read_u16(head, 16) as usize;
     let v = read_u16(head, 18) as usize;
     let checksum = read_u32(head, 20);
-    if cell >= BUCKETS * WAYS || (deadline == 0 && v != 0) ||
+    if cell > TIME || (cell == TIME && (k != 0 || v != 0 || deadline == 0 ||
+        deadline > i64::MAX as u64 || checksum != 0)) || (deadline == 0 && v != 0) ||
         (deadline > i64::MAX as u64 && deadline != u64::MAX) {
         return None;
     }
@@ -137,7 +141,7 @@ pub fn signature(count: u8, owner: u8) -> [u8; HEADER] {
 }
 
 impl Journal {
-    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize, clock: &crate::net::Clock) -> io::Result<Self> {
+    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self> {
         dir.check_failure(recover)?;
         if init && dir.exists("ratdis.wal.next")? { return Err(invalid()); }
         let mut file = dir.open("ratdis.wal", init)?;
@@ -146,17 +150,19 @@ impl Journal {
         let length = meta.len() as usize;
         let tag = signature(count, owner);
         let end;
+        let floor;
         // Creation is explicit and exclusive. A restart must never turn a
         // missing volume or a truncated signature into a new empty cache.
         if init {
             file.write_all(&tag)?;
             end = HEADER;
+            floor = 0;
             frontier::stamp(&file, end)?;
             file.sync_all()?;
             dir.sync()?;
         } else {
             end = frontier::read(&file, length)?;
-            if validate(&mut file, cache, end, count, owner, clock)? != end { return Err(invalid()); }
+            floor = validate(&mut file, cache, end, count, owner)?;
             if end < length {
                 if offline && !recover { return Err(io::Error::new(ErrorKind::InvalidData, "uncommitted journal tail")); }
                 let _ = writeln!(io::stderr(), "ratdis: discarding uncommitted journal tail at byte {end}");
@@ -168,7 +174,7 @@ impl Journal {
             file = frontier::renew(&dir, &mut file, 0, end, "ratdis.wal.next", "ratdis.wal")?;
             if recover { dir.clear_failure()?; }
         }
-        Ok(Self { file, synced: end, pending: Vec::new(), dir, tag,
+        Ok(Self { file, floor, synced: end, pending: Vec::new(), dir, tag,
             compact, threshold: compact, compactions: 0, leader: None })
     }
 
@@ -176,7 +182,12 @@ impl Journal {
     // checksum, header checksum, key and value. All integers are little-endian.
     #[total]
     pub fn stage(&mut self, b: usize, i: usize, key: &[u8], value: &[u8], deadline: u64) -> bool
-        requires address { (b < 4096) × (i < 16) }
+        requires address {
+            ((b < 4096) × (i < 16)) ⊎
+            ((b ≡ 4096) × (i ≡ 0) × (length key.now ≡ 0) × (length value.now ≡ 0)
+                × (0 < deadline) × (deadline ≤ 9223372036854775807))
+        }
+        ensures clock { self.new.floor ≡ self.old.floor }
         ensures offset { self.new.synced ≡ self.old.synced }
         ensures decision {
             let at = self.old.synced + length self.old.pending in
@@ -237,8 +248,35 @@ impl Journal {
         true
     }
 
-    pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u8, owner: u8, compact: usize) -> Self {
-        Self { file, dir, tag: signature(count, owner), synced: leader.position().bytes,
+    // All events in one group share a time, so at most one time record
+    // can be added. Advance the floor before making expiry observable.
+    #[total]
+    pub fn observe(&mut self, now: u64) -> bool
+        ensures advance { result ≡ true → self.old.floor ≤ self.new.floor }
+        ensures reached { result ≡ true → now ≤ self.new.floor }
+        ensures offset { self.old.synced ≡ self.new.synced }
+        ensures unchanged {
+            result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.floor ≡ self.old.floor)
+        }
+        ensures already {
+            now ≤ self.old.floor → (result ≡ true)
+            × (self.new.floor ≡ self.old.floor) × (self.new.pending ≡ self.old.pending)
+        }
+        ensures recorded {
+            result ≡ true → self.old.floor < now →
+            (self.new.floor ≡ now) × (self.new.pending ≡ self.old.pending ++
+                specs.encoded (self.old.synced + length self.old.pending)
+                    record { cell = 65536; key = []; value = []; deadline = now })
+        }
+    {
+        if now <= self.floor { return true; }
+        if now > i64::MAX as u64 || !self.stage(BUCKETS, 0, b"", b"", now) { return false; }
+        self.floor = now;
+        true
+    }
+
+    pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u8, owner: u8, compact: usize, floor: u64) -> Self {
+        Self { file, floor, dir, tag: signature(count, owner), synced: leader.position().bytes,
             pending: Vec::new(), compact, threshold: compact, compactions: 0, leader: Some(leader) }
     }
 
@@ -261,6 +299,10 @@ impl Journal {
         let mut next = self.dir.open(stage, true)?;
         next.write_all(&self.tag)?;
         self.synced = HEADER;
+        if self.floor != 0 {
+            self.floor = 0;
+            if now == 0 || !self.observe(now) { return Err(invalid()); }
+        }
         for b in 0..cache.buckets.len() {
             let bucket = &mut cache.buckets[b];
             let mut index = bucket.len();
@@ -313,23 +355,23 @@ impl Journal {
     }
 }
 
-pub fn validate(file: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8,
-    clock: &crate::net::Clock) -> io::Result<usize> {
+pub fn validate(file: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<u64> {
     if length < HEADER || length > LIMIT { return Err(invalid()); }
     let mut actual = [0u8; HEADER];
     file.read_exact(&mut actual)?;
     if actual != signature(count, owner) { return Err(invalid()); }
-    let end = replay(file, cache, length, count, owner)?;
-    let now = clock.now();
+    let (end, floor) = replay(file, cache, length, count, owner)?;
+    if end != length { return Err(invalid()); }
     for bucket in &cache.buckets {
-        if !policy::valid_bucket(bucket, now) {
+        if !policy::valid_bucket(bucket, 0) {
             return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
         }
     }
-    Ok(end)
+    Ok(floor)
 }
 
-fn replay(input: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<usize> {
+fn replay(input: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<(usize, u64)> {
+    let mut floor = 0u64;
     let mut file = io::BufReader::with_capacity(65536, input);
     let mut at = HEADER;
     let mut head = [0u8; RECORD];
@@ -339,6 +381,12 @@ fn replay(input: &mut File, cache: &mut Cache, length: usize, count: u8, owner: 
         let Some(Record { cell, deadline, k, v, checksum }) = decode(&head, at) else {
             return Err(invalid());
         };
+        if cell == TIME {
+            if deadline <= floor { return Err(invalid()); }
+            floor = deadline;
+            at += RECORD;
+            continue;
+        }
         let b = cell / WAYS;
         let i = cell % WAYS;
         let valid = i <= cache.buckets[b].len() && (deadline != 0 || i < cache.buckets[b].len());
@@ -363,7 +411,7 @@ fn replay(input: &mut File, cache: &mut Cache, length: usize, count: u8, owner: 
         }
         at = end;
     }
-    Ok(at)
+    Ok((at, floor))
 }
 
 // A replica accepts only complete, ordered records at its current frontier.
@@ -380,6 +428,7 @@ pub fn intact(at: usize, batch: &[u8], count: u8, owner: u8) -> bool {
         let Extent::Complete(end) = policy::extent(at + pos, at + batch.len(), r.k, r.v, true) else {
             return false;
         };
+        if r.cell == TIME { pos = end - at; continue; }
         let body = &batch[pos + RECORD..end - at];
         let key = &body[..r.k];
         if crc(body) != r.checksum || cache::bucket(key) != r.cell / WAYS ||

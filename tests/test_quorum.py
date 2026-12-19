@@ -95,6 +95,24 @@ class Group(unittest.TestCase):
             self.assertEqual(self.position(0), self.position(1))
             self.assertEqual(self.position(1)[0], 2)
 
+    def test_expired_miss_advances_quorum_and_is_not_repeated(self):
+        with self.leader() as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "k", "short", "PX", 30), b"OK")
+            before = self.position(0)[2]
+            self.kill(1)
+            time.sleep(.05)
+            self.assertIsNone(c.command("GET", "k"))
+            self.assertEqual(self.position(0)[2], before + 28)
+            self.assertEqual(c.command("DEL", "k"), 0)
+            self.assertEqual(self.position(2)[2], before + 28)
+        self.kill(0)
+        self.kill(2)
+        self.start(1)
+        self.start(2)
+        with self.leader() as (port, _), Client(port) as c:
+            self.assertIsNone(c.command("GET", "k"))
+            self.assertEqual(self.position(1)[2], before + 28)
+
     def test_no_majority_no_mutation_or_read_reply(self):
         with self.leader() as (port, p), Client(port) as c:
             self.assertEqual(c.command("SET", "k", "good"), b"OK")
