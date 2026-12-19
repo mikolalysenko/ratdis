@@ -126,6 +126,17 @@ Elapsed times are medians of eight trials per binary. Speedups are medians of ra
 
 To separate these results from earlier replay optimizations, [a second experiment](../bench/results/compact-de72d7d-18d87d7.jsonl) compared checked `de72d7d` directly to `18d87d7` under the same 1 MiB threshold, with the same inputs on a shared two-CPU Linux container and memory-backed storage. Median elapsed time fell from 194 to 107 ms, with a median 1.83× paired speedup (1.64–2.15×) and 1.84× CPU speedup. With a full table, a separate 65,536-entry correctness test observed peak child RSS of 604,720 KiB for `18d87d7`, including its second table during readback.
 
+### Full live table
+
+[Four alternating pairs](../bench/results/peak-18d87d7-5aea1c0.jsonl) compared checked [18d87d7](https://github.com/mikolalysenko/ratdis/actions/runs/50515284531) with [5aea1c0](https://github.com/mikolalysenko/ratdis/actions/runs/50518719100) on the same two shared vCPUs and tmpfs. [full_table.py](../tests/full_table.py) fills all 65,536 positions with 512-byte keys and 4,096-byte values. It overwrites the last cell, restarts with compaction due, checks the exact 303,824,940-byte snapshot and reads all values. Then it reopens the new journal and checks them again. Every trial retained the first key's absolute deadline.
+
+| Server high-water RSS through first successful PING | Before | Streaming readback |
+| --- | ---: | ---: |
+| Restart with compaction | 604,714 KiB | 305,796 KiB |
+| Reopen without compaction | 303,598 KiB | 303,604 KiB |
+
+These are medians of Linux `VmHWM` for each new server process. Peak resident memory during compacting restart fell by **49.4%**. The [streaming check](../specs/Review.antt) verifies one page at a time against the filtered image. The old reader rebuilt a second populated table. These numbers exclude kernel page cache and the client. Wall times were noisy on this host, ranging from 0.957 to 2.305 seconds before the change and 0.868 to 1.218 seconds after it. The paired time ratio ranged from 0.79× to 2.15×.
+
 ## Checked slot lookups and journal replay
 
 [Eight paired trials](../bench/results/7124c1c-paths.jsonl) compared the
