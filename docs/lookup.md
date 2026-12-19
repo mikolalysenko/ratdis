@@ -17,6 +17,14 @@ The [bucket model](../src/filter.rt) exposes the old ordered list of entries to 
 
 Install and erase update the control with the entry. Compaction moves the remaining controls in the same order as the entries. The unused tail has no semantic content. Recovery and replication derive controls from the actual decoded key and deadline. The WAL contains no new fields.
 
+## Checking a replica update
+
+Startup validates the complete reconstructed table. Each positive-deadline entry must have the right home bucket and a unique key, even if the deadline has passed. Checking a key against earlier positions in the same bucket is sufficient. A nonzero control narrows the comparisons to matching or zero controls. A zero control requires checking the whole prefix.
+
+Once the table is valid, a voter can validate an APPEND one record at a time. The [slot check](../src/journal.rt) verifies that a different key cannot overwrite a live key. Updating an occupied slot with the same key preserves uniqueness. Reusing a vacant or expired slot for a different key requires probing at time zero. This catches any other positive-deadline copy, including one that expired before the persisted clock. Cleared slots have empty key bytes, so an empty key must also pass this check.
+
+Each accepted change preserves the table invariant. Conversely, the [replacement proof](../specs/Increment.antt) shows that an enabled write which protects the existing occupant and produces a valid table satisfies the local checks. A later DELETE cannot mask an invalid intermediate APPEND. A voter rejecting a batch discards its tentative changes by reloading the accepted prefix.
+
 ## Capacity
 
 A colliding seventeenth live key still returns the bucket-full error. Occupancy limits may be reached well before 65,536 keys. The journal, owner check and table proof agree on exactly one home bucket per key. Changing that rule requires a migration and a new recovery proof. [Blocked cuckoo designs](https://doi.org/10.1145/3828523.3857012) can move a key to another bucket. [Static k-perfect hashing](https://doi.org/10.4230/LIPIcs.ESA.2026.20) assumes the key set is known at construction. Neither property applies to the current online WAL format.
