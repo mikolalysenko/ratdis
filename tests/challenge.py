@@ -666,10 +666,10 @@ def challenge(run, source, scratch, *, focused=False):
 
         # Leave the logical write enabled, but suppress the persisted time
         # advance when taking an expired position from a *different* key.
-        old = "&& (ltb 0 q.deadline || same_key old.key q.key.now)"
+        old = "&& (ltb 0 deadline || same_key old.key key)"
         if original.count(old) != 1:
             raise SystemExit("stale clock and overwrite control")
-        store.write_text(original.replace(old, "&& same_key old.key q.key.now"))
+        store.write_text(original.replace(old, "&& same_key old.key key"))
         result = run(package)
         store.write_text(original)
         if (result.returncode == 0 or "Bridge.antt" not in result.stdout
