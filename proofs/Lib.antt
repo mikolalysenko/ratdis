@@ -992,7 +992,7 @@ net-queue-loop-i-preserved known =
     let first = take cur.count cur.replies in
     let output = take next.count next.replies in
     let reply = known.ticket.result in
-    let choice : Ticket a.peers.now a.slots.now (get_or a.events.now (cur.i * 12 + 4) 0)
+    let choice : Ticket a.peers.now a.slots.now (get_or a.events.now cur.i 0)
             (get_or a.actions.now cur.i 0) reply = grind (default_tactic) in
     let exact : output ≡ elim reply [ None ↦ first | Some r ↦ first ++ [ r ] ] =
         elim next.branch [

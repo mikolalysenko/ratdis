@@ -3,6 +3,7 @@
 // interest is a short write or work left in the input buffer after a full batch.
 use crate::command::{Store, word};
 use crate::cluster::Topology;
+use crate::mux;
 use crate::client::Session;
 use crate::resp::{self, Frame, Fault, INPUT};
 use std::io::{self, ErrorKind};
@@ -14,14 +15,14 @@ use std::os::linux;
 use std::signal::{Signal, Signals};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const CLIENTS: usize = 128;
+pub const CLIENTS: usize = 16384;
 const STOP: usize = CLIENTS + 1;
 const OUTPUT: usize = 65536;
 const READ: u8 = 1;
 const WRITE: u8 = 4;
 const CLOSE: u8 = 0;
 const FLUSH: u8 = 2; // internal action, never passed to epoll
-const EVENTS: usize = 64;
+pub const EVENTS: usize = 64;
 
 pub struct Clock {
     started: u64,
@@ -343,38 +344,32 @@ fn transient(e: &io::Error) -> bool {
     e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted
 }
 
-// Linux x86-64 uses a packed 4-byte mask and an 8-byte user token. We need
-// only the low byte of each. Closing the last socket handle unregisters it.
+// Closing the last socket handle unregisters it. Reject out-of-range
+// identities before packing the epoll event for a client or voter.
 #[unconfined]
 pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
-    let mut event = [0u8; 12];
-    event[0] = mask;
-    event[4] = token as u8;
-    if add {
-        linux::epoll_ctl_add(ep, 1, fd as u32, Some(&event)) == 0
-    } else {
-        linux::epoll_ctl_mod(ep, 3, fd as u32, Some(&event)) == 0
-    }
+    if fd < 0 || token > STOP { return false; }
+    mux::register(ep, fd as u32, token, mask, add)
 }
 
 // A durable group may take in more sockets that became readable during
 // preparation. Never revisit a peer or admit more than EVENTS in total.
 #[never_panics]
 #[unconfined]
-fn collect(ep: u32, events: &mut [u8; 12 * EVENTS], n: usize) -> usize
+fn collect(ep: u32, events: &mut [usize; EVENTS], n: usize) -> usize
     requires { n ≤ 64 }
     ensures { specs.Extended events.old n events.new result }
     always io { specs.Own (specs.Polling ep io.old) io.log }
     ensures io { specs.Polling ep io.old io.new }
 {
-    let mut extra = [0u8; 12 * EVENTS];
-    let m = linux::epoll_wait(ep, &mut extra, EVENTS as u32, 0);
+    let mut extra = [0usize; EVENTS];
+    let m = mux::wait(ep, &mut extra, 0);
     if m <= 0 || m as usize > EVENTS { return n; }
     merge(events, n, &extra, m as usize)
 }
 
 #[total]
-fn merge(events: &mut [u8; 12 * EVENTS], mut n: usize, extra: &[u8; 12 * EVENTS],
+fn merge(events: &mut [usize; EVENTS], mut n: usize, extra: &[usize; EVENTS],
     m: usize) -> usize
     requires { (n ≤ 64) × (m ≤ 64) }
     ensures size { result ≤ n + m }
@@ -385,16 +380,16 @@ fn merge(events: &mut [u8; 12 * EVENTS], mut n: usize, extra: &[u8; 12 * EVENTS]
     let mut seen = [false; CLIENTS];
     let mut i = 0;
     while i < n {
-        let token = events[i * 12 + 4] as usize;
+        let token = events[i];
         if token < CLIENTS { seen[token] = true; }
         i += 1;
     }
     let mut j = 0;
     while j < m && n < EVENTS {
-        let token = extra[j * 12 + 4] as usize;
+        let token = extra[j];
         if token < CLIENTS && !seen[token] {
             seen[token] = true;
-            events[n * 12 + 4] = token as u8;
+            events[n] = token;
             n += 1;
         }
         j += 1;
@@ -415,7 +410,7 @@ fn ticket<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], token: usize, action: 
 
 // Build the send vector on the stack without allocating or copying bodies.
 #[total]
-fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[u8; 12 * EVENTS], actions: &[u8; EVENTS],
+fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[usize; EVENTS], actions: &[u8; EVENTS],
     n: usize, replies: &mut [Reply<'a>; EVENTS]) -> usize
     requires bound { n ≤ 64 }
     ensures bound { result ≤ n }
@@ -424,7 +419,7 @@ fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[u8; 12 * EVEN
     let mut count = 0;
     let mut i = 0;
     while i < n {
-        let token = events[i * 12 + 4] as usize;
+        let token = events[i];
         if let Some(r) = ticket(peers, slots, token, actions[i]) {
             replies[count] = r;
             count += 1;
@@ -437,7 +432,7 @@ fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[u8; 12 * EVEN
 #[never_panics]
 #[unconfined]
 fn flush(journal: &mut Option<crate::journal::Journal>, peers: &[Option<Peer>], slots: &[u8],
-    events: &[u8; 12 * EVENTS], actions: &[u8; EVENTS], n: usize, results: &mut [isize; EVENTS]) -> bool
+    events: &[usize; EVENTS], actions: &[u8; EVENTS], n: usize, results: &mut [isize; EVENTS]) -> bool
     requires bound { n ≤ 64 }
     requires space { elim journal.old [ Some j ↦ length j.pending ≤ 772636 | None ↦ ⊤ ] }
     ensures ready { result ≡ true → specs.Settled journal.new }
@@ -471,7 +466,7 @@ fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64) 
 // Polling can only add new clients and never changes a visited token.
 #[never_panics]
 #[unconfined]
-fn extend(ep: u32, events: &mut [u8; 12 * EVENTS], n: usize, scan: bool) -> usize
+fn extend(ep: u32, events: &mut [usize; EVENTS], n: usize, scan: bool) -> usize
     requires { n ≤ 64 }
     ensures visits { specs.Extended events.old n events.new result }
     always io { specs.Own (specs.Polling ep io.old) io.log }
@@ -498,7 +493,7 @@ fn staged(journal: &Option<crate::journal::Journal>) -> bool
 
 #[never_panics]
 #[unconfined]
-fn gather(ep: u32, events: &mut [u8; 12 * EVENTS], mut n: usize, actions: &mut [u8; EVENTS],
+fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8; EVENTS],
     store: &mut Store, peers: &mut [Option<Peer>], now: u64) -> usize
     requires bound { n ≤ 64 }
     requires time { now ≤ 9223372036854775807 }
@@ -521,7 +516,7 @@ fn gather(ep: u32, events: &mut [u8; 12 * EVENTS], mut n: usize, actions: &mut [
     let mut j = 0;
     let mut passes = 0usize;
     while j < n {
-        let token = events[j * 12 + 4] as usize;
+        let token = events[j];
         actions[j] = visit(peers, token, store, now);
         j += 1;
         let scan = j == n && n < EVENTS && passes < 3 &&
@@ -536,7 +531,7 @@ fn gather(ep: u32, events: &mut [u8; 12 * EVENTS], mut n: usize, actions: &mut [
 // come from flushing the exact state and reply queues produced by gather.
 #[never_panics]
 #[unconfined]
-fn turn(ep: u32, events: &mut [u8; 12 * EVENTS], n: usize, actions: &mut [u8; EVENTS],
+fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVENTS],
     store: &mut Store, peers: &mut [Option<Peer>], now: u64, results: &mut [isize; EVENTS]) -> (usize, bool)
     requires bound { n ≤ 64 }
     requires time { now ≤ 9223372036854775807 }
@@ -561,8 +556,46 @@ fn turn(ep: u32, events: &mut [u8; 12 * EVENTS], n: usize, actions: &mut [u8; EV
     (size, ok)
 }
 
+// Drain a bounded burst. The free stack avoids scanning the whole table
+// on each connection. Disarm only the listener when the descriptor pool
+// is exhausted, leaving established sessions, signals and heartbeats live.
 #[unconfined]
-pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()>
+fn admit(listener: &TcpListener, ep: u32, peers: &mut [Option<Peer>], free: &mut Vec<usize>,
+    now: u64, next_id: &mut u64) -> io::Result<bool> {
+    for _ in 0..32 {
+        match listener.accept() {
+            Err(e) if transient(&e) => break,
+            Err(e) if e.kind() == ErrorKind::ConnectionAborted => continue,
+            Err(e) => {
+                if matches!(e.raw_os_error(), Some(23) | Some(24) | Some(12) | Some(105)) {
+                    if linux::epoll_ctl_del(ep, 2, listener.as_raw_fd() as u32) != 0 {
+                        return Err(e);
+                    }
+                    return Ok(false);
+                }
+                return Err(e);
+            }
+            Ok((stream, _)) => {
+                let Some(i) = free.pop() else { continue; };
+                if i >= peers.len() || peers[i].is_some() || *next_id >= i64::MAX as u64 {
+                    return Err(ErrorKind::Other.into());
+                }
+                let fd = stream.as_raw_fd();
+                if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
+                    && interest(ep, fd, i, READ, true) {
+                    peers[i] = Some(Peer::new(stream, fd as u32, now, *next_id));
+                    *next_id += 1;
+                } else {
+                    free.push(i);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[unconfined]
+pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, clients: usize) -> io::Result<()>
     requires configured { specs.Configured store.old.topology }
     requires boundary { specs.Settled store.old.journal }
     requires valid { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -575,48 +608,56 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
         return Err(ErrorKind::Other.into());
     }
     let ep = epoll as u32;
-    let mut peers: Vec<Option<Peer>> = Vec::with_capacity(CLIENTS);
-    for _ in 0..CLIENTS { peers.push(None); }
-    let mut events = [0u8; 12 * EVENTS];
+    let mut limits = [0u8; 16];
+    if linux::prlimit64(0, 7, 0, &mut limits) != 0 || clients > CLIENTS {
+        return Err(ErrorKind::Other.into());
+    }
+    let cap = mux::capacity(clients, crate::journal::read_u64(&limits, 0));
+    if cap == 0 { return Err(ErrorKind::Other.into()); }
+    let mut peers: Vec<Option<Peer>> = Vec::with_capacity(cap);
+    let mut free: Vec<usize> = Vec::with_capacity(cap);
+    for i in 0..cap {
+        peers.push(None);
+        free.push(cap - 1 - i);
+    }
+    let mut events = [0usize; EVENTS];
     let mut actions = [CLOSE; EVENTS];
     let replicated = store.journal.as_ref().is_some_and(|log| log.leader.is_some());
     let timeout = if replicated { crate::replication::PULSE_MS } else if idle == 0 { u32::MAX } else { 1000 };
     let mut sweep = clock.epoch;
     let mut next_id = 1u64;
+    let mut retry = None;
     loop {
         if let Some(log) = &mut store.journal {
             if log.due() { log.compact(&mut store.cache, clock.now()?)?; }
         }
-        let n = linux::epoll_wait(ep, &mut events, EVENTS as u32, timeout);
+        let wait = if retry.is_some() { timeout.min(200) } else { timeout };
+        let n = mux::wait(ep, &mut events, wait);
         if n == -4 { continue; } // EINTR
         if n < 0 || n as usize > EVENTS { return Err(ErrorKind::Other.into()); }
         let n = n as usize;
         let now = clock.now()?;
+        if let Some(since) = retry {
+            if now.saturating_sub(since) >= 200 {
+                if !interest(ep, listener.as_raw_fd(), CLIENTS, READ, true) {
+                    return Err(ErrorKind::Other.into());
+                }
+                retry = None;
+            }
+        }
         // Check signals before taking work. Never exit between staging a
         // group and finishing its durability barrier and first flush attempt.
         for j in 0..n {
-            if events[j * 12 + 4] as usize == STOP {
+            if events[j] == STOP {
                 let _ = stop.wait()?;
                 return Ok(());
             }
         }
         for j in 0..n {
-            let token = events[j * 12 + 4] as usize;
+            let token = events[j];
             if token == CLIENTS {
-                match listener.accept() {
-                    Err(e) if transient(&e) || e.kind() == ErrorKind::ConnectionAborted => {}
-                    Err(e) => return Err(e),
-                    Ok((stream, _)) => {
-                        if let Some(i) = peers.iter().position(|p| p.is_none()) {
-                            let fd = stream.as_raw_fd();
-                            if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
-                                && interest(ep, fd, i, READ, true) {
-                                peers[i] = Some(Peer::new(stream, fd as u32, now, next_id));
-                                if next_id >= i64::MAX as u64 { return Err(ErrorKind::Other.into()); }
-                                next_id += 1;
-                            }
-                        }
-                    }
+                if !admit(&listener, ep, &mut peers, &mut free, now, &mut next_id)? {
+                    retry = Some(now);
                 }
             }
         }
@@ -633,8 +674,8 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
         if let Some(log) = &mut store.journal { log.maintain(); }
         let mut result = 0;
         for j in 0..n {
-            let token = events[j * 12 + 4] as usize;
-            if token < CLIENTS {
+            let token = events[j];
+            if token < peers.len() {
                 if let Some(peer) = &mut peers[token] {
                     let next = if actions[j] == FLUSH {
                         let n = results[result];
@@ -644,6 +685,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                     if next == CLOSE || (next != peer.interest &&
                         !interest(ep, peer.fd as i32, token, next, false)) {
                         peers[token] = None;
+                        free.push(token);
                     } else {
                         peer.interest = next;
                     }
@@ -652,9 +694,12 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
         }
         if idle != 0 && now.saturating_sub(sweep) >= 1000 {
             sweep = now;
-            for peer in &mut peers {
-                if let Some(p) = peer {
-                    if now.saturating_sub(p.active) >= idle { *peer = None; }
+            for i in 0..peers.len() {
+                if let Some(p) = &peers[i] {
+                    if now.saturating_sub(p.active) >= idle {
+                        peers[i] = None;
+                        free.push(i);
+                    }
                 }
             }
         }

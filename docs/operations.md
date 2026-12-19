@@ -71,3 +71,37 @@ Before a backup, stop the owner and take a copy of the private directory preserv
 ## Continuing through owner loss
 
 Provision the [three-voter profile](replication.md) before a failure. Place voters on independent media and failure domains. An owner must contact a majority on every command group. After the active writer stops, a standby may elect a new term and transfer the latest accepted state. Route traffic to the new owner after a successful read barrier. Clients must reconnect and resolve unanswered writes. With fewer than two available voters the range must stay unavailable. Do not initialize replacement voters individually, serve from a stale mirror or promote a minority.
+
+## Connection capacity
+
+Choose `--max-clients N` per owner. The default is 128 and the accepted range
+is 1 through 16,384. The owner reads its soft open-file limit at startup and
+reserves 16 descriptors for standard streams, listeners, journal operations,
+signals and voter links. It uses the smaller of N and that limit minus 16,
+and fails to start if this leaves no client slot. Close unused inherited
+descriptors in the process supervisor.
+
+With a soft limit of 1,024 the effective maximum is 1,008. To request
+4,096 sessions, provision a soft limit of at least 4,112. Excess sockets are
+closed before serving requests. Use a bounded connection pool and back off
+on a failed connection. If the kernel refuses an accept because file
+descriptors or socket memory are exhausted, the owner removes its listener
+from epoll and tries to register it again after at least 200 ms. Existing
+clients, shutdown signals and quorum pulses remain eligible for service.
+
+Client slots are reused from a stack. At most 32 accept attempts precede one
+group. The event loop decodes both low bytes of each token, so client slot
+256 cannot alias slot 0. [Admission tests](../tests/test_admission.py) cover
+both identities, rapid reuse, low process limits and an active reduction of
+the limit beneath the process's open descriptor count.
+
+Size memory for the cache, the current journal group and per-connection
+buffers. At 16,384 sessions, 8 KiB input and the initial 16 KiB output
+capacity per peer already reserve 384 MiB. The logical input and private
+output queues together can reach 80 KiB per session, or 10 MiB at the
+default limit and 1,280 MiB at the maximum. Each owner keeps one encoded
+slot map of at most 1.58 MiB. A discovery reply that reaches the output
+threshold shares this map even when a client stalls. Include vector growth,
+allocator slack, kernel socket buffers and a transient replacement file
+in capacity tests. Use [the work model](scaling.md) to check the most
+heavily loaded owner.

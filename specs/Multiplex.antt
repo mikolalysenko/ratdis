@@ -1,0 +1,43 @@
+-- Linux x86-64 epoll_event has a packed 4-byte event mask followed by
+-- 8 user bytes. Two bytes suffice for every client, listener and stop.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request, Gave
+from RattleIntegers.Integer use pos, ℤ
+from native.List use get_or, get_elem?, length, replicate
+from RattleGenerated.Prelude use Some
+from std.Bool use Bool, true, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌
+from std.Path use ◌≡◌
+
+abbrev pub event : ℕ → ℕ → List ℕ
+event mask token = [ mask, 0, 0, 0, token % 256, token / 256, 0, 0, 0, 0, 0, 0 ]
+
+abbrev pub token_at : List ℕ → ℕ → ℕ
+token_at bytes i =
+    get_or bytes (i * 12 + 4) 0 + 256 * get_or bytes (i * 12 + 5) 0
+
+pub distinct : (a b m n : ℕ) → a < 65536 → b < 65536 → event m a ≡ event n b → a ≡ b
+distinct a b m n ha hb same = grind only (ha, hb, same)
+
+abbrev pub Tokens : List ℕ → ℕ → List ℕ → Type 0
+Tokens raw n events = (i : ℕ) → i < n →
+    get_elem? events i ≡ Some (token_at raw i)
+
+abbrev pub Register : ℕ → ℕ → ℕ → ℕ → Bool → List Exchange → List Exchange → Type 0
+Register ep fd token mask add =
+    Appends (request (cond add "epoll_ctl_add" "epoll_ctl_mod") [ ep, cond add 1 3, fd, 1 ] [ event mask token ])
+
+abbrev pub Registered : ℕ → ℕ → ℕ → ℕ → Bool → List Exchange → List Exchange → Bool → Type 0
+Registered ep fd token mask add before after ok =
+    (call : Register ep fd token mask add before after) × ((ok ≡ true) ↔ (call.call.result ≡ pos 0))
+
+abbrev pub Poll : ℕ → ℕ → List Exchange → List Exchange → Type 0
+Poll ep timeout = Appends (request "epoll_wait" [ ep, 64, timeout ] [])
+
+abbrev pub Polled : ℕ → ℕ → List ℕ → List Exchange → List Exchange → ℤ → Type 0
+Polled ep timeout events before after result =
+    (r : Poll ep timeout before after) × (raw : List ℕ)
+    × Gave r.call [ (replicate 768 0, raw) ] result
+    × ((n : ℕ) → result ≡ pos n → n ≤ 64 → Tokens raw n events)

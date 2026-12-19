@@ -46,7 +46,7 @@ Each command runs to completion against the shard's single state owner. A read o
 
 | Limit per shard | Value | Consequence |
 | --- | ---: | --- |
-| Clients | 128 | Refuse excess connections |
+| Clients | 128 by default, up to 16,384 | Close excess connections. Reserve 16 descriptors from the process soft limit. |
 | Buffered request bytes per client | 8,192 | Never allocate from a declared wire length |
 | Key / value bytes | 512 / 4,096 | Larger items are outside the interface |
 | Buckets × ways | 4,096 × 16 | At most 65,536 records and 288 MiB of logical key/value bytes |
