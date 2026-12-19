@@ -1,6 +1,14 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-turn-io-flush-ok-always-goal
+from Rattle.ratdis.specs.Group use state
+from native.List use set-get_or
+from Rattle.ratdis.crate.needs use net-queue-loop-i-preserved-goal
+from Rattle.ratdis.specs.Emit use Ticket, Queued
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Prim.Native.Nat use ◌*◌
+from RattleGenerated.Prelude use None, Some
 from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal
 from Rattle.ratdis.specs.Replica use Verified
 from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
@@ -66,7 +74,7 @@ from Rattle.ratdis.crate.needs use frontier-inspect-io-returns-then-fgetxattr-tr
     frontier-inspect-io-returns-goal
 from std.Path use ap
 from native.List use take_of_length-le
-from Rattle.ratdis.specs.Pipeline use Parsed, dispatch
+from Rattle.ratdis.specs.Pipeline use Parsed, dispatch, queue_length, map_effect
 from Rattle.ratdis.specs.Receive use shifted, buffered, counted, Received, recorded
 from Rattle.ratdis.crate.needs use net-receive-io-returns-goal,
     net-impl-Peer-prepare-io-returns-then-n-eq-goal,
@@ -76,6 +84,7 @@ from RattleIntegers.Integer use pos
 from native.List use take-add, drop-take
 from Rattle.ratdis.crate.needs use net-impl-Peer-process-returns-clause-processed-goal, net-impl-Peer-process-returns-clause-recording-goal
 from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
+    net-consume-returns-then-deferred-clause-serial-goal,
     net-consume-returns-then-sub-lt8192-clause-stopped-goal,
     net-consume-returns-then-not-close-clause-stopped-goal
 from Rattle.ratdis.specs.Store use save_bound
@@ -139,6 +148,12 @@ pub ruleset journal-impl-Journal-pack-default_tactic = (default_tactic, zero_cel
 pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
 pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
+pub ruleset net-impl-Peer-segment-default_tactic = (default_tactic, queue_length, length-append, length-drop)
+pub ruleset net-impl-Peer-queued-default_tactic = (default_tactic, queue_length)
+pub ruleset net-impl-Peer-prepare-default_tactic = (default_tactic, queue_length)
+pub ruleset net-impl-Peer-process-default_tactic = (default_tactic, queue_length)
+pub ruleset net-chunk-default_tactic = (default_tactic, length-take, length-drop)
+pub ruleset net-consume-default_tactic = (default_tactic, length-append)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
@@ -371,6 +386,20 @@ command-impl-Store-execute-returns-clause-effect _ known q valid =
     inr (grind only (local, eq), known.apply.result.0, known.apply.result.1,
          grind only (eq, local, known.end-self, known.apply.ensures.effect))
 
+pub net-consume-returns-then-deferred-clause-serial {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-consume-returns-then-deferred-clause-serial-goal {𝓁}
+net-consume-returns-then-deferred-clause-serial _ known =
+    let cur = known.loop-pos in
+    let args = known.args in
+    let f = known.in-Ok.field-0 in
+    let parsed : Parsed (drop cur.pos args.bytes.now) f =
+        grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
+    let effect = map_effect f args.now cur.store cur.session cur.out
+        (grind only (known.deferred.ensures.valid known.if-deferred.is, known.len-in-Ok.ensures.value)) (grind) in
+    let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
+        f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.5 parsed effect in
+    grind (trace)
+
 pub net-consume-loop-pos-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-consume-loop-pos-preserved-goal {𝓁}
 net-consume-loop-pos-preserved _ known =
@@ -456,7 +485,7 @@ net-impl-Peer-process-returns-clause-processed _ known =
     (call.result.0, call.result.1, grind only (full, known.sub-used.passed),
         grind only (bytes, call.ensures.serial, known.end-self),
         grind only (full, known.end-self), grind only (suffix, known.end-self),
-        grind, grind only (known.end-self, bytes, call.ensures.stopped))
+        grind, grind only (known.end-self, bytes, call.ensures.stopped), known.requires.drained)
 
 pub net-receive-io-returns {𝓁} : net-receive-io-returns-goal {𝓁}
 net-receive-io-returns known =
@@ -1124,3 +1153,49 @@ startup-tag-io-returns known =
         call = got.0.call; is_call = grind only got.0.is_call; is_next = got.0.is_next
     }, λ ok. (count,
         grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))) }
+
+pub net-queue-loop-i-preserved {𝓁} : net-queue-loop-i-preserved-goal {𝓁}
+net-queue-loop-i-preserved known =
+    let a = known.args in
+    let cur = known.loop-i in
+    let next = known.after-match-ticket in
+    let first = take cur.count cur.replies in
+    let output = take next.count next.replies in
+    let reply = known.ticket.result in
+    let choice : Ticket a.peers.now a.slots.now (get_or a.events.now (cur.i * 12 + 4) 0)
+            (get_or a.actions.now cur.i 0) reply = grind (default_tactic) in
+    let exact : output ≡ elim reply [ None ↦ first | Some r ↦ first ++ [ r ] ] =
+        elim next.branch [
+            inl present ↦
+                let r = present.in-Some.field-0 in
+                let in_bounds = at_bound cur.replies cur.count present.element-replies.is in
+                let appended = take_next (set cur.replies cur.count r) cur.count
+                    (at_set_same cur.replies cur.count r in_bounds) in
+                grind only (present.in-Some.is, present.replies-is, present.count-is, present.count.is,
+                    appended, take-set_of_le)
+          | inr absent ↦ grind only (absent.in-None.is, absent.count-is, absent.replies-is)
+        ] in
+    let more : Queued a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i) output =
+        (first, cur.invariant.2, reply, choice, exact) in
+    let step : suc cur.i ≡ known.i.result = omega only known.i.is in
+    (grind only (cur.invariant.0, next.branch, known.i.is),
+        omega only (known.loop-i-test.is, known.i.is),
+        subst (λ i. Queued a.peers.now a.slots.now a.events.now a.actions.now i output)
+            step more)
+
+pub net-visit-io-returns-else-peers {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-visit-io-returns-else-peers-goal {𝓁}
+net-visit-io-returns-else-peers _ known =
+    let a = known.args in
+    let item = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old item.value (at_bound a.peers.old a.token item.is) in
+    grind only (item.is, found, known.in-None.is, known.end-peers, known.end-store,
+        known.end-value, set-get_or a.peers.old a.token item.value)
+
+pub net-turn-io-flush-ok-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-turn-io-flush-ok-always-goal {𝓁}
+net-turn-io-flush-ok-always _ known =
+    let done = known.gather-size in
+    let s = state known.borrow-gather-2.new done.result known.borrow-gather-3.new
+        known.borrow-gather-4.new known.borrow-gather.new done.io in
+    own_steps λ _ flushing. inr (s, done.ensures.io, flushing)

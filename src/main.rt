@@ -38,7 +38,7 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
-Use --cluster BASE COUNT for 2 through 255 owners on consecutive ports.
+Use --cluster BASE COUNT for 2 through 16384 owners on consecutive ports.
 Use a private directory (0700). Initialize once. --check validates without repair.
 After resolving a storage error, --recover rewrites the validated prefix offline.
 Compact after 512 MiB by default. Set either limit to zero to disable it.";
@@ -94,7 +94,7 @@ fn options() -> Option<Options>
     let mut args = std::env::args().skip(1);
     let mut port = None;
     let mut bind = None;
-    let mut advertise = None;
+    let mut advertise = Vec::new();
     let mut voter = None;
     let mut group = None;
     let mut standby = false;
@@ -110,8 +110,8 @@ fn options() -> Option<Options>
             port = Some(natural(args.next()?)?.parse::<u16>().ok()?);
         } else if arg == "--bind" && bind.is_none() {
             bind = Some(address(args.next()?.as_str())?);
-        } else if arg == "--advertise" && advertise.is_none() {
-            advertise = Some(args.next()?);
+        } else if arg == "--advertise" {
+            advertise.push(args.next()?);
         } else if (arg == "--init" || arg == "--init-only" || arg == "--check" || arg == "--recover") && !init && !offline {
             init = arg == "--init" || arg == "--init-only";
             recover = arg == "--recover";
@@ -134,8 +134,8 @@ fn options() -> Option<Options>
         } else if arg == "--voter" && voter.is_none() {
             let group = natural(args.next()?)?.parse::<u64>().ok()?;
             let member = natural(args.next()?)?.parse::<u8>().ok()?;
-            let owner = natural(args.next()?)?.parse::<u8>().ok()?;
-            let count = natural(args.next()?)?.parse::<u8>().ok()?;
+            let owner = natural(args.next()?)?.parse::<u16>().ok()?;
+            let count = natural(args.next()?)?.parse::<u16>().ok()?;
             voter = Some(replication::Identity::new(group, count, owner, member)?);
         } else if arg == "--dir" && directory.is_none() {
             let path = args.next()?;
@@ -143,8 +143,8 @@ fn options() -> Option<Options>
             directory = Some(path);
         } else if arg == "--cluster" && cluster.is_none() {
             let base = natural(args.next()?)?.parse::<u16>().ok()?;
-            let count = natural(args.next()?)?.parse::<u8>().ok()?;
-            if count < 2 { return None; }
+            let count = natural(args.next()?)?.parse::<u16>().ok()?;
+            if count < 2 || count > cluster::MAX_OWNERS { return None; }
             cluster = Some((base, count));
         } else {
             return None;
@@ -154,17 +154,20 @@ fn options() -> Option<Options>
     if standby && group.is_none() { return None; }
     if group.is_some() && (directory.is_none() || offline || init || voter.is_some()) { return None; }
     if voter.is_some() && (init || cluster.is_some() || compact.is_some() || idle.is_some()
-        || port.is_none() || directory.is_none() || advertise.is_some()) { return None; }
+        || port.is_none() || directory.is_none() || !advertise.is_empty()) { return None; }
     let port = port.unwrap_or(6380);
     let (base, count) = cluster.unwrap_or((port, 1));
     let bind = bind.unwrap_or(Ipv4Addr::LOCALHOST);
-    let mut hosts = Vec::new();
-    if let Some(list) = advertise {
+    let mut hosts = Vec::with_capacity(count as usize);
+    if !advertise.is_empty() {
         if count == 1 { return None; }
-        for name in list.as_str().split(',') {
-            if hosts.len() >= count as usize { return None; }
-            let ip = address(name)?;
-            hosts.push(format!("{ip}").into_bytes());
+        // Multiple arguments let large maps fit Linux's per-argument limit.
+        for list in advertise {
+            for name in list.as_str().split(',') {
+                if hosts.len() >= count as usize { return None; }
+                let ip = address(name)?;
+                hosts.push(format!("{ip}").into_bytes());
+            }
         }
     } else {
         if count > 1 && bind != Ipv4Addr::LOCALHOST { return None; }

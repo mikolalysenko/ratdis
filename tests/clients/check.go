@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -41,6 +42,31 @@ func exercise(ctx context.Context, c redis.UniversalClient) {
 	}
 }
 
+func discovery(ctx context.Context, c *redis.Client) {
+	defer c.Close()
+	port, err := strconv.Atoi(os.Args[1])
+	if err != nil {
+		panic(err)
+	}
+	rows, err := c.ClusterSlots(ctx).Result()
+	if err != nil {
+		panic(err)
+	}
+	if len(rows) != 16384 {
+		panic(len(rows))
+	}
+	for i, row := range rows {
+		if row.Start != i || row.End != i || len(row.Nodes) != 1 ||
+			row.Nodes[0].Addr != fmt.Sprintf("127.0.0.1:%d", port+i) ||
+			row.Nodes[0].ID != fmt.Sprintf("%040x", port+i) {
+			panic(i)
+		}
+	}
+	if err := c.Ping(ctx).Err(); err != nil {
+		panic(err)
+	}
+}
+
 func main() {
 	address := "127.0.0.1:" + os.Args[1]
 	mode := os.Args[2]
@@ -52,9 +78,14 @@ func main() {
 				Addrs: []string{address}, Protocol: protocol, ClientName: "ratdis-go",
 			}))
 		} else {
-			exercise(ctx, redis.NewClient(&redis.Options{
+			c := redis.NewClient(&redis.Options{
 				Addr: address, Protocol: protocol, ClientName: "ratdis-go",
-			}))
+			})
+			if mode == "wide" {
+				discovery(ctx, c)
+			} else {
+				exercise(ctx, c)
+			}
 		}
 		fmt.Println("go-redis", mode, "RESP", protocol)
 	}

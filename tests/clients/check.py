@@ -18,7 +18,16 @@ def redis_py(port, mode, count):
     cls = redis.RedisCluster if mode == "cluster" else redis.Redis
     for proto in (2, 3):
         with cls(host="127.0.0.1", port=port, protocol=proto, client_name="ratdis-py",
-                 socket_connect_timeout=2, socket_timeout=2) as r:
+                 socket_connect_timeout=2, socket_timeout=5) as r:
+            if mode == "wide":
+                rows = r.execute_command("CLUSTER", "SLOTS")
+                assert len(rows) == count
+                for i, (lo, hi, node) in enumerate(rows):
+                    assert lo == hi == i
+                    assert node == [b"127.0.0.1", port + i, f"{port+i:040x}".encode()]
+                assert r.ping()
+                print("redis-py", redis.__version__, "wide RESP", proto, flush=True)
+                continue
             names = [b"{foo}a", b"{bar}b", b"{c}c", b"{bar}d"]
             values = [b"value\r\n\x00\xff" + bytes([i]) for i in range(len(names))]
             if mode == "cluster":
@@ -43,13 +52,15 @@ def main():
     options = parser.parse_args()
     if not __debug__:
         raise SystemExit("run with assertions enabled")
-    for n in (1, 2, 3):
-        mode = "cluster" if n > 1 else "standalone"
-        print(f"Checking {n} owner(s)", flush=True)
+    for n, mode in [(1, "standalone"), (2, "cluster"), (3, "cluster"), (16384, "wide")]:
+        # Decode the largest discovery reply through one connection, without
+        # launching a server and a pool for every advertised endpoint.
+        live = 1 if mode == "wide" else n
+        print(f"Checking {n} configured, {live} active owner(s)", flush=True)
         with contextlib.ExitStack() as stack:
-            port = free_range(n)
+            port = free_range(live)
             args = ("--cluster", str(port), str(n)) if n > 1 else ()
-            for i in range(n):
+            for i in range(live):
                 stack.enter_context(server(*args, port=port + i))
             for client in options.clients:
                 if client == "redis-py":

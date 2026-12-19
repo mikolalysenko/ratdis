@@ -2,7 +2,7 @@
 
 # ratdis
 
-A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2 or negotiated RESP3. Use a single process or divide the 16,384 Redis hash slots among up to 255 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
+A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2 or negotiated RESP3. Use a single process or divide the 16,384 Redis hash slots among up to 16,384 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
 
 **Release work in progress.** Linux x86-64-v3 only. Keep Ratdis behind an authenticated network boundary. It defaults to loopback, has no built-in authentication or encryption, and stores plaintext. Use it for replaceable cache data with a fallback to an authoritative source. See the [release criteria](docs/release-plan.md) and [proof ledger](docs/properties.md).
 
@@ -57,7 +57,7 @@ redis-cli -2 -c -p 7000 SET foo bar
 redis-cli -2 -c -p 7000 GET foo
 ```
 
-[Client checks](tests/clients/) cover redis-py, node-redis, ioredis and go-redis. Clients use `CLUSTER SLOTS` and `MOVED`. Use any count from 2 through 255 on consecutive ports. Ranges differ by at most one slot. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts.
+[Client checks](tests/clients/) cover redis-py, node-redis, ioredis and go-redis. Clients use `CLUSTER SLOTS` and `MOVED`. Use any count from 2 through 16,384 on consecutive ports. The limit gives one owner per Redis slot. [Choose a size](docs/operations.md#choosing-a-map) with client connection and discovery costs in mind. Ranges differ by at most one slot. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts.
 
 For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
 

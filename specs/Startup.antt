@@ -5,6 +5,7 @@ from Rattle.ratdis.types use startup-Origin
 from Rattle.ratdis.specs.Read use Read, Asked, Loaded
 from Rattle.ratdis.specs.Boundary use Ask, Inspected
 from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.ratdis.specs.Wire use wal_tag
 from Rattle.ratdis.specs.Recovery use Word
 from Rattle.ratdis.specs.Transition use Table, start
 from Rattle.std.specs.System.Io use Exchange
@@ -19,7 +20,7 @@ from std.Logic use ◌⊎◌
 abbrev pub Signature : ℕ → ℕ → List ℕ → Type 0
 Signature count owner bytes =
     (length bytes ≡ 16)
-    × (take 12 bytes ≡ [ 82, 65, 84, 68, 73, 83, 48, 49, count, owner, 16, 12 ])
+    × (take 12 bytes ≡ wal_tag count owner)
     × Word bytes 12 4 (crc32c (take 12 bytes))
 
 abbrev pub HeaderRead : ℕ → ℕ → List Exchange → List Exchange → Type 0

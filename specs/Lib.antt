@@ -5,7 +5,7 @@ pub from Service use service
 pub mod Client
 pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
 pub mod Pipeline
-pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult
+pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred
 pub mod Batch
 pub from Batch use Seen, Extended, Admitted, Exhausted
 pub mod Routing
@@ -43,7 +43,7 @@ pub from Resume use ComparingPage, Comparing, EqualPage, EqualPrefix, Reusing, C
 pub mod Transfer
 pub from Transfer use Pull, Push, Pulled, Pushed, Incoming
 pub mod Wire
-pub from Wire use Member, label, packet, Envelope, wire_fields, Representable
+pub from Wire use version, wal_tag, Member, label, packet, Envelope, wire_fields, Representable
 pub mod Confirm
 pub from Confirm use proposal, accepted_at, advanced, Offering, Offered, Waiting, Confirmed, Replicating, Exchanged
 pub mod Solicit
@@ -81,5 +81,9 @@ pub mod Promise
 pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod Vote
 pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
+pub mod Group
+pub from Group use Polling, Visiting, Visited, GroupPrefix, state, Gathering, Gathered, Serving, ServedGroup
+pub mod Emit
+pub from Emit use Ticket, Queued, Issuing, Issued, Flushing, Flushed
 pub mod Commit
 pub from Commit use Mirrored, Deciding, Decided

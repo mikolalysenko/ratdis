@@ -151,15 +151,15 @@ fn decode(head: &[u8; RECORD], at: usize) -> Option<Record>
 }
 
 #[total]
-pub fn signature(count: u8, owner: u8) -> [u8; HEADER]
+pub fn signature(count: u16, owner: u16) -> [u8; HEADER]
     ensures identity {
-        take 12 result ≡ [ 82, 65, 84, 68, 73, 83, 48, 49, count, owner, 16, 12 ]
+        take 12 result ≡ specs.wal_tag count owner
     }
     ensures checksum { specs.Word result 12 4 (specs.crc32c (take 12 result)) }
 {
-    // RATDIS01, layout identity, log2(BUCKETS), then the checksum.
-    let mut tag = [b'R', b'A', b'T', b'D', b'I', b'S', b'0', b'1',
-        count, owner, WAYS as u8, 12, 0, 0, 0, 0];
+    let mut tag = [b'R', b'A', b'T', b'D', 0, 0, 0, 0,
+        count as u8, owner as u8, WAYS as u8, 12, 0, 0, 0, 0];
+    tag[4..8].copy_from_slice(&crate::cluster::version(b'I', b'S', count, owner));
     let sum = crc(&tag[..12]);
     tag[12..].copy_from_slice(&sum.to_le_bytes());
     tag
@@ -195,7 +195,7 @@ fn vacuum(cache: &mut Cache, now: u64)
 
 impl Journal {
     #[unconfined]
-    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<(Self, Option<Origin>)>
+    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u16, owner: u16, compact: usize) -> io::Result<(Self, Option<Origin>)>
         requires empty { specs.Empty cache.old.buckets }
         ensures valid {
             elim result [
@@ -367,7 +367,7 @@ impl Journal {
         true
     }
 
-    pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u8, owner: u8, compact: usize, floor: u64) -> Self
+    pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u16, owner: u16, compact: usize, floor: u64) -> Self
         ensures boundary { length result.pending ≡ 0 }
     {
         Self { fd: file.as_raw_fd() as u32, file, floor, dir, tag: signature(count, owner), synced: leader.position().bytes,
@@ -640,7 +640,7 @@ impl Journal {
 // A sealed origin binds the recovered clock and length to the same
 // successful boundary read. The table must also pass the global check.
 #[unconfined]
-pub fn recover_file(file: &File, cache: &mut Cache, base: usize, size: usize, count: u8, owner: u8)
+pub fn recover_file(file: &File, cache: &mut Cache, base: usize, size: usize, count: u16, owner: u16)
     -> io::Result<Origin>
     requires empty { specs.Empty cache.old.buckets }
     ensures valid {
@@ -662,7 +662,7 @@ pub fn recover_file(file: &File, cache: &mut Cache, base: usize, size: usize, co
 }
 
 #[unconfined]
-pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, count: u8, owner: u8) -> io::Result<u64>
+pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, count: u16, owner: u16) -> io::Result<u64>
     requires empty { specs.Empty cache.old.buckets }
     ensures valid {
         elim result [
@@ -684,7 +684,7 @@ pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, cou
 #[never_panics]
 #[unconfined]
 pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
-    end: usize, count: u8, owner: u8) -> Option<u64>
+    end: usize, count: u16, owner: u16) -> Option<u64>
     requires { (base ≤ 60) × (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
     always io { specs.Own (specs.Asked fd base end) io.log }
     ensures io {
@@ -820,11 +820,11 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
 }
 
 #[total]
-fn belongs(x: &Change<'_>, count: u8, owner: u8) -> bool
+fn belongs(x: &Change<'_>, count: u16, owner: u16) -> bool
     requires location { x.now.loc.0 ≡ specs.bucket x.now.key.now }
     ensures correct { result ≡ true → specs.Assigned count owner x.now.cell x.now.key.now }
 {
-    if owner >= count { return false; }
+    if owner >= count || count > crate::cluster::MAX_OWNERS { return false; }
     x.cell == TIME || (x.loc.0 == x.cell / WAYS &&
         (count <= 1 || policy::owner(crate::cluster::key_slot(x.key), count) == owner))
 }
@@ -832,7 +832,7 @@ fn belongs(x: &Change<'_>, count: u8, owner: u8) -> bool
 // Always finish at least one record or fail. Stop before an ambiguous short
 // tail and pread the next window from the start of the next record.
 #[total]
-fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u8, owner: u8) -> Option<usize>
+fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u16, owner: u16) -> Option<usize>
     requires { (16 ≤ at) × (at + length bytes.now ≤ 1073741824) }
     ensures progress {
         elim result [
@@ -897,7 +897,7 @@ fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
 }
 
 #[total]
-pub fn intact(cache: &mut Cache, floor: &mut u64, at: usize, bytes: &[u8], count: u8, owner: u8) -> Option<()>
+pub fn intact(cache: &mut Cache, floor: &mut u64, at: usize, bytes: &[u8], count: u16, owner: u16) -> Option<()>
     ensures applied {
         result ≢ None → specs.Verified count owner at (specs.start cache.old.buckets floor.old)
                 bytes.now (specs.start cache.new.buckets floor.new)

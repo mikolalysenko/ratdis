@@ -2,24 +2,40 @@
 // Static primary-only Redis slots. Clients route directly to a shard.
 use crate::{policy, resp};
 
+pub const MAX_OWNERS: u16 = 16384;
+
+// Leave every byte of the original signatures intact for one-byte
+// identities. Wide signatures have a distinct version and store the two
+// high bytes here. Field offsets and checksum coverage stay unchanged.
 #[total]
-fn index(port: u16, base: u16, count: u8) -> Option<u8>
+pub fn version(a: u8, b: u8, count: u16, owner: u16) -> [u8; 4]
+    ensures { result ≡ specs.version a b count owner }
+{
+    if count > 255 || owner > 255 {
+        [b'0', b'2', (count / 256) as u8, (owner / 256) as u8]
+    } else {
+        [a, b, b'0', b'1']
+    }
+}
+
+#[total]
+fn index(port: u16, base: u16, count: u16) -> Option<u16>
     ensures {
         result ≡ cond (specs.valid count && ltb 0 base && leb base port
             && ltb port (base + count) && leb (base + count) 65536) (Some (port - base)) None
     }
     ensures valid { (i : ℕ) → result ≡ Some i → (i < count) × (base + i ≡ port) }
 {
-    if port == 0 || base == 0 || count == 0 { return None; }
-    let last = base.checked_add(count as u16 - 1)?;
+    if port == 0 || base == 0 || count == 0 || count > MAX_OWNERS { return None; }
+    let last = base.checked_add(count - 1)?;
     if port < base || port > last { return None; }
-    Some((port - base) as u8)
+    Some(port - base)
 }
 
 // Compute the two ceiling divisions once at setup. Routing only needs
 // the multiply and constant shift in policy::owner.
 #[total]
-fn bounds(i: usize, count: u8) -> (usize, usize)
+fn bounds(i: usize, count: u16) -> (usize, usize)
     requires valid { specs.valid count ≡ true }
     requires index { i < count }
     ensures lo { result.0 ≡ specs.edge count i }
@@ -37,14 +53,14 @@ fn bounds(i: usize, count: u8) -> (usize, usize)
 
 pub struct Topology {
     destinations: Vec<Vec<u8>>,
-    pub count: u8,
-    pub owner: u8,
+    pub count: u16,
+    pub owner: u16,
     pub slots: Vec<u8>,
 }
 
 impl Topology {
     #[total]
-    pub fn new(port: u16, base: u16, count: u8, hosts: &[Vec<u8>]) -> Option<Self>
+    pub fn new(port: u16, base: u16, count: u16, hosts: &[Vec<u8>]) -> Option<Self>
         ensures configured { elim result [ Some t ↦ specs.Configured t | None ↦ ⊤ ] }
         ensures exact {
             elim result [
@@ -61,8 +77,10 @@ impl Topology {
     {
         let owner = index(port, base, count)?;
         if hosts.len() != count as usize { return None; }
-        let mut destinations = Vec::new();
-        let mut slots = Vec::new();
+        // Up to 101 bytes per IPv4 row and 24 per MOVED endpoint.
+        // Reserve these once so setup never has to grow a large map.
+        let mut destinations = Vec::with_capacity(count as usize);
+        let mut slots = Vec::with_capacity(8 + 101 * count as usize);
         slots.push(b'*');
         resp::decimal(&mut slots, count as usize);
         slots.extend_from_slice(b"\r\n");
@@ -71,7 +89,7 @@ impl Topology {
             let ip = hosts[i].as_slice();
             let target = base as usize + i;
             let (lo, hi) = bounds(i, count);
-            let mut address = Vec::new();
+            let mut address = Vec::with_capacity(24);
             address.push(b' ');
             address.extend_from_slice(ip);
             address.push(b':');

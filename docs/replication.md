@@ -18,13 +18,13 @@ Both paths still publish a fresh inode with its own header and committed length.
 
 ## Internal messages
 
-One request at a time per TCP connection. All integer fields are little-endian. The layout is implemented in [replication.rt](../src/replication.rt) and independently encoded in [votes.py](../tests/votes.py).
+One request at a time per TCP connection. Contiguous integer fields are little-endian. The count and owner index use split bytes so all original offsets remain stable. The layout is implemented in [replication.rt](../src/replication.rt) and independently encoded in [votes.py](../tests/votes.py).
 
 | Bytes | Field |
 |---|---|
-| 0–7 | `RDVOTE01` |
+| 0–7 | `RDVOTE01` for counts through 255. Larger maps use `RDVO02` and the high bytes of the shard count and owner index, in that order |
 | 8–15 | Group |
-| 16–19 | One byte each for shard count, owner index, voter index, operation |
+| 16–19 | Low byte of shard count, low byte of owner index, voter index, operation |
 | 20–27 | Promise |
 | 28–35 | Accepted term |
 | 36–43 | Generation |
