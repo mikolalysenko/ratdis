@@ -44,7 +44,7 @@ BUGS = [
     ("replicate-matching", "rpc::same(m.point, after)", "true"),
     ("replicate-matching", "m.promise == after.term", "true"),
     ("replicate-matching", "m.checksum == 0", "true"),
-    ("replicate-submit-io", "batch.is_empty() || rpc::push(fd, batch)", "true"),
+    ("replicate-submit-io", "rpc::push(fd, batch)", "true"),
     ("replicate-confirm-io", "if !issued { return false; }", "if !issued { return true; }"),
     ("replicate-confirm-io", "matching(Message::receive(fd, id), after)",
      "matching(Message::receive(fd, id), after) || true"),
