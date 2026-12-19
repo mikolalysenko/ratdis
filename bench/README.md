@@ -331,6 +331,12 @@ time by candidate elapsed time.
   the WAL digest and committed length unchanged. The startup timer includes
   polling for a successful PING at 10 ms intervals. The CPU totals cover the
   whole child process. The wall timer excludes verification and teardown.
+* `--only compact` reopens an identical, freshly synced copy of that workload
+  with a 1 MiB compaction threshold. A successful PING is polled at 0.5 ms
+  intervals. Each generation must retain the exact signature, cell, last
+  value and deadline, with a valid single record, matching frontier and no
+  leftover stage. Input preparation, GET and integrity checks are untimed.
+  Runs that include this case use at least eight blocks to cross the threshold.
 
 Choose a local, xattr-capable filesystem with `--scratch`. These are warm-cache
 measurements. A memory-backed volume measures replay and copying under those

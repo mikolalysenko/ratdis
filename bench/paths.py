@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import random
 import resource
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -17,6 +18,7 @@ from compare import check, frame, running
 from native import main_thread_time
 from test_cluster import free_range
 from test_journal import FRONTIER, boundary
+from test_split import records
 from wire import Client, port_number
 
 
@@ -77,13 +79,42 @@ def populate(binary, pin, directory, blocks):
     return path, value
 
 
-def recovery(binary, pin, path, last, restart):
+def compact_restart(binary, pin, path, last, digest):
+    # Give both programs a newly copied and synced file with the same
+    # original bytes. Preparation and postconditions are outside the timer.
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        active = Path(directory) / "ratdis.wal"
+        shutil.copyfile(path, active)
+        active.chmod(0o600)
+        os.setxattr(active, FRONTIER, boundary(path.stat().st_size))
+        with active.open("rb") as f:
+            os.fsync(f.fileno())
+            if hashlib.file_digest(f, "sha256").digest() != digest:
+                raise AssertionError("input copy differs from original")
+        result = recovery(binary, pin, active, last, True, compact=True)
+        if (result["wal_bytes"] != 16 + 28 + 3 + len(last)
+                or os.getxattr(active, FRONTIER) != boundary(result["wal_bytes"])
+                or active.with_name("ratdis.wal.next").exists()):
+            raise AssertionError("incomplete compact generation")
+        data = active.read_bytes()
+        with path.open("rb") as f:
+            head = f.read(24)
+        if data[:24] != head or [r[1:] for r in records(data)] != [(b"key", last, (1 << 64) - 1)]:
+            raise AssertionError("incorrect signature, cell, payload or deadline")
+        result["input_bytes"] = path.stat().st_size
+        return result
+
+
+def recovery(binary, pin, path, last, restart, compact=False):
     before = child_cpu()
     argv = [binary, "--dir", str(path.parent)]
+    if compact:
+        argv += ["--compact-at-mib", "1"]
     start = time.monotonic()
     if restart:
         port = port_number()
-        with running([*argv, "--port", str(port)], port, preexec_fn=pin, startup_timeout=120):
+        with running([*argv, "--port", str(port)], port, preexec_fn=pin, startup_timeout=120,
+                     poll_interval=.0005 if compact else .01):
             ready = time.monotonic()
             with Client(port) as c:
                 if c.command("GET", "key") != last:
@@ -105,7 +136,7 @@ def main():
     p.add_argument("--blocks", type=int, default=512, help="32 overwrites of a 4 KiB value per block")
     p.add_argument("--repeats", type=int, default=128, help="2,048 timed KEYSLOT requests per repeat")
     p.add_argument("--seed", type=int, default=101)
-    p.add_argument("--only", choices=("slots", "wal"), help="run one group of cases")
+    p.add_argument("--only", choices=("slots", "wal", "compact"), help="run one group of cases")
     args = p.parse_args()
     if not (0 < args.blocks <= 4000 and args.repeats > 0 and args.trials > 0):
         p.error("use 1–4000 blocks and positive trial and repeat counts")
@@ -120,13 +151,17 @@ def main():
     binaries = (args.baseline.resolve(), args.candidate.resolve())
     digests = [hashlib.sha256(path.read_bytes()).hexdigest() for path in binaries]
     keys = {n: slot_batches(n, args.seed) for n in (12, 64, 512)}
+    blocks = max(8, args.blocks) if args.only in (None, "compact") else args.blocks
     print(json.dumps(dict(sha256=digests, server_cpu=cpus[0], client_cpu=cpus[1],
-                          seed=args.seed, blocks=args.blocks, repeats=args.repeats, trials=args.trials)), flush=True)
+                          seed=args.seed, blocks=blocks, repeats=args.repeats, trials=args.trials)), flush=True)
     with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
-        cases = list(keys) if args.only != "wal" else []
+        cases = list(keys) if args.only in (None, "slots") else []
         if args.only != "slots":
-            cases.extend(["check", "restart"])
-            path, last = populate(binaries[0], pin, directory, args.blocks)
+            if args.only in (None, "wal"):
+                cases.extend(["check", "restart"])
+            if args.only in (None, "compact"):
+                cases.append("compact")
+            path, last = populate(binaries[0], pin, directory, blocks)
             with path.open("rb") as f:
                 original = hashlib.file_digest(f, "sha256").digest()
             frontier = boundary(path.stat().st_size)
@@ -137,6 +172,8 @@ def main():
                     binary = binaries[i]
                     if case in keys:
                         stats = slots(binary, pin, keys[case], args.repeats)
+                    elif case == "compact":
+                        stats = compact_restart(binary, pin, path, last, original)
                     else:
                         stats = recovery(binary, pin, path, last, case == "restart")
                         if os.getxattr(path, FRONTIER) != frontier:
