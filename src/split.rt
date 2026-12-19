@@ -180,26 +180,33 @@ fn same(a: &Cache, b: &Cache) -> bool
     true
 }
 
-// A child can become visible only after its stamped image replays as
-// exactly the selected rows under the new identity and common clock.
+// Validate the exact table, identity, clock and length before the
+// atomic rename. A split passes RENAME_NOREPLACE, a restart passes 0.
 #[never_panics]
 #[unconfined]
 pub(crate) fn install(dir: u32, fd: u32, end: usize, count: u16, child: u16, at: u64,
-    expected: &Cache, check: &mut Cache, scratch: &mut [u8]) -> bool
+    expected: &Cache, check: &mut Cache, scratch: &mut [u8], mode: u32) -> Option<startup::Origin>
+    requires flags { mode ≤ 1 }
     requires bound { (16 ≤ end) × (end ≤ 303824940) × (length scratch.old ≡ 65536) }
     requires empty { specs.Empty check.old.buckets }
-    ensures same { result ≡ true → check.new.buckets ≡ expected.now.buckets }
+    ensures same {
+        elim result [
+            Some src ↦ (src.end ≡ end) × (src.floor ≡ at) × (check.new.buckets ≡ expected.now.buckets)
+          | None ↦ ⊤
+        ]
+    }
     always io {
-        specs.Own (specs.Installing dir fd end count child at check.old.buckets expected.now.buckets io.old) io.log
+        specs.Own (specs.Installing mode dir fd end count child at check.old.buckets expected.now.buckets io.old) io.log
     }
     ensures io {
-        result ≡ true → specs.Installed dir fd end count child at check.old.buckets expected.now.buckets io.old io.new
+        result ≢ None → specs.Installed mode dir fd end count child at check.old.buckets expected.now.buckets io.old io.new
     }
 {
-    if !frontier::mark(fd, end) { return false; }
-    let Some(origin) = startup::open(fd, check, scratch, 0, end, count, child) else { return false; };
-    if origin.end() != end || origin.floor() != at || !same(expected, check) { return false; }
-    storage::swap_with(dir, fd, b"ratdis.wal.next\0", b"ratdis.wal\0", 1)
+    if !frontier::mark(fd, end) { return None; }
+    let Some(origin) = startup::open(fd, check, scratch, 0, end, count, child) else { return None; };
+    if origin.end() != end || origin.floor() != at || !same(expected, check) { return None; }
+    if !storage::swap_with(dir, fd, b"ratdis.wal.next\0", b"ratdis.wal\0", mode) { return None; }
+    Some(origin)
 }
 
 fn invalid() -> io::Error {

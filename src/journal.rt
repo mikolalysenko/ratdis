@@ -193,6 +193,19 @@ fn vacuum(cache: &mut Cache, now: u64)
     }
 }
 
+// Re-arm after at least half an interval of new mutations even when
+// a small configured interval fits less than the live set.
+#[total]
+fn threshold(compact: usize, after: usize) -> usize
+    requires { after ≤ 303824940 }
+    ensures exact {
+        (compact ≤ result) × (after + compact / 2 ≤ result)
+        × ((result ≡ compact) ⊎ (result ≡ after + compact / 2))
+    }
+{
+    compact.max(after.saturating_add(compact / 2))
+}
+
 impl Journal {
     #[unconfined]
     pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u16, owner: u16, compact: usize) -> io::Result<(Self, Option<Origin>)>
@@ -240,6 +253,13 @@ impl Journal {
         // Rewrite only the validated, committed prefix.
         if !init && (!offline || recover) {
             dir.discard("ratdis.wal.next", &tag)?;
+            // If the first event-loop turn would compact immediately,
+            // avoid copying and syncing a generation just to replace it.
+            // Keep the original file and directory locked through rename.
+            if !offline && !recover && compact != 0 && end >= compact {
+                let at = crate::clock::Clock::start(floor)?.epoch;
+                return Self::condense(dir, cache, count, owner, end, floor, compact, at);
+            }
             file = frontier::renew(&dir, &mut file, 0, end, "ratdis.wal.next", "ratdis.wal")?;
             if recover { dir.clear_failure()?; }
         }
@@ -377,6 +397,7 @@ impl Journal {
         requires clock { (self.old.floor ≤ now) × (now ≤ 9223372036854775807) }
         ensures success { result ≡ true }
         ensures new_image { specs.Reset self.new }
+        ensures target { specs.SameTarget self.old self.new }
         ensures time {
             self.new.floor ≡ cond (ltb 0 self.old.floor) now 0
         }
@@ -398,6 +419,7 @@ impl Journal {
             × (self.old.synced + length self.old.pending ≤ 303824940)
         }
         ensures clock { self.new.floor ≡ self.old.floor }
+        ensures target { specs.SameTarget self.old self.new }
         ensures written {
             result ≡ true → (self.new.pending ≡ [])
                 × (self.new.synced ≡ self.old.synced + length self.old.pending)
@@ -479,6 +501,7 @@ impl Journal {
             (length cache.now.buckets ≡ 4096) × specs.Sound cache.now.buckets
             × specs.Selected cache.now.buckets now
         }
+        ensures target { specs.SameTarget self.old self.new }
         ensures complete {
             result ≡ true → (self.new.pending ≡ []) × (16 ≤ self.new.synced)
                 × (self.new.synced ≤ 303824940)
@@ -527,7 +550,85 @@ impl Journal {
         }
     {
         if !self.snapshot(fd, cache, at) { return false; }
-        crate::split::install(parent, fd, self.synced, count, child, at, cache, check, scratch)
+        crate::split::install(parent, fd, self.synced, count, child, at, cache, check, scratch, 1).is_some()
+    }
+
+    // Only ordinary standalone restart may replace the active WAL here.
+    // Preserve the no-clock encoding of journals that never needed one.
+    #[never_panics]
+    #[unconfined]
+    fn publish_restart(&mut self, parent: u32, fd: u32, count: u16, owner: u16, at: u64,
+        cache: &Cache, check: &mut Cache, scratch: &mut [u8]) -> Option<Origin>
+        requires fresh {
+            (self.old.fd ≡ fd) × (self.old.pending ≡ [])
+            × specs.Signature count owner self.old.tag
+        }
+        requires time { (self.old.floor ≤ at) × (at ≤ 9223372036854775807) }
+        requires table {
+            (length cache.now.buckets ≡ 4096) × specs.Sound cache.now.buckets
+            × specs.Selected cache.now.buckets at
+        }
+        requires empty { specs.Empty check.old.buckets × (length scratch.old ≡ 65536) }
+        ensures target { specs.SameTarget self.old self.new }
+        ensures exact {
+            elim result [
+                Some src ↦ (check.new.buckets ≡ cache.now.buckets)
+                    × (self.new.pending ≡ []) × (16 ≤ self.new.synced) × (self.new.synced ≤ 303824940)
+                    × (src.end ≡ self.new.synced) × (src.floor ≡ self.new.floor)
+                    × (self.new.floor ≡ cond (ltb 0 self.old.floor) at 0)
+              | None ↦ ⊤
+            ]
+        }
+        always io {
+            specs.Own (specs.Staging 0 parent fd count owner (cond (ltb 0 self.old.floor) at 0)
+                self.old.tag check.old.buckets cache.now.buckets io.old) io.log
+        }
+        ensures io {
+            result ≢ None → specs.Staged 0 parent fd count owner (cond (ltb 0 self.old.floor) at 0)
+                self.old.tag check.old.buckets cache.now.buckets self.new io.old io.new
+        }
+    {
+        if !self.snapshot(fd, cache, at) { return None; }
+        crate::split::install(parent, fd, self.synced, count, owner, self.floor, cache, check, scratch, 0)
+    }
+
+    #[unconfined]
+    fn condense(dir: Directory, cache: &mut Cache, count: u16, owner: u16, before: usize,
+        floor: u64, compact: usize, at: u64) -> io::Result<(Self, Option<Origin>)>
+        requires table { (length cache.old.buckets ≡ 4096) × specs.Sound cache.old.buckets }
+        requires time { (floor ≤ at) × (at ≤ 9223372036854775807) }
+        ensures valid {
+            elim result [
+                Ok pair ↦ let log = pair.0 in (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+                    × specs.Filtered cache.old.buckets cache.new.buckets at
+                    × (log.pending ≡ []) × (log.leader ≡ None) × (log.compactions ≡ 1)
+                    × (log.synced + compact / 2 ≤ log.threshold)
+                    × (log.floor ≡ cond (ltb 0 floor) at 0)
+                    × elim pair.1 [
+                        None ↦ ⊥
+                      | Some origin ↦ (log.synced ≡ origin.end) × (log.floor ≡ origin.floor)
+                            × (16 ≤ origin.end) × (origin.end ≤ 303824940)
+                    ]
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
+        let file = dir.open("ratdis.wal.next", true)?;
+        let parent = dir.descriptor();
+        let fd = file.as_raw_fd() as u32;
+        let mut writer = Self { file, fd, floor, synced: HEADER, pending: Vec::new(), dir,
+            tag: signature(count, owner), compact, threshold: compact, compactions: 1, leader: None };
+        vacuum(cache, at);
+        let mut check = Cache::new();
+        let mut scratch = vec![0u8; 65536];
+        let Some(origin) = writer.publish_restart(parent, fd, count, owner, at, cache, &mut check, &mut scratch)
+            else { return Err(io::Error::new(ErrorKind::Other, "restart verification or publication failed")); };
+        let after = writer.synced;
+        writer.threshold = threshold(compact, after);
+        writer.compact = compact;
+        writer.compactions = 1;
+        let _ = writeln!(io::stderr(), "ratdis: compacted {before} bytes to {after} on restart");
+        Ok((writer, Some(origin)))
     }
 
     // A split writes a new child only into an exclusively created stage.
@@ -601,9 +702,7 @@ impl Journal {
         }
         self.compactions = self.compactions.saturating_add(1);
         let after = self.synced;
-        // Leave room for at least half an interval of new mutations even
-        // when a small configured interval fits less than the live set.
-        self.threshold = self.compact.max(after.saturating_add(self.compact / 2));
+        self.threshold = threshold(self.compact, after);
         let _ = writeln!(io::stderr(), "ratdis: compacted {before} bytes to {after}");
         Ok(())
     }

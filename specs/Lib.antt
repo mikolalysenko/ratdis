@@ -34,7 +34,7 @@ pub mod Split
 pub from Split use Expansion, Eligible as SplitEligible, EligibleRow, EligibleTable, Routed, Routes, Planned, pick, Projected, EqualRows, EqualTables
 pub mod Footprint
 pub mod Install
-pub from Install use Installing, Installed, Splitting, SplitOff
+pub from Install use Installing, Installed, Staging, Staged, Splitting, SplitOff
 pub mod Projection
 pub from Projection use retain, scanned, Progress, Selected, Filtered
 pub mod Restart

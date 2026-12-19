@@ -189,7 +189,8 @@ from Rattle.ratdis.specs.Mask use first, advanced, every
 from Rattle.ratdis.crate.needs use filter-first-returns-goal, filter-advance-returns-clause-progress-goal
 from Prim.Native.Nat use min
 
-from Rattle.ratdis.crate.needs use split-install-io-swap_with-always-goal, journal-impl-Journal-publish_child-io-install-always-goal
+from Rattle.ratdis.crate.needs use split-install-io-swap_with-always-goal, journal-impl-Journal-publish_child-io-install-always-goal,
+    journal-impl-Journal-publish_restart-io-install-always-goal
 from Rattle.ratdis.specs.Split use bounds as split_bounds, belongs as split_belongs, choose, sound as split_sound, selected as split_selected,
     rows_equal, tables_equal
 from Rattle.ratdis.crate.needs use split-project-returns-clause-sound-goal, split-project-returns-clause-live-goal
@@ -892,7 +893,7 @@ journal-impl-Journal-snapshot-io-loop-b-init _ known =
             aligned = fresh known.borrow-reset.new args.cache.now.buckets start.new_image;
             offset = start.new_image.0;
             count = fresh_size known.borrow-reset.new args.cache.now.buckets start.new_image
-        })
+        }, start.target)
 
 pub journal-impl-Journal-snapshot-io-loop-b-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     journal-impl-Journal-snapshot-io-loop-b-preserved-goal {𝓁}
@@ -914,7 +915,7 @@ journal-impl-Journal-snapshot-io-loop-b-preserved _ known =
                     known.io.old cur.io spill.spill.io full done.1 done.0 out.plain.clock
                     (grind only (spill.if-not-spill.is, out.io.2)) in
                 grind only (write, spill.self-is, spill.io-is, known.b.is)
-        ])
+        ], grind)
 
 pub journal-impl-Journal-snapshot-io-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     journal-impl-Journal-snapshot-io-returns-goal {𝓁}
@@ -1655,6 +1656,13 @@ pub journal-impl-Journal-publish_child-io-install-always {𝓁} :
 journal-impl-Journal-publish_child-io-install-always _ known =
     own_steps λ _ installing.
         inr (known.snapshot.io, known.borrow-snapshot.new, grind, installing)
+
+pub journal-impl-Journal-publish_restart-io-install-always {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-publish_restart-io-install-always-goal {𝓁}
+journal-impl-Journal-publish_restart-io-install-always _ known =
+    own_steps λ _ installing.
+        inr (known.snapshot.io, known.borrow-snapshot.new, grind, grind)
 
 pub journal-replay-io-returns-then-got-truncating_cast {𝓁} : journal-replay-io-returns-then-got-truncating_cast-goal {𝓁}
 journal-replay-io-returns-then-got-truncating_cast known =

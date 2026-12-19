@@ -39,6 +39,8 @@ allowances = [
   ("journal::impl-Journal::reset", allocations),
   ("journal::impl-Journal::snapshot", calls_named [ "write" ]),
   ("journal::impl-Journal::publish_child", calls_named [ "write", "fsetxattr", "fgetxattr", "pread64", "fsync", "renameat2" ]),
+  ("journal::impl-Journal::publish_restart", calls_named [ "write", "fsetxattr", "fgetxattr", "pread64", "fsync", "renameat2" ]),
+  ("journal::threshold", allocations),
   ("journal::impl-Journal::spill", calls_named [ "write" ]),
   ("journal::impl-Journal::next_offset", allocations),
   ("journal::Journal::impl-Drop", calls_named [ "close" ]),
