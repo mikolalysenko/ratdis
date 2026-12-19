@@ -1,6 +1,7 @@
 """Negative controls for the contracts, run after a successful proof build."""
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -242,6 +243,38 @@ BUGS = [
 ]
 
 
+def proof_failure(package, function, output):
+    """Match only an unsolved goal for this function or its explicit witness.
+
+    The compiler cites proofs/Lib.antt instead of the function when a handwritten
+    proof fails. A missing field after changing the shape of a call, an unknown
+    name, a parse failure or an error in a different witness is inconclusive.
+    """
+    if f"error: `{function}` has goals" in output:
+        return True
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    proofs = (package / "proofs" / "Lib.antt").read_text().splitlines()
+    for error in re.split(r"(?m)^error: ", text)[1:]:
+        if not any(phrase in error for phrase in (
+                "`grind` found no proof", "the goal fails", "the two types differ",
+                "expected type `", "expected a proof of `")):
+            continue
+        position = re.search(r"--> (?:[^\n]*?/)?proofs/Lib\.antt:(\d+):\d+", error)
+        if position is None:
+            continue
+        line = int(position[1]) - 1
+        if not 0 <= line < len(proofs):
+            continue
+        # The cited line must lie in this goal's body. Exclude imports and
+        # signatures, which also name the target after an edit deletes a call.
+        for previous in reversed(proofs[:line + 1]):
+            if previous.startswith("pub ") or previous.startswith("from "):
+                break
+            if previous.startswith(function + "-") and " known" in previous and previous.endswith(" ="):
+                return True
+    return False
+
+
 def challenge(run, source, scratch):
     with tempfile.TemporaryDirectory(dir=scratch, prefix="check_") as directory:
         package = Path(directory)
@@ -249,18 +282,21 @@ def challenge(run, source, scratch):
             if (source / name).is_dir():
                 shutil.copytree(source / name, package / name)
         shutil.copy(source / "BUILD.bazel", package)
+        failures = []
         for fn, old, wrong, *where in BUGS:
             path = package / "src" / (fn.split("-")[0] + ".rt")
             clean = path.read_text()
             if clean.count(old) != 1:
                 raise SystemExit(f"stale negative control: {old!r}")
             path.write_text(clean.replace(old, wrong))
-            expected = where[0] if where else f"error: `{fn}` has goals"
             result = run(package, fn)
             path.write_text(clean)
-            if result.returncode == 0 or expected not in result.stdout:
-                print(result.stdout[-3000:])
-                raise SystemExit(f"missing rejection for {fn}: {wrong!r}")
+            matched = where[0] in result.stdout if where else proof_failure(package, fn, result.stdout)
+            if result.returncode == 0 or not matched:
+                print(result.stdout[-5000:])
+                failures.append(f"missing rejection for {fn}: {wrong!r}")
+                print(failures[-1], flush=True)
+                continue
             print(f"rejected {fn}: {wrong!r}", flush=True)
 
         entry = package / "src" / "main.rt"
@@ -316,6 +352,8 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for wrong offset in live log")
         print("rejected one-byte shift between live and replay offsets", flush=True)
+        if failures:
+            raise SystemExit("\n".join(failures))
 
 
 def bazel(package, function=None, *, focused=False):
