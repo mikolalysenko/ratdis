@@ -6,6 +6,7 @@ use crate::consensus::{self, Position};
 use crate::journal;
 use crate::net;
 use crate::vote;
+use crate::transport;
 use crate::frontier;
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
@@ -238,15 +239,12 @@ impl Voter {
         }
         ensures vote { specs.SameVote self.old self.new }
     {
-        self.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
-        let mut left = self.point.bytes;
-        while left > 0 {
-            let n = left.min(rpc::CHUNK);
-            self.file.read_exact(&mut self.buffer[..n])?;
-            if !rpc::push(peer.as_raw_fd() as u32, &self.buffer[..n]) { return Ok(false); }
-            left -= n;
+        let status = transport::copy(self.file.as_raw_fd() as u32, peer.as_raw_fd() as u32,
+            false, rpc::HEADER, self.point.bytes, &mut self.buffer);
+        if status == transport::STORAGE {
+            return Err(io::Error::new(ErrorKind::Other, "snapshot read failed"));
         }
-        Ok(true)
+        Ok(status == transport::DONE)
     }
 
     #[unconfined]
@@ -270,16 +268,15 @@ impl Voter {
         let mut file = self.dir.open(DATA_NEXT, true)?;
         let header = Message::new(rpc::SNAPSHOT, self.promise, next);
         file.write_all(&header.encode(self.id))?;
-        let mut left = next.bytes;
-        while left > 0 {
-            let n = left.min(rpc::CHUNK);
-            if !rpc::pull(peer.as_raw_fd() as u32, &mut self.buffer[..n]) {
-                drop(file);
-                self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
-                return Ok(vote::REFUSE);
-            }
-            file.write_all(&self.buffer[..n])?;
-            left -= n;
+        let status = transport::copy(file.as_raw_fd() as u32, peer.as_raw_fd() as u32,
+            true, rpc::HEADER, next.bytes, &mut self.buffer);
+        if status == transport::STORAGE {
+            return Err(io::Error::new(ErrorKind::Other, "snapshot write failed"));
+        }
+        if status != transport::DONE {
+            drop(file);
+            self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
+            return Ok(vote::REFUSE);
         }
         let reused = crate::resume::reuse(self.file.as_raw_fd() as u32, file.as_raw_fd() as u32,
             self.point.bytes, next.bytes, self.id, &mut self.buffer, &mut self.cache, &mut self.floor)

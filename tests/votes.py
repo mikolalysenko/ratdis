@@ -16,6 +16,18 @@ MAGIC = b"RDVOTE01"
 HEAD = struct.Struct("<8sQBBBBQQQIIII")
 
 
+def read_exact(sock, n):
+    # A socket with a Python timeout can return the first available page
+    # even with MSG_WAITALL. Leave the next protocol frame untouched.
+    data = bytearray()
+    while len(data) < n:
+        part = sock.recv(n - len(data))
+        if not part:
+            raise EOFError(f"expected {n} bytes, received {len(data)}")
+        data.extend(part)
+    return bytes(data)
+
+
 def bootstrap(paths, owner=0, count=1, *, binary=SERVER):
     args = [binary, "--new-group", str(owner), str(count), *paths]
     result = subprocess.run(args, capture_output=True, timeout=5, check=True)

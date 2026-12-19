@@ -37,7 +37,7 @@ class Argument(ctypes.Structure):
                 ("a", ctypes.c_uint64), ("b", ctypes.c_uint64)]
 
 
-def fail_syscall(name, *, equals=None, error_code=errno.EIO):
+def fail_syscall(name, *, equals=None, not_equals=None, error_code=errno.EIO):
     # Applied only in this test's child before exec. All other calls retain
     # their normal behavior.
     lib = ctypes.CDLL("libseccomp.so.2")
@@ -57,6 +57,8 @@ def fail_syscall(name, *, equals=None, error_code=errno.EIO):
     # SCMP_CMP_EQ = 4. Select a precise offset or length without relying
     # on a particular assignment of descriptor numbers in the child.
     args = [Argument(index, 4, value, 0) for index, value in equals or ()]
+    # SCMP_CMP_NE = 1 can exempt an independently identified live file.
+    args.extend(Argument(index, 1, value, 0) for index, value in not_equals or ())
     filters = (Argument * len(args))(*args)
     if lib.seccomp_rule_add_array(ctx, error, number, len(args), filters) or lib.seccomp_load(ctx):
         raise RuntimeError(f"could not install failure rule for {name}")

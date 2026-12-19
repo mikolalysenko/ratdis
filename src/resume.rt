@@ -26,7 +26,7 @@ pub fn gap(confirmed: Position, old: Position, target: Position) -> Option<usize
 
 #[never_panics]
 #[unconfined]
-fn full(fd: u32, at: usize, bytes: &mut [u8]) -> bool
+pub(crate) fn full(fd: u32, at: usize, bytes: &mut [u8]) -> bool
     requires extent {
         (0 < length bytes.old) × (length bytes.old ≤ 1048576)
         × (at + length bytes.old ≤ 1073741884)

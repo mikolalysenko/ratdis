@@ -1,0 +1,109 @@
+-- FETCH and INSTALL move a contiguous stream, excluding any voter header.
+-- Even an unsuccessful second syscall must use a complete first result.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.specs.Read use Read, Consistent, previous
+from Rattle.ratdis.specs.Copy use Put
+from Rattle.ratdis.specs.Resume use CompleteRead
+from Rattle.ratdis.specs.Transfer use Pull, Push, Pulled, Pushed
+from Rattle.std.specs.System.Io use Exchange
+from RattleIntegers.Integer use pos
+from native.List use length, length-append, take, take-add, drop-take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, inl, inr
+
+abbrev pub Moving : ℕ → ℕ → Bool → ℕ → ℕ → List Exchange → List Exchange → Type 0
+Moving file peer receive offset n before log =
+    ((receive ≡ true) × (Pull peer n before log ⊎
+        ((mid : List Exchange) × (bytes : List ℕ) × (length bytes ≡ n)
+        × Pulled peer n bytes before mid true × Put file bytes mid log)))
+    ⊎ ((receive ≡ false) × (Read file 0 offset n before log ⊎
+        ((mid : List Exchange) × (bytes : List ℕ) × (length bytes ≡ n)
+        × CompleteRead file offset bytes before mid true × Push peer bytes mid log)))
+
+abbrev pub Passing : ℕ → ℕ → Bool → ℕ → ℕ → List Exchange → Type 0
+Passing file peer receive base total log =
+    (at n : ℕ) × (before : List Exchange) × (at + n ≤ total) × (0 < n) × (n ≤ 65536)
+    × Moving file peer receive (base + at) n before log
+
+pub record Page (file peer : ℕ) (receive : Bool) (offset n : ℕ) (before log : List Exchange) : Type 0 where
+    pub bytes : List ℕ
+    pub size : length bytes ≡ n
+    pub mid : List Exchange
+    pub leg : ((receive ≡ true) × Pulled peer n bytes before mid true
+        × (w : Put file bytes mid log) × (w.call.result ≡ pos n))
+        ⊎ ((receive ≡ false) × CompleteRead file offset bytes before mid true
+        × Pushed peer bytes mid log true)
+
+abbrev pub Steps : ℕ → ℕ → Bool → ℕ → List Exchange → ℕ → List Exchange → ℕ → List ℕ → Type 0
+Steps _ _ _ _ before end log zero payload = (end ≡ 0) × (before ≡ log) × (payload ≡ [])
+Steps file peer receive base before end log (suc count) payload =
+    (at n : ℕ) × (mid : List Exchange) × (at + n ≡ end) × (0 < n) × (n ≤ 65536)
+    × (prior : List ℕ) × Steps file peer receive base before at mid count prior
+    × (part : Page file peer receive (base + at) n mid log) × (payload ≡ prior ++ part.bytes)
+
+pub record Relayed (file peer : ℕ) (receive : Bool) (base : ℕ)
+    (before : List Exchange) (end : ℕ) (log : List Exchange) : Type 0 where
+    pub count : ℕ
+    pub payload : List ℕ
+    pub steps : Steps file peer receive base before end log count payload
+    pub size : length payload ≡ end
+    pub length_ok : length log ≡ length before + 2 * count
+    pub limit : 65536 * count ≤ end + 65535
+
+pub begin : (file peer : ℕ) (receive : Bool) (base : ℕ) (log : List Exchange) →
+    Relayed file peer receive base log 0 log
+begin file peer receive base log = record {
+    count = 0; payload = []; steps = (refl, refl, refl); size = refl; length_ok = omega; limit = omega
+}
+
+pub more : (file peer : ℕ) (receive : Bool) (base at n : ℕ) (first before after : List Exchange) →
+    (old : Relayed file peer receive base first at before) → 65536 * old.count ≤ at →
+    0 < n → n ≤ 65536 → Page file peer receive (base + at) n before after →
+    Relayed file peer receive base first (at + n) after
+more file peer receive base at n first before after old bound lo hi part =
+    record {
+        count = suc old.count;
+        payload = old.payload ++ part.bytes;
+        steps = (at, n, before, refl, lo, hi, old.payload, old.steps, part, refl);
+        size = grind only (old.size, part.size, length-append);
+        length_ok = elim part.leg [
+            inl incoming ↦ grind only (incoming.1.0.is_next, incoming.2.is_next, length-append, old.length_ok)
+          | inr outgoing ↦ grind only (outgoing.1.0.is_next, outgoing.2.0.is_next, length-append, old.length_ok)
+        ];
+        limit = omega only (bound, lo)
+    }
+
+-- Assume the immutable descriptor answers positional reads consistently.
+-- The program supplies the offsets,
+-- the completion tests and the ordering of every received and sent byte.
+pub source : (file peer base : ℕ) (before : List Exchange) (end : ℕ) (log : List Exchange)
+    (count : ℕ) (payload disk : List ℕ) → Steps file peer false base before end log count payload →
+    Consistent file base (length before) disk log →
+    (length before ≤ length log) × (end ≤ length disk) × (payload ≡ take end disk)
+source _ _ _ before end log zero payload disk initial _ = grind only initial
+source file peer base before end log (suc count) payload disk step stable =
+    let at = step.0 in
+    let n = step.1 in
+    let first = step.2 in
+    let part = step.8 in
+    elim part.leg [
+        inl incoming ↦ grind only incoming.0
+      | inr outgoing ↦
+        let read = outgoing.1.0 in
+        let ok = outgoing.1.1 refl in
+        let sent = outgoing.2.0 in
+        let mid = part.mid in
+        let up_to = previous file base (length before) disk mid sent.call (grind only (sent.is_next, stable)) in
+        let earlier = previous file base (length before) disk first read.call (grind only (read.is_next, up_to)) in
+        let prior = source file peer base before at first count step.6 disk step.7 earlier in
+        let r : Read file base at n first mid = record {
+            call = read.call; is_call = grind only (part.size, read.is_call); is_next = read.is_next
+        } in
+        let got = stable at n first mid [ sent.call ] prior.0 (grind only sent.is_next) r
+            (grind only (part.size, ok.0)) in
+        (grind only (prior.0, read.is_next, sent.is_next, length-append),
+            omega only (step.3, got.0), grind only (step.3, step.9, prior.2, got.1, ok.1,
+                drop-take at (at + n) disk, take-add at n disk))
+    ]
