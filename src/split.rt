@@ -1,0 +1,292 @@
+#![dialect(Rust)]
+// Offline, one frozen standalone WAL to k exclusively created children.
+// Each live key is hashed once for routing regardless of the fan-out.
+use crate::cache::{self, Cache, Entry};
+use crate::filter::Bucket;
+use crate::{cluster, policy};
+use crate::{frontier, journal::Journal, quorum, startup, storage, storage::Directory, voter};
+use std::io::{self, ErrorKind, Write};
+
+pub struct Plan {
+    input: u16,
+    index: u16,
+    count: u16,
+    first: u16,
+    at: u64,
+}
+
+#[total]
+fn layout(input: u16, index: u16, k: usize, at: u64) -> Option<Plan>
+    ensures valid {
+        elim result [
+            Some p ↦ specs.Expansion p k × (p.input ≡ input) × (p.index ≡ index) × (p.at ≡ at)
+          | None ↦ ⊤
+        ]
+    }
+    ensures accepted {
+        index < input → 2 ≤ k → input * k ≤ 16384 →
+        0 < at → at ≤ 9223372036854775807 → result ≢ None
+    }
+{
+    if index >= input || input > cluster::MAX_OWNERS || k < 2 || k > 16384 ||
+        at == 0 || at > i64::MAX as u64 { return None; }
+    let count = input as usize * k;
+    let first = index as usize * k;
+    if count > 16384 || first + k > count { return None; }
+    Some(Plan { input, index, count: count as u16, first: first as u16, at })
+}
+
+#[total]
+fn owner(p: &Plan, k: usize, j: usize) -> u16
+    requires valid { specs.Expansion p.now k × (j < k) }
+    ensures exact { result ≡ p.now.index * k + j }
+    ensures valid { (p.now.first ≤ result) × (result < p.now.first + k) × (result < p.now.count) × (result < 16384) }
+{
+    (p.first as usize + j) as u16
+}
+
+#[total]
+fn route(p: &Plan, e: &Entry) -> Option<u16>
+    requires valid { (specs.valid p.now.input ≡ true) × (specs.valid p.now.count ≡ true) }
+    ensures accepted { specs.Eligible p.now e.now → result ≢ None }
+    ensures target {
+        elim result [
+            Some id ↦ specs.Routed p.now e.now id
+          | None ↦ ⊤
+        ]
+    }
+{
+    if !policy::live(e.deadline, p.at) { return Some(u16::MAX); }
+    let slot = cluster::key_slot(&e.key);
+    if policy::owner(slot, p.input) != p.index { return None; }
+    Some(policy::owner(slot, p.count))
+}
+
+#[total]
+fn row_ids(p: &Plan, entries: &[Entry]) -> Option<Vec<u16>>
+    requires valid { (specs.valid p.now.input ≡ true) × (specs.valid p.now.count ≡ true) }
+    ensures accepted { specs.EligibleRow p.now entries.now → result ≢ None }
+    ensures routes {
+        elim result [
+            Some ids ↦ (length ids ≡ length entries.now) × specs.Routes p.now entries.now ids
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut ids = Vec::with_capacity(entries.len());
+    let mut i = 0;
+    while i < entries.len() {
+        let target = route(p, &entries[i])?;
+        ids.push(target);
+        i += 1;
+    }
+    Some(ids)
+}
+
+#[total]
+fn assign(p: &Plan, source: &Cache) -> Option<Vec<Vec<u16>>>
+    requires valid { (specs.valid p.now.input ≡ true) × (specs.valid p.now.count ≡ true) }
+    ensures accepted { specs.EligibleTable p.now source.now.buckets → result ≢ None }
+    ensures plan {
+        elim result [
+            Some ids ↦ (length ids ≡ length source.now.buckets) × specs.Planned p.now source.now.buckets ids
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut ids = Vec::with_capacity(source.buckets.len());
+    let mut b = 0;
+    while b < source.buckets.len() {
+        let row = row_ids(p, source.buckets[b].rows())?;
+        ids.push(row);
+        b += 1;
+    }
+    Some(ids)
+}
+
+#[total]
+fn append(out: &mut Bucket, e: &Entry)
+    requires space { length out.old < 16 }
+    ensures exact { out.new ≡ out.old ++ [ e.now ] }
+{
+    let i = out.rows().len();
+    let tag = cache::locate(&e.key).1;
+    policy::install(out, i, &e.key, &e.value, e.deadline, tag, false);
+}
+
+#[total]
+fn select(entries: &[Entry], ids: &[u16], child: u16) -> Bucket
+    requires size { (length entries.now ≤ 16) × (length ids.now ≡ length entries.now) }
+    ensures exact { result ≡ specs.pick entries.now ids.now child (length entries.now) }
+{
+    let mut out = Bucket::new();
+    let mut i = 0;
+    while i < entries.len() {
+        let e = &entries[i];
+        if ids[i] == child { append(&mut out, e); }
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn project(source: &Cache, ids: &[Vec<u16>], p: &Plan, child: u16) -> Cache
+    requires input { (length source.now.buckets ≡ 4096) × specs.Sound source.now.buckets }
+    requires routes { (length ids.now ≡ length source.now.buckets) × specs.Planned p.now source.now.buckets ids.now }
+    requires valid { child < 16384 }
+    ensures rows { length result.buckets ≡ length source.now.buckets }
+    ensures exact { specs.Projected source.now.buckets ids.now child result.buckets }
+    ensures sound { specs.Sound result.buckets }
+    ensures live { specs.Selected result.buckets p.now.at }
+{
+    let mut buckets = Vec::with_capacity(source.buckets.len());
+    let mut b = 0;
+    while b < source.buckets.len() {
+        let row = select(source.buckets[b].rows(), &ids[b], child);
+        buckets.push(row);
+        b += 1;
+    }
+    Cache { buckets }
+}
+
+#[total]
+fn same_row(xs: &[Entry], ys: &[Entry]) -> bool
+    ensures exact { result ≡ true → xs.now ≡ ys.now }
+    ensures accepted { xs.now ≡ ys.now → result ≡ true }
+{
+    if xs.len() != ys.len() { return false; }
+    let mut i = 0;
+    while i < xs.len() {
+        let x = &xs[i];
+        let y = &ys[i];
+        if x.deadline != y.deadline || !policy::same(&x.key, &y.key) ||
+            !policy::same(&x.value, &y.value) { return false; }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn same(a: &Cache, b: &Cache) -> bool
+    ensures exact { result ≡ true → a.now.buckets ≡ b.now.buckets }
+    ensures accepted { a.now.buckets ≡ b.now.buckets → result ≡ true }
+{
+    if a.buckets.len() != b.buckets.len() { return false; }
+    let mut i = 0;
+    while i < a.buckets.len() {
+        if !same_row(a.buckets[i].rows(), b.buckets[i].rows()) { return false; }
+        i += 1;
+    }
+    true
+}
+
+// A child can become visible only after its stamped image replays as
+// exactly the selected rows under the new identity and common clock.
+#[never_panics]
+#[unconfined]
+pub(crate) fn install(dir: u32, fd: u32, end: usize, count: u16, child: u16, at: u64,
+    expected: &Cache, check: &mut Cache, scratch: &mut [u8]) -> bool
+    requires bound { (16 ≤ end) × (end ≤ 303824940) × (length scratch.old ≡ 65536) }
+    requires empty { specs.Empty check.old.buckets }
+    ensures same { result ≡ true → check.new.buckets ≡ expected.now.buckets }
+    always io {
+        specs.Own (specs.Installing dir fd end count child at check.old.buckets expected.now.buckets io.old) io.log
+    }
+    ensures io {
+        result ≡ true → specs.Installed dir fd end count child at check.old.buckets expected.now.buckets io.old io.new
+    }
+{
+    if !frontier::mark(fd, end) { return false; }
+    let Some(origin) = startup::open(fd, check, scratch, 0, end, count, child) else { return false; };
+    if origin.end() != end || origin.floor() != at || !same(expected, check) { return false; }
+    storage::swap_with(dir, fd, b"ratdis.wal.next\0", b"ratdis.wal\0", 1)
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "expected --split SOURCE OWNER COUNT CHILD0 CHILD1 [CHILD...]")
+}
+
+fn number(s: &str) -> io::Result<u16> {
+    if s.is_empty() || !s.as_bytes().iter().all(|c| c.is_ascii_digit()) { return Err(invalid()); }
+    s.parse::<u16>().map_err(|_| invalid())
+}
+
+#[unconfined]
+fn lock(path: &str) -> io::Result<Directory> {
+    // O_NOFOLLOW on the leaf alone would still admit a symlink in a
+    // parent component or immediately before a trailing slash.
+    let bytes = path.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes[i - 1] != b'/' {
+            if !std::fs::symlink_metadata(&path[..i])?.is_dir() { return Err(invalid()); }
+        }
+        i += 1;
+    }
+    let dir = Directory::lock(path)?;
+    dir.check_failure(false)?;
+    if voter::present(&dir)? || quorum::present(&dir)? { return Err(invalid()); }
+    Ok(dir)
+}
+
+#[unconfined]
+fn fresh(path: &str) -> io::Result<Directory> {
+    let dir = lock(path)?;
+    if frontier::standalone(&dir)? { return Err(ErrorKind::AlreadyExists.into()); }
+    Ok(dir)
+}
+
+// Check the entire list before writing anything. Compare device/inode
+// pairs, so different spellings of one directory cannot alias. Reacquire
+// and recheck each destination individually to bound descriptor usage.
+#[unconfined]
+fn destinations(paths: &[String], source: (u64, u64)) -> io::Result<Vec<(u64, u64)>> {
+    let mut names = Vec::with_capacity(paths.len());
+    for path in paths {
+        let dir = fresh(path.as_str())?;
+        let id = dir.identity()?;
+        if id == source || names.contains(&id) { return Err(invalid()); }
+        names.push(id);
+    }
+    Ok(names)
+}
+
+#[unconfined]
+pub fn run(args: &[String]) -> io::Result<()> {
+    if args.len() < 5 || args.len() > 16387 { return Err(invalid()); }
+    let index = number(args[1].as_str())?;
+    let input = number(args[2].as_str())?;
+    let paths = &args[3..];
+    let k = paths.len();
+    if index >= input || input as usize * k > 16384 { return Err(invalid()); }
+    let dir = lock(args[0].as_str())?;
+    if dir.exists("ratdis.wal.init")? || dir.exists("ratdis.wal.next")? { return Err(invalid()); }
+    let names = destinations(paths, dir.identity()?)?;
+
+    // Read-only check mode. A committed prefix with a tail is rejected,
+    // never trimmed or renewed. The two source locks stay held to the end.
+    let mut source = Cache::new();
+    let (locked, _) = Journal::open(dir, false, true, false, &mut source, input, index, 0)?;
+    let at = crate::net::Clock::start(locked.floor)?.now()?;
+    if at < locked.floor { return Err(invalid()); }
+    let p = layout(input, index, k, at).ok_or_else(invalid)?;
+    let ids = assign(&p, &source).ok_or_else(invalid)?;
+    let mut j = 0;
+    while j < k {
+        let dest = fresh(paths[j].as_str())?;
+        if dest.identity()? != names[j] { return Err(invalid()); }
+        let child = owner(&p, k, j);
+        let image = project(&source, &ids, &p, child);
+        let installed = Journal::child(dest, &image, p.count, child, at)?;
+        // Reopen via the normal read-only path while still holding the
+        // destination directory. No success report before all checks pass.
+        let mut loaded = Cache::new();
+        let (log, _) = Journal::open(installed, false, true, false, &mut loaded, p.count, child, 0)?;
+        if log.floor != at || !same(&loaded, &image) { return Err(invalid()); }
+        j += 1;
+    }
+    let first = p.first;
+    let count = p.count;
+    let last = first as usize + k - 1;
+    writeln!(io::stdout(), "ratdis: verified owners {first} through {last} of {count} at {at} ms")
+}

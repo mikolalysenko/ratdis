@@ -39,7 +39,30 @@ Choose 2 through 16,384 owners for a static cluster. The [Redis slot space](http
 
 Use the same base port and ordered host list on all owners. Repeat `--advertise` to append comma-separated lists if one list would exceed the operating system's [single argument limit](https://man7.org/linux/man-pages/man2/execve.2.html). For example, `--advertise 127.0.0.1,127.0.0.2 --advertise 127.0.0.3` describes three hosts. The last port must be at most 65535.
 
-Up to 255 owners use the original journal and voter bytes. Larger counts require the wide signatures on all owners and voters. Earlier binaries accept only the sizes they supported originally. Changing the owner count requires a fenced offline restart with fresh state. The server does not migrate slots between live maps.
+Up to 255 owners use the original journal and voter bytes. Larger counts require the wide signatures on all owners and voters. Earlier binaries accept only the sizes they supported originally. Changing the owner count requires a fenced offline restart. A whole-number expansion can preserve an existing local journal using the procedure below. The server does not migrate slots between live maps.
+
+## Splitting a durable owner
+
+Stop all writers and disable automatic restarts on the old and new maps. Keep clients fenced until the **entire** new deployment has been checked. This procedure applies to standalone journals, including a shard in a static cluster. A voter, quorum mirror, volatile process or live owner cannot supply the source.
+
+Use `ratdis --split SOURCE OWNER COUNT CHILD0 CHILD1 [CHILD...]`. The arguments after the source path are its zero-based **old** owner and count, then one new private directory per child. All paths must be stable, locally mounted and free of symlinks. Prepare new directories with mode 0700. Check the system clock and [storage requirements](storage.md) first.
+
+To expand one unsharded journal to three owners, run the following from the directory containing the stopped `old` state.
+
+```sh
+set -e
+mkdir -m 700 child0 child1 child2
+ratdis --split old 0 1 child0 child1 child2
+for i in 0 1 2; do
+    ratdis --cluster 7000 3 --port "$((7000 + i))" --dir "child$i" --check
+done
+```
+
+For an existing cluster, run one split per old owner with the same number of children k. Multiply the old count by k, up to 16,384. List the destination directories in order starting at old owner × k. For instance, `ratdis --split old1 1 3 child3 child4 child5` supplies new owners 3 through 5 of 9. Independent sources can split in parallel into disjoint destinations. [The layout proof](scaling.md#changing-a-static-layout) explains why each child needs only one source.
+
+The command locks the source, rejects an uncommitted tail and checks every destination before writing. It samples one clock value per source, at least the journal's recorded floor, and copies only entries still live then. Expiry timestamps stay absolute. Each child gets a compact image with a new identity and that clock floor. The command stamps and replays the stage, compares its rows, syncs it, installs it without replacing an existing journal, syncs the directory and reopens the child for another comparison. It holds only one destination at a time.
+
+**Publication is atomic per child.** A failed or interrupted run can leave complete children and an incomplete `ratdis.wal.next`. Keep them offline. Resolve any storage fault, check the untouched source and repeat the split for that source with **fresh** child directories. A retry will refuse reserved files. Never substitute `--init` for checking a missing child. After every split succeeds, start the new owners without `--init`, using the same new count, base and advertisement order everywhere. Refresh client routing and keep the old map fenced. Returning to the old journals after new writes would lose those writes.
 
 ## Availability contract
 

@@ -140,6 +140,11 @@ from Rattle.ratdis.specs.Mask use first, advanced, every
 from Rattle.ratdis.crate.needs use filter-first-returns-goal, filter-advance-returns-clause-progress-goal
 from Prim.Native.Nat use min
 
+from Rattle.ratdis.crate.needs use split-install-io-swap_with-always-goal, journal-impl-Journal-publish_child-io-install-always-goal
+from Rattle.ratdis.specs.Split use bounds as split_bounds, belongs as split_belongs, choose, sound as split_sound, selected as split_selected,
+    rows_equal, tables_equal
+from Rattle.ratdis.crate.needs use split-project-returns-clause-sound-goal, split-project-returns-clause-live-goal
+
 pub beyond : (n : ℕ) (xs ys : List ℕ) → length xs ≤ n →
     drop n (xs ++ ys) ≡ drop (n - length xs) ys
 beyond n xs ys below = grind only (drop-append n xs ys, drop_of_length-le xs below)
@@ -1286,3 +1291,34 @@ mux-register-io-returns known =
         is_next = got.0.is_next
     } in
     record { plain = _; io = (issued, λ ok. grind only (got.1.0, ok), λ ok. grind only (got.1.0, ok)) }
+
+pub ruleset split-layout-default_tactic = (default_tactic, split_bounds)
+pub ruleset split-route-default_tactic = (default_tactic, split_belongs)
+pub ruleset split-select-default_tactic = (default_tactic, choose, length-append)
+pub ruleset split-same_row-default_tactic = (default_tactic, rows_equal)
+pub ruleset split-same-default_tactic = (default_tactic, tables_equal)
+
+pub split-project-returns-clause-sound {𝓁} : split-project-returns-clause-sound-goal {𝓁}
+split-project-returns-clause-sound known =
+    let a = known.args in
+    split_sound a.source.now.buckets a.ids.now a.child known.loop-b.buckets
+        (grind) known.loop-b.invariant.2 known.requires.input.1
+
+pub split-project-returns-clause-live {𝓁} : split-project-returns-clause-live-goal {𝓁}
+split-project-returns-clause-live known =
+    let a = known.args in
+    split_selected a.p.now a.source.now.buckets a.ids.now a.child known.loop-b.buckets
+        known.requires.valid known.requires.routes.0 known.requires.routes.1 (grind) known.loop-b.invariant.2
+
+pub split-install-io-swap_with-always {𝓁} : split-install-io-swap_with-always-goal {𝓁}
+split-install-io-swap_with-always known =
+    own_steps λ _ swap.
+        inr (known.mark.io, grind, inr (known.open-origin.io,
+            (known.in-Some.field-0, grind, grind, grind), swap))
+
+pub journal-impl-Journal-publish_child-io-install-always {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-publish_child-io-install-always-goal {𝓁}
+journal-impl-Journal-publish_child-io-install-always _ known =
+    own_steps λ _ installing.
+        inr (known.snapshot.io, known.borrow-snapshot.new, grind, installing)

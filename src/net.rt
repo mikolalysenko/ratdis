@@ -52,7 +52,7 @@ impl Clock {
     }
 
     #[unconfined]
-    fn now(&self) -> io::Result<u64>
+    pub(crate) fn now(&self) -> io::Result<u64>
         ensures bounded { elim result [ Ok t ↦ t ≤ 9223372036854775807 | Err _ ↦ ⊤ ] }
     {
         let elapsed = Self::boottime()?.checked_sub(self.started).ok_or(ErrorKind::InvalidData)?;

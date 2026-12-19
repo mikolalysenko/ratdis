@@ -502,6 +502,58 @@ impl Journal {
         self.spill(fd)
     }
 
+    #[never_panics]
+    #[unconfined]
+    fn publish_child(&mut self, parent: u32, fd: u32, count: u16, child: u16, at: u64,
+        cache: &Cache, check: &mut Cache, scratch: &mut [u8]) -> bool
+        requires fresh {
+            (self.old.fd ≡ fd) × (self.old.floor ≡ at) × (self.old.pending ≡ [])
+            × specs.Signature count child self.old.tag
+        }
+        requires time { (0 < at) × (at ≤ 9223372036854775807) }
+        requires table {
+            (length cache.now.buckets ≡ 4096) × specs.Sound cache.now.buckets
+            × specs.Selected cache.now.buckets at
+        }
+        requires empty { specs.Empty check.old.buckets × (length scratch.old ≡ 65536) }
+        ensures exact { result ≡ true → check.new.buckets ≡ cache.now.buckets }
+        always io {
+            specs.Own (specs.Splitting parent fd count child at self.old.tag
+                check.old.buckets cache.now.buckets io.old) io.log
+        }
+        ensures io {
+            result ≡ true → specs.SplitOff parent fd count child at self.old.tag
+                check.old.buckets cache.now.buckets self.new io.old io.new
+        }
+    {
+        if !self.snapshot(fd, cache, at) { return false; }
+        crate::split::install(parent, fd, self.synced, count, child, at, cache, check, scratch)
+    }
+
+    // A split writes a new child only into an exclusively created stage.
+    // The source journal and the destination live name are never opened
+    // for output here. Return the still-locked directory for a final reopen.
+    #[unconfined]
+    pub(crate) fn child(dir: Directory, cache: &Cache, count: u16, child: u16, at: u64) -> io::Result<Directory>
+        requires time { (0 < at) × (at ≤ 9223372036854775807) }
+        requires table {
+            (length cache.now.buckets ≡ 4096) × specs.Sound cache.now.buckets
+            × specs.Selected cache.now.buckets at
+        }
+    {
+        let file = dir.open("ratdis.wal.next", true)?;
+        let parent = dir.descriptor();
+        let fd = file.as_raw_fd() as u32;
+        let mut writer = Self { file, fd, floor: at, synced: HEADER, pending: Vec::new(), dir,
+            tag: signature(count, child), compact: 0, threshold: 0, compactions: 0, leader: None };
+        let mut readback = Cache::new();
+        let mut scratch = vec![0u8; 65536];
+        if !writer.publish_child(parent, fd, count, child, at, cache, &mut readback, &mut scratch) {
+            return Err(io::Error::new(ErrorKind::Other, "split verification or publication failed"));
+        }
+        Ok(writer.dir)
+    }
+
     // Only at a group boundary. An error after we begin renumbering cells
     // stops this owner. Reopen will see either the old or the new generation.
     #[unconfined]

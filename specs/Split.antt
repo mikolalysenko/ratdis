@@ -1,0 +1,260 @@
+-- A frozen source supplies k consecutive ranges of the expanded layout.
+-- Compute each active cell's route once. 65535 never names a valid owner.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use split-Plan, cache-Entry
+from Rattle.ratdis.specs.Partition use children, valid
+from Rattle.ratdis.specs.Routing use Target, unique
+from Rattle.ratdis.specs.Transition use Table
+from Rattle.ratdis.specs.Store use Sound, Cell
+from Rattle.ratdis.specs.Projection use Selected, Visible
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_back, at_bound
+from RattleGenerated.Prelude use Some, None
+from native.List use length, get_elem?, get_or, get_elem?-eq-get_or, length-append, ext_get_or
+from native.Bool use eqb
+from native.Nat use mul-le-mul_right
+from std.Bool use true, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl
+
+abbrev pub Expansion : split-Plan → ℕ → Type 0
+Expansion p k =
+    (valid p.input ≡ true) × (p.index < p.input) × (2 ≤ k)
+    × (p.count ≡ p.input * k) × (valid p.count ≡ true)
+    × (p.first ≡ p.index * k) × (p.first + k ≤ p.count)
+    × (0 < p.at) × (p.at ≤ 9223372036854775807)
+
+pub bounds : (input index k : ℕ) → index < input → 2 ≤ k → input * k ≤ 16384 →
+    (index * k + k ≤ input * k) × (input ≤ 16384) × (k ≤ 16384)
+bounds input index k good fanout valid =
+    let a : index + 1 ≤ input = omega only good in
+    let b : 1 ≤ input = omega only good in
+    let c : 1 ≤ k = omega only fanout in
+    omega only (valid, mul-le-mul_right k a, mul-le-mul_right k b, mul-le-mul_right input c)
+
+-- Routing cannot refuse a visible row that belongs to its source.
+abbrev pub Eligible : split-Plan → cache-Entry → Type 0
+Eligible p e = p.at < e.deadline →
+    ((p.input ≡ 1) × (p.index ≡ 0)) ⊎ ((slot : ℕ) × Target p.input e.key slot p.index)
+
+abbrev pub EligibleRow : split-Plan → List cache-Entry → Type 0
+EligibleRow p xs = (i : ℕ) (e : cache-Entry) → get_elem? xs i ≡ Some e → Eligible p e
+
+abbrev pub EligibleTable : split-Plan → Table → Type 0
+EligibleTable p t = (b : ℕ) (xs : List cache-Entry) → get_elem? t b ≡ Some xs → EligibleRow p xs
+
+pub belongs : (p : split-Plan) (e : cache-Entry) (slot owner : ℕ) →
+    valid p.input ≡ true → p.at < e.deadline → Eligible p e → Target p.input e.key slot owner →
+    owner ≡ p.index
+belongs p e slot owner good live eligible current =
+    elim (eligible live) [
+        inl single ↦ omega only (single, current.1)
+      | inr child ↦ (unique p.input e.key slot child.0 owner p.index good current child.1).1
+    ]
+
+abbrev pub Routed : split-Plan → cache-Entry → ℕ → Type 0
+Routed p e child =
+    ((e.deadline ≤ p.at) × (child ≡ 65535))
+    ⊎ ((p.at < e.deadline) × (slot : ℕ) × Target p.input e.key slot p.index
+        × Target p.count e.key slot child)
+
+abbrev pub Routes : split-Plan → List cache-Entry → List ℕ → Type 0
+Routes p xs ids =
+    (i : ℕ) (e : cache-Entry) → i < length ids → get_elem? xs i ≡ Some e →
+        Routed p e (get_or ids i 65535)
+
+abbrev pub Planned : split-Plan → Table → List (List ℕ) → Type 0
+Planned p t ids =
+    (b : ℕ) (xs : List cache-Entry) → b < length ids → get_elem? t b ≡ Some xs →
+        (length (get_or ids b []) ≡ length xs) × Routes p xs (get_or ids b [])
+
+-- Keep precisely the selected source entries in their original order.
+-- The index in the new bucket is the number kept from the strict prefix.
+abbrev pub pick : List cache-Entry → List ℕ → ℕ → ℕ → List cache-Entry
+pick _ _ _ zero = []
+pick xs ids child (suc i) =
+    let prior = pick xs ids child i in
+    elim (get_elem? xs i) [
+        None ↦ prior
+      | Some e ↦ cond (eqb (get_or ids i 65535) child) (prior ++ [ e ]) prior
+    ]
+
+abbrev pub Projected : Table → List (List ℕ) → ℕ → Table → Type 0
+Projected t ids child u =
+    (b : ℕ) (xs : List cache-Entry) → b < length u → get_elem? t b ≡ Some xs →
+        get_elem? u b ≡ Some (pick xs (get_or ids b []) child (length xs))
+
+pub choose : (xs : List cache-Entry) (ids : List ℕ) (child i target : ℕ) (e : cache-Entry) →
+    get_elem? xs i ≡ Some e → get_elem? ids i ≡ Some target →
+    (target ≡ child → pick xs ids child (i + 1) ≡ pick xs ids child i ++ [ e ])
+    × (target ≢ child → pick xs ids child (i + 1) ≡ pick xs ids child i)
+choose xs ids child i target e found route =
+    let id = get_elem?-eq-get_or ids 65535 (at_bound ids i route) in
+    let step : i + 1 ≡ suc i = omega in
+    grind only (found, route, id, step)
+
+pub capacity : (xs : List cache-Entry) (ids : List ℕ) (child i : ℕ) →
+    length (pick xs ids child i) ≤ i
+capacity xs ids child zero = omega
+capacity xs ids child (suc i) = grind only (capacity xs ids child i, length-append)
+
+abbrev Source : List cache-Entry → List ℕ → ℕ → ℕ → ℕ → cache-Entry → Type 0
+Source xs ids child n j e =
+    (i : ℕ) × (i < n) × (get_elem? xs i ≡ Some e) × (get_or ids i 65535 ≡ child)
+    × (j ≡ length (pick xs ids child i))
+
+-- Every output row is traceable to one input row, including binary keys,
+-- values and absolute expiration times. Different output positions cannot
+-- both have been copied from one position.
+original : (xs : List cache-Entry) (ids : List ℕ) (child n j : ℕ) (e : cache-Entry) →
+    get_elem? (pick xs ids child n) j ≡ Some e → Source xs ids child n j e
+original xs ids child zero j e at = absurd (omega only (at_bound [] j at))
+original xs ids child (suc i) j e at =
+    let prior = pick xs ids child i in
+    let earlier : get_elem? prior j ≡ Some e → Source xs ids child (suc i) j e =
+        λ old. let src = original xs ids child i j e old in
+            (src.0, omega only src.1, src.2, src.3, src.4) in
+    let cases : (j < length prior) ⊎ (length prior ≤ j) = grind in
+    elim cases [
+        inl inside ↦ earlier (grind only (at, at_front prior, inside))
+      | inr last ↦
+            let delta : length (pick xs ids child (suc i)) ≤ length prior + 1 = grind only (length-append) in
+            let end : j ≡ length prior = omega only (last, at_bound (pick xs ids child (suc i)) j at, delta) in
+            let back : (x : cache-Entry) → get_elem? (prior ++ [ x ]) j ≡ Some x =
+                λ x. at_back prior [ x ] j 0 (omega only end) in
+            let outside : get_elem? prior j ≢ Some e = λ bad. absurd (omega only (end, at_bound prior j bad)) in
+            (i, omega, grind only (at, back, outside), grind only (at, outside), end)
+    ]
+
+included : (xs : List cache-Entry) (ids : List ℕ) (child n i : ℕ) (e : cache-Entry) →
+    i < n → get_elem? xs i ≡ Some e → get_or ids i 65535 ≡ child →
+    get_elem? (pick xs ids child n) (length (pick xs ids child i)) ≡ Some e
+included xs ids child zero i e inside found routes = absurd (omega only inside)
+included xs ids child (suc n) i e inside found routes =
+    let prior = pick xs ids child n in
+    let cases : (i ≡ n) ⊎ (i < n) = grind only inside in
+    elim cases [
+        inl last ↦ grind only (last, found, routes, at_back prior [ e ] (length prior) 0 (omega))
+      | inr before ↦
+            let at = included xs ids child n i e before found routes in
+            grind only (at, at_front prior, at_bound prior (length (pick xs ids child i)) at)
+    ]
+
+abbrev EntryAt : Table → List (List ℕ) → ℕ → Table → ℕ → ℕ → cache-Entry → Type 0
+EntryAt t ids child u b j e =
+    (xs : List cache-Entry) × (get_elem? t b ≡ Some xs)
+    × Source xs (get_or ids b []) child (length xs) j e
+
+prior_cell : (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) (b j : ℕ) (e : cache-Entry) →
+    length u ≡ length t → Projected t ids child u → Cell u b j e → EntryAt t ids child u b j e
+prior_cell t ids child u b j e size projected cell =
+    let bound = at_bound u b cell.1 in
+    let row = get_elem?-eq-get_or t [] (omega only (size, bound)) in
+    (get_or t b [], row, original (get_or t b []) (get_or ids b []) child (length (get_or t b [])) j e
+        (grind only (projected b (get_or t b []) bound row, cell.1, cell.2)))
+
+pub sound : (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) →
+    length u ≡ length t → Projected t ids child u → Sound t → Sound u
+sound t ids child u size projected prior b es found =
+    let inside = at_bound u b found in
+    let xs = get_or t b [] in
+    let mapping = get_or ids b [] in
+    let row = get_elem?-eq-get_or t [] (omega only (size, inside)) in
+    let valid = prior b xs row in
+    let exact = projected b xs inside row in
+    let back : (i : ℕ) (e : cache-Entry) → get_elem? es i ≡ Some e → Source xs mapping child (length xs) i e =
+        λ i e at. original xs mapping child (length xs) i e (grind only (found, exact, at)) in
+    (grind only (valid.0, exact, found, capacity xs mapping child (length xs)),
+        (λ i j x y first second a b same.
+            let l = back i x first in
+            let r = back j y second in
+            let eq = valid.1 l.0 r.0 x y l.2 r.2 a b same in
+            grind only (eq, l.4, r.4)),
+        λ i e at. let src = back i e at in valid.2 src.0 e src.2)
+
+pub owned : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) (b j : ℕ) (e : cache-Entry) →
+    child < 16384 → length ids ≡ length t → Planned p t ids →
+    length u ≡ length t → Projected t ids child u → Cell u b j e →
+    (p.at < e.deadline) × ((i : ℕ) × Cell t b i e) × ((s : ℕ) × Target p.count e.key s child)
+owned p t ids child u b j e valid count planned size projected cell =
+    let old = prior_cell t ids child u b j e size projected cell in
+    let routes = planned b old.0 (omega only (count, at_bound t b old.1)) old.1 in
+    let src = old.2 in
+    let hit = routes.1 src.0 e (omega only (src.1, routes.0)) src.2 in
+    (grind only (valid, hit, src.3), (src.0, (old.0, old.1, src.2)), grind only (valid, hit, src.3))
+
+pub selected : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) →
+    child < 16384 → length ids ≡ length t → Planned p t ids →
+    length u ≡ length t → Projected t ids child u → Selected u p.at
+selected p t ids child u valid count planned size projected b j e cell =
+    (owned p t ids child u b j e valid count planned size projected cell).0
+
+-- Every source entry visible at the cut is copied to its unique child.
+-- The witness is still the same entry at any later time it remains live.
+pub complete : (p : split-Plan) (k : ℕ) (t : Table) (ids : List (List ℕ)) (b i : ℕ) (e : cache-Entry) →
+    Expansion p k → length ids ≡ length t → Planned p t ids → Cell t b i e → p.at < e.deadline →
+    (child : ℕ) × (p.first ≤ child) × (child < p.first + k)
+    × ((u : Table) → length u ≡ length t → Projected t ids child u →
+        (j : ℕ) × Cell u b j e)
+complete p k t ids b i e valid count planned cell live =
+    let routes = planned b cell.0 (omega only (count, at_bound t b cell.1)) cell.1 in
+    let inside = at_bound cell.0 i cell.2 in
+    let mapping = get_or ids b [] in
+    let child = get_or mapping i 65535 in
+    let hit = routes.1 i e (omega only (inside, routes.0)) cell.2 in
+    let assignment : (s : ℕ) × Target p.input e.key s p.index × Target p.count e.key s child =
+        grind only (live, hit) in
+    let group = (children p.input k p.index child assignment.0 (omega only valid.2)
+        (grind only (assignment.2.2, valid.3))).0 assignment.1.2 in
+    (child, omega only (group, valid.5), omega only (group, valid.5), λ u size projected.
+        (length (pick cell.0 mapping child i), (pick cell.0 mapping child (length cell.0),
+            projected b cell.0 (omega only (size, at_bound t b cell.1)) cell.1,
+            included cell.0 mapping child (length cell.0) i e inside cell.2 refl)))
+
+-- For a routed key, future visibility, value and absolute expiry are
+-- unchanged. A second child cannot claim the same key at another slot.
+pub answers : (p : split-Plan) (k : ℕ) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table)
+    (b future s : ℕ) (e : cache-Entry) →
+    Expansion p k → length ids ≡ length t → Planned p t ids →
+    length u ≡ length t → Projected t ids child u → p.at ≤ future → Target p.count e.key s child →
+    (Visible t b future e → Visible u b future e)
+    × (Visible u b future e → Visible t b future e)
+answers p k t ids child u b future s e valid count planned size projected later target =
+    let bound : child < 16384 = grind only (valid.4, target.1) in
+    let forward : Visible t b future e → Visible u b future e =
+        λ found.
+            let routes = planned b found.1.0 (omega only (count, at_bound t b found.1.1)) found.1.1 in
+            let inside = at_bound found.1.0 found.0 found.1.2 in
+            let mapping = get_or ids b [] in
+            let assigned = get_or mapping found.0 65535 in
+            let hit = routes.1 found.0 e (omega only (inside, routes.0)) found.1.2 in
+            let destination : (slot : ℕ) × Target p.count e.key slot assigned =
+                grind only (found.2, later, hit) in
+            let same = unique p.count e.key destination.0 s assigned child valid.4 destination.1 target in
+            (length (pick found.1.0 mapping child found.0),
+                (pick found.1.0 mapping child (length found.1.0),
+                 projected b found.1.0 (omega only (size, at_bound t b found.1.1)) found.1.1,
+                 included found.1.0 mapping child (length found.1.0) found.0 e inside found.1.2 same.1),
+                found.2) in
+    (forward, λ found.
+        let src = owned p t ids child u b found.0 e bound count planned size projected found.1 in
+        (src.1.0, src.1.1, found.2))
+
+abbrev pub EqualRows : List cache-Entry → List cache-Entry → ℕ → Type 0
+EqualRows xs ys n = (i : ℕ) → i < n → get_elem? xs i ≡ get_elem? ys i
+
+abbrev pub EqualTables : Table → Table → ℕ → Type 0
+EqualTables t u n = (b : ℕ) → b < n → get_elem? t b ≡ get_elem? u b
+
+pub rows_equal : (xs ys : List cache-Entry) → length xs ≡ length ys → EqualRows xs ys (length xs) → xs ≡ ys
+rows_equal xs ys size same =
+    let d : cache-Entry = record { key = []; value = []; deadline = 0 } in
+    ext_get_or d xs ys size (λ i inside.
+        let right : i < length ys = omega only (inside, size) in
+        grind only (same i inside, get_elem?-eq-get_or xs d inside, get_elem?-eq-get_or ys d right))
+
+pub tables_equal : (t u : Table) → length t ≡ length u → EqualTables t u (length t) → t ≡ u
+tables_equal t u size same =
+    ext_get_or [] t u size (λ i inside.
+        let right : i < length u = omega only (inside, size) in
+        grind only (same i inside, get_elem?-eq-get_or t [] inside, get_elem?-eq-get_or u [] right))
