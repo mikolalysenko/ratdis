@@ -101,11 +101,16 @@ from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-t
     voter-impl-Voter-handle-send_file-requires-clause-agreed-goal
 from Rattle.ratdis.specs.Ship use Shipped
 
-from Rattle.ratdis.specs.Dispatch use ascii
+from Rattle.ratdis.specs.Dispatch use ascii, fold
 from Rattle.ratdis.specs.Short use three as exact_three, recognized as short_name
 from Rattle.ratdis.crate.needs use command-short-returns-goal
-from Rattle.ratdis.crate.needs use command-plan-returns-else-extra-clause-complete-goal,
-    command-plan-returns-in-Err-clause-complete-goal
+from Rattle.ratdis.crate.needs use command-plan-returns-in-Err-clause-complete-goal,
+    command-plan-returns-then-not-del-clause-complete-goal
+from Rattle.ratdis.specs.View use positive_iff, of_signed_len
+from Rattle.ratdis.specs.Store use effective, effective_key, charge, answer_nonempty, arith_suitable,
+    answer_three, step_installed, step_durable_expiry
+from Rattle.ratdis.crate.needs use policy-retime-returns-clause-placement-goal,
+    resp-format_int-returns-clause-exact-goal
 from Rattle.ratdis.specs.Rename use c_name
 from Rattle.ratdis.specs.Read use LoadedFor
 from Rattle.ratdis.specs.Relay use Page as RelayPage, more as relay_more
@@ -147,12 +152,20 @@ from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-eff
 from Rattle.std.contracts use string-String-read-Hidden
 from std.Logic use inl, inr
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
-from Rattle.ratdis.crate.needs use kv-access-returns-clause-placement-goal
+from Rattle.ratdis.crate.needs use kv-access-returns-clause-placement-goal,
+    kv-access-returns-in-Retime-clause-installed-goal,
+    kv-access-returns-in-Arith-clause-unrelated-goal,
+    kv-access-returns-in-Arith-clause-installed-goal,
+    kv-access-returns-in-Arith-clause-durable_expiry-goal,
+    kv-access-returns-in-Append-clause-installed-goal,
+    kv-access-returns-then-not-save-clause-response-goal,
+    kv-access_arith-returns-then-not-save-clause-adjusted-goal,
+    kv-access_arith-returns-clause-adjusted-goal
 from Rattle.ratdis.specs.Store use Suitable, Placed
 from Rattle.ratdis.crate.needs use kv-apply-returns-clause-valid-goal, kv-apply-returns-clause-effect-goal
 from Rattle.ratdis.specs.Store use lookup
 from Rattle.ratdis.specs.Hash use bucket
-from native.List use get_or, get_elem?-eq-get_or
+from native.List use get_or, get_elem?, get_elem?-eq-get_or
 from Rattle.ratdis.crate.needs use options-loop-name-preserved-goal, options-loop-hosts-preserved-goal
 from Rattle.ratdis.crate.needs use advertised-returns-clause-exact-goal, cluster-impl-Topology-new-loop-i-preserved-goal,
     cluster-impl-Topology-redirect-returns-clause-append-goal,
@@ -161,11 +174,11 @@ from Rattle.ratdis.crate.needs use advertised-returns-clause-exact-goal, cluster
 from native.List use replicate
 from Rattle.ratdis.specs.Recovery use seal_form, Mutation
 from Rattle.ratdis.crate.needs use resp-decimal-returns-clause-exact-goal
-from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive, decoded2, decoded3, agreement
+from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive, decoded2, decoded3, agreement, Sizes
 from Rattle.ratdis.crate.needs use resp-common-returns-then-count-eq2-goal, resp-common-returns-goal,
     resp-parse-returns-in-Some-clause-complete-goal
 from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
-    resp-parse-returns-in_err-len-clause-complete-goal
+    resp-parse-returns-in_err-len-clause-complete-goal, resp-parse-loop-i-preserved-goal
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from Rattle.ratdis.specs.Hash use state_at
 from Rattle.ratdis.specs.Read use piece, readable, extends_one
@@ -196,8 +209,8 @@ from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
 from Rattle.core.specs.Numbers.Decimal use of_natural, digit
 from std.List use [], append-nil, append_assoc, ◌∷◌
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_same, at_set_other, at_take
-from native.List use set, take, set-eq-take-append-cons-drop, length-take, length-append, length-drop, take-append-drop, take-take, take-set_of_le, take-append_of_le, take-length,
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_same, at_set_other, at_take, at_end
+from native.List use set, take, set-eq-take-append-cons-drop, length-take, length-set, length-append, length-drop, take-append-drop, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, drop-append, drop_of_length-le, length, drop
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
@@ -278,13 +291,52 @@ command-short-returns known =
         (exact_three known.args.name.now a.value b.value c.value grind a.is b.is c.is)
         (grind only known.from_le_bytes.ensures.value)
 
-pub command-plan-returns-else-extra-clause-complete {𝓁} : command-plan-returns-else-extra-clause-complete-goal {𝓁}
-command-plan-returns-else-extra-clause-complete known q valid =
-    grind (default_tactic, valid, known.extra-view.ensures.complete q.view q.delete)
-
 pub command-plan-returns-in-Err-clause-complete {𝓁} : command-plan-returns-in-Err-clause-complete-goal {𝓁}
 command-plan-returns-in-Err-clause-complete known q valid =
     grind (default_tactic, valid, known.settings.ensures.complete q.flags q.deadline)
+
+pub command-plan-returns-then-not-del-clause-complete {𝓁} : command-plan-returns-then-not-del-clause-complete-goal {𝓁}
+command-plan-returns-then-not-del-clause-complete known q valid =
+    let name_eq : Rattle.ratdis.specs.Dispatch.name known.args.request.now ≡ fold known.element-args.value.now =
+        grind only (known.element-args.is,
+            get_elem?-eq-get_or known.args.request.now.args record { now = [] } {n = 0} (omega only known.ranges.request-args-length)) in
+    elim valid.1 [
+        inl g ↦ absurd (grind only (g, name_eq, known.if-not-get.is, known.get.is, known.short-code.ensures.value))
+      | inr r1 ↦ elim r1 [
+            inl d ↦ absurd (grind only (d, name_eq, known.if-not-del.is, known.del.is, known.short-code.ensures.value))
+          | inr r2 ↦ elim r2 [
+                inl s ↦ absurd (grind only (s, name_eq, known.if-not-set.is, known.set.is, known.short-code.ensures.value))
+              | inr r3 ↦ elim r3 [
+                    inl e ↦ absurd (grind (e, name_eq, known.extra.ensures.complete q.view q.delete))
+                  | inr str ↦
+                        let word : Rattle.ratdis.specs.Dispatch.StringWord (Rattle.ratdis.specs.Dispatch.name known.args.request.now) =
+                            grind only str in
+                        grind (known.string_cmd.ensures.complete q word valid)
+                ]
+            ]
+        ]
+    ]
+
+pub ruleset command-parse_int-default_tactic = (default_tactic, positive_iff)
+
+pub policy-retime-returns-clause-placement {𝓁} : policy-retime-returns-clause-placement-goal {𝓁}
+policy-retime-returns-clause-placement known b placed bounded positive j e at =
+    elim (same_or_not j known.args.i) [
+        inl here ↦
+            let bound_i = at_bound known.deref_mut.result.old known.args.i known.element-value.is in
+            let was = known.requires.live known.element-value.value
+                (grind only (known.deref_mut.ensures.before, known.element-value.is, known.fields_of-entries.is)) in
+            let old = placed known.args.i known.element-value.value
+                (grind only (known.deref_mut.ensures.before, known.element-value.is, known.fields_of-entries.is)) in
+            let same_e = at_set_same known.deref_mut.result.old known.args.i
+                (record known.element-value.value { deadline = known.args.deadline }) bound_i in
+            grind only (here, at, known.end-entries, known.end-value, known.deref_mut.ensures.after,
+                same_e, old, was, bounded, positive)
+      | inr other ↦
+            placed j e (grind only (other, at, known.end-entries, known.end-value,
+                known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.fields_of-entries.is,
+                at_set_other known.deref_mut.result.old known.args.i j _ other))
+    ]
 
 pub ruleset setopt-keyword-default_tactic = (default_tactic, same_bytes)
 
@@ -312,7 +364,115 @@ kv-access-returns-clause-placement _ known at placed =
         ]
     ]
 
-pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
+pub kv-access-returns-in-Retime-clause-installed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access-returns-in-Retime-clause-installed-goal {𝓁}
+kv-access-returns-in-Retime-clause-installed _ known at_ok small ok =
+    let a = known.args in
+    let r = known.access_retime.result in
+    let chosen = effective a.request.now a.entries.old r.0 r.1 in
+    let fits : r.0 ≤ length a.entries.old = grind only (known.rows.ensures.value, known.adjust.ensures.value, known.probe-i.ensures.length_bound, known.access_retime.ensures.index) in
+    step_installed a.entries.old a.entries.new a.b r.0 r.1 chosen a.now a.log.old
+        (grind only (known.adjust.ensures.value, known.access_retime.ensures.state, known.access_retime.ensures.index))
+        fits at_ok small ok
+
+pub kv-access-returns-in-Append-clause-installed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access-returns-in-Append-clause-installed-goal {𝓁}
+kv-access-returns-in-Append-clause-installed _ known at_ok small ok =
+    let a = known.args in
+    let r = known.access_append.result in
+    let chosen = effective a.request.now a.entries.old r.0 r.1 in
+    let fits : r.0 ≤ length a.entries.old = grind only (known.rows.ensures.value, known.adjust.ensures.value, known.probe-i.ensures.length_bound, known.access_append.ensures.index) in
+    step_installed a.entries.old a.entries.new a.b r.0 r.1 chosen a.now a.log.old
+        (grind only (known.adjust.ensures.value, known.access_append.ensures.state, known.access_append.ensures.index))
+        fits at_ok small ok
+
+pub kv-access-returns-in-Arith-clause-installed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access-returns-in-Arith-clause-installed-goal {𝓁}
+kv-access-returns-in-Arith-clause-installed _ known at_ok small ok =
+    let a = known.args in
+    let r = known.access_arith.result in
+    let chosen = effective a.request.now a.entries.old r.0 r.1 in
+    let fits : r.0 ≤ length a.entries.old = grind only (known.rows.ensures.value, known.adjust.ensures.value, known.probe-i.ensures.length_bound, known.access_arith.ensures.index) in
+    step_installed a.entries.old a.entries.new a.b r.0 r.1 chosen a.now a.log.old
+        (grind only (known.adjust.ensures.value, known.access_arith.ensures.state, known.access_arith.ensures.index))
+        fits at_ok small ok
+
+pub kv-access-returns-in-Arith-clause-durable_expiry {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access-returns-in-Arith-clause-durable_expiry-goal {𝓁}
+kv-access-returns-in-Arith-clause-durable_expiry _ known len uniq not_full ok before after is_old is_new =
+    let a = known.args in
+    let r = known.access_arith.result in
+    let chosen = effective a.request.now a.entries.old r.0 r.1 in
+    let key_same = effective_key a.request.now a.entries.old r.0 r.1 in
+    let rows_eq : known.rows.result.now ≡ a.entries.old =
+        known.rows.ensures.value ∙ known.adjust.ensures.value in
+    let p = known.probe-i.ensures in
+    let raw : Rattle.ratdis.specs.Store.Choice known.rows.result.now a.request.now.key.now a.now known.probe-i.result.0 known.probe-i.result.1 =
+        (p.length_bound, p.bound, (λ h. let hh = p.hit h in (p.hit_index h, hh.0, hh.1, hh.2, hh.3)), p.miss, p.full, p.vacant, p.durable_target) in
+    let choice1 = subst (λ es. Rattle.ratdis.specs.Store.Choice es a.request.now.key.now a.now known.probe-i.result.0 known.probe-i.result.1) rows_eq raw in
+    let choice2 = subst (λ pair. Rattle.ratdis.specs.Store.Choice a.entries.old a.request.now.key.now a.now pair.0 pair.1) (sym known.access_arith.ensures.index) choice1 in
+    let choice = subst (λ k. Rattle.ratdis.specs.Store.Choice a.entries.old k a.now r.0 r.1) (sym key_same) choice2 in
+    step_durable_expiry a.entries.old a.b r.0 r.1 chosen a.now a.log.old a.log.new before after
+        len uniq choice not_full ok
+        (grind only (known.adjust.ensures.value, known.access_arith.ensures.log_delta, known.access_arith.ensures.index))
+        is_old is_new
+
+pub kv-access-returns-in-Arith-clause-unrelated {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access-returns-in-Arith-clause-unrelated-goal {𝓁}
+kv-access-returns-in-Arith-clause-unrelated _ known j e live apart =
+    let a = known.args in
+    let r = known.access_arith.result in
+    let chosen = effective a.request.now a.entries.old r.0 r.1 in
+    let eq : a.entries.new ≡ Rattle.ratdis.specs.Store.changed a.entries.old a.b r.0 r.1 chosen a.now a.log.old =
+        grind only (known.adjust.ensures.value, known.access_arith.ensures.state, known.access_arith.ensures.index) in
+    let key_same = effective_key a.request.now a.entries.old r.0 r.1 in
+    let i = r.0 in
+    let hit = r.1 in
+    let rows_eq : known.rows.result.now ≡ a.entries.old =
+        known.rows.ensures.value ∙ known.adjust.ensures.value in
+    let p_len : i ≤ length a.entries.old = grind only (rows_eq, known.probe-i.ensures.length_bound, known.access_arith.ensures.index) in
+    let p_hit = known.probe-i.ensures.hit in
+    let p_vac = known.probe-i.ensures.vacant in
+    let p_idx = known.access_arith.ensures.index in
+    let old_none : get_elem? a.entries.old i ≡ Some e → ⊥ = λ old_at.
+        let lt16 : known.probe-i.result.0 < 16 =
+            grind only (known.rows.ensures.bound, rows_eq, p_idx, at_bound a.entries.old i old_at) in
+        let at_r : get_elem? known.rows.result.now known.probe-i.result.0 ≡ Some e =
+            grind only (old_at, rows_eq, p_idx) in
+        grind only (at_r, lt16, live, apart, p_hit, p_vac, p_idx) in
+    elim (same_or_not j i) [
+        inl same_j ↦
+            (λ old_at. absurd (old_none (grind only (same_j, old_at))),
+             λ new_at. absurd (grind only (same_j, new_at, eq, key_same, live, apart, p_len,
+                 old_none, known.in-Arith.is, known.rows.ensures.bound, rows_eq, at_set_same, at_end,
+                 length-append, length-set)))
+      | inr diff_j ↦
+            (λ old_at. grind only (diff_j, old_at, eq, p_len, at_front, at_set_other, at_bound a.entries.old j old_at),
+             λ new_at. grind only (diff_j, new_at, eq, p_len, at_front, at_set_other, at_bound a.entries.new j new_at, length-append, length-set))
+    ]
+
+pub kv-access-returns-then-not-save-clause-response {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access-returns-then-not-save-clause-response-goal {𝓁}
+kv-access-returns-then-not-save-clause-response _ known =
+    grind (default_tactic, known.adjust.ensures.value, known.in-Plain.is, known.if-not-save.is, known.save.ensures.effect)
+
+pub ruleset kv-access-default_tactic = (default_tactic, same_bytes, answer_three, step_installed, step_durable_expiry)
+pub ruleset kv-access_append-default_tactic = (default_tactic, append_assoc, length-append)
+pub ruleset kv-access_arith-default_tactic = (default_tactic, append_assoc, of_signed_len, length-drop)
+
+pub kv-access_arith-returns-then-not-save-clause-adjusted {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access_arith-returns-then-not-save-clause-adjusted-goal {𝓁}
+kv-access_arith-returns-then-not-save-clause-adjusted _ known =
+    arith_suitable known.args.request.now known.args.entries.old known.args.i known.args.now
+        known.args.hit known.args.neg known.args.mag
+        known.requires.request.0 known.requires.selection known.requires.request.1
+
+pub kv-access_arith-returns-clause-adjusted {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access_arith-returns-clause-adjusted-goal {𝓁}
+kv-access_arith-returns-clause-adjusted _ known =
+    arith_suitable known.args.request.now known.args.entries.old known.args.i known.args.now
+        known.args.hit known.args.neg known.args.mag
+        known.requires.request.0 known.requires.selection known.requires.request.1
 
 pub ruleset prefix-impl-Prefix-digest-default_tactic = (default_tactic, same_bytes)
 pub ruleset prefix-impl-Prefix-hash-default_tactic = (default_tactic, length-take, state_at)
@@ -606,9 +766,51 @@ pub ruleset command-positive-default_tactic = (default_tactic, prefix_value, gro
 
 pub ruleset resp-parse-default_tactic = (default_tactic, same_element)
 
+pub resp-parse-loop-i-preserved {𝓁} : resp-parse-loop-i-preserved-goal {𝓁}
+resp-parse-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let old_args = known.loop-i.args in
+    let idx = known.loop-i.i in
+    let val = known.checked_subslice-args.result in
+    let args' = set old_args idx val in
+    let pos' = known.pos.result in
+    let i' = known.i.result in
+    let hdr = known.number-len.ensures.value in
+    let vlen : length val.now ≡ known.in_ok-len.field-0 =
+        grind (known.checked_subslice-args.ensures.picks, known.checked_subslice-args.ensures.fits,
+            known.end.is, length-drop, length-take) in
+    let step_pos : known.loop-i.pos + 6 + length val.now ≤ pos' =
+        grind only (hdr, known.in_ok-len.is, known.end.is, known.pos.is, vlen) in
+    let s = set-get_or old_args idx val in
+    let keep_old : (j : ℕ) → (j ≡ idx → ⊥) → get_or args' j record { now = [] } ≡ get_or old_args j record { now = [] } =
+        λ j ne. grind only (s, j, ne, known.ranges-loop-i.args-length) in
+    let inb = at_bound old_args idx known.element-args.is in
+    let at_new : get_or args' idx record { now = [] } ≡ val =
+        grind only (get_elem?-eq-get_or args' record { now = [] } {n = idx} (omega only (inb, length-set old_args idx val)),
+            at_set_same old_args idx val inb) in
+    let sizes : Sizes args' i' pos' =
+        (λ h. elim (same_or_not idx 0) [
+            inl eq ↦ grind only (eq, at_new, step_pos, known.i.is, inv.3)
+          | inr ne ↦ grind only (ne, h, keep_old 0 (λ e. ne (sym e)), inv.7.0, known.i.is, step_pos)
+         ],
+         λ h. elim (same_or_not idx 1) [
+            inl eq ↦ grind only (eq, at_new, keep_old 0 (λ e. omega only (eq, e)), inv.7.0, step_pos, known.i.is)
+          | inr ne ↦ grind only (ne, h, keep_old 0 (λ e. omega only (h, known.i.is, e)), keep_old 1 (λ e. ne (sym e)), inv.7.1, known.i.is, step_pos)
+         ],
+         λ h. elim (same_or_not idx 2) [
+            inl eq ↦ grind only (eq, at_new, keep_old 0 (λ e. omega only (eq, e)), keep_old 1 (λ e. omega only (eq, e)), inv.7.1, step_pos, known.i.is)
+          | inr ne ↦ grind only (ne, h, keep_old 0 (λ e. omega only (h, known.i.is, e)), keep_old 1 (λ e. omega only (h, known.i.is, e)), keep_old 2 (λ e. ne (sym e)), inv.7.2, known.i.is, step_pos)
+         ],
+         λ h. elim (same_or_not idx 3) [
+            inl eq ↦ grind only (eq, at_new, keep_old 0 (λ e. omega only (eq, e)), keep_old 1 (λ e. omega only (eq, e)), keep_old 2 (λ e. omega only (eq, e)), inv.7.2, step_pos, known.i.is)
+          | inr ne ↦ grind only (ne, h, keep_old 0 (λ e. omega only (h, known.i.is, e)), keep_old 1 (λ e. omega only (h, known.i.is, e)), keep_old 2 (λ e. omega only (h, known.i.is, e)), keep_old 3 (λ e. ne (sym e)), inv.7.3, known.i.is, step_pos)
+         ]) in
+    grind (default_tactic, same_element, sizes)
+
 pub ruleset resp-number-default_tactic = (default_tactic, same_element, prefix_value, grows, positive)
 
 pub ruleset resp-decimal-default_tactic = (default_tactic, fewer, front_digit, next_digit, append-nil, drop_of_length-le)
+pub ruleset resp-format_int-default_tactic = (default_tactic, fewer, front_digit, next_digit, append-nil, drop_of_length-le)
 
 pub short_one : (n : ℕ) → n < 10 → of_natural n ≡ [ digit n ]
 short_one n small = grind only (small, last_digit n)
@@ -633,6 +835,23 @@ pub ruleset client-integer-default_tactic = (default_tactic, append_assoc)
 pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
 resp-decimal-returns-clause-exact known =
     grind (front_digit known.loop-n.n known.i.result known.loop-n.buf, with_elements, with_exact_clones)
+
+pub resp-format_int-returns-clause-exact {𝓁} : resp-format_int-returns-clause-exact-goal {𝓁}
+resp-format_int-returns-clause-exact known =
+    let body = front_digit known.loop-n.n known.i.result known.loop-n.buf in
+    let mid = set known.loop-n.buf known.i.result (48 + ((known.loop-n.n % 10) % (2 ^ 8))) in
+    elim known.if-neg.branch [
+        inl neg ↦
+            let head : drop neg.i-2.result (set mid neg.i-2.result 45) ≡ 45 ∷ drop known.i.result mid =
+                grind only (put_last neg.i-2.result mid 45
+                    (omega only (neg.i-2.is, known.i.is, known.loop-n.invariant.0, known.loop-n.invariant.1,
+                        known.ranges-loop-n.buf-length,
+                        length-set known.loop-n.buf known.i.result (48 + ((known.loop-n.n % 10) % (2 ^ 8))))),
+                    neg.i-2.is, known.i.is, known.loop-n.invariant.0) in
+            grind (body, head, with_elements, with_exact_clones)
+      | inr plus ↦
+            grind (body, with_elements, with_exact_clones)
+    ]
 
 pub resp-scan-returns {𝓁} : resp-scan-returns-goal {𝓁}
 resp-scan-returns known =
@@ -785,7 +1004,7 @@ net-consume-returns-then-deferred-clause-serial _ known =
     let effect = map_effect f args.now cur.store cur.session cur.out
         (known.deferred.ensures.valid known.if-deferred.is).0 (grind) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
-        f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.5 parsed effect in
+        f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.6 parsed effect in
     grind (trace)
 
 pub net-consume-loop-pos-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
@@ -798,15 +1017,40 @@ net-consume-loop-pos-preserved _ known =
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
-        f known.borrow-execute-in-Ok.new known.borrow-execute-in-Ok-2.new known.borrow-execute.new cur.invariant.5 parsed
+        f known.borrow-execute-in-Ok.new known.borrow-execute-in-Ok-2.new known.borrow-execute.new cur.invariant.6 parsed
         (grind only step.topology, step.effect, step.safe, grind, step.protocol, step.output, step.valid) in
+    let nonempty : charge args.store.old.journal args.now < charge known.borrow-execute-in-Ok.new.journal args.now →
+        0 < length known.borrow-execute.new = λ grew.
+        elim step.safe [
+            inl same ↦
+                let grown = cur.invariant.5 (grind only (same, grew)) in
+                let ext = ap length step.output.1 in
+                omega only (grown, ext, length-append cur.out step.output.0)
+          | inr cmd ↦
+                elim (step.effect cmd.0 cmd.1) [
+                    inl moved ↦ grind only (moved.1.4, length-append)
+                  | inr local ↦
+                        let h = local.3.3 in
+                        let b = bucket cmd.0.key.now in
+                        let es = get_or cur.store.cache.buckets b [] in
+                        let chosen = effective cmd.0 es local.1 local.2 in
+                        let ne = answer_nonempty es b local.1 local.2 chosen args.now cur.store.journal cur.session.three in
+                        grind only (h, ne, length-append)
+                ]
+        ] in
+    let start_eq : known.match-journal.start ≡ charge args.store.old.journal args.now =
+        grind only known.match-journal.branch in
+    let cur_eq : known.match-journal-in-Ok.cur ≡ charge cur.store.journal args.now =
+        grind only known.match-journal-in-Ok.branch in
     (step.shape, step.valid cur.invariant.1, grind only (step.topology, cur.invariant.2),
         omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
-        omega only (cur.invariant.4, known.pos.is, step.budget), grind only (trace, known.pos.is))
+        omega only (known.if-saturating_sub-sub.is, known.saturating_sub.ensures.value,
+            start_eq, cur_eq, known.cost-need.ensures.exact, known.cost-need.ensures.bound, step.budget),
+        nonempty, grind only (trace, known.pos.is))
 
 pub net-consume-returns-then-sub-lt8192-clause-stopped {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-consume-returns-then-sub-lt8192-clause-stopped-goal {𝓁}
-net-consume-returns-then-sub-lt8192-clause-stopped _ known _ _ _ x frame =
+net-consume-returns-then-sub-lt8192-clause-stopped _ known _ _ _ _ x frame =
     let bytes = known.checked_subslice.result.now in
     let slice = known.checked_subslice.ensures.picks in
     let complete = known.parse.ensures.complete [] x (grind only (frame, slice, append-nil bytes)) in
@@ -815,7 +1059,7 @@ net-consume-returns-then-sub-lt8192-clause-stopped _ known _ _ _ x frame =
 
 pub net-consume-returns-then-not-close-clause-stopped {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-consume-returns-then-not-close-clause-stopped-goal {𝓁}
-net-consume-returns-then-not-close-clause-stopped _ known _ _ _ x frame =
+net-consume-returns-then-not-close-clause-stopped _ known _ _ _ _ x frame =
     let bytes = known.checked_subslice.result.now in
     let slice = known.checked_subslice.ensures.picks in
     let complete = known.parse.ensures.complete [] x (grind only (frame, slice, append-nil bytes)) in
@@ -855,10 +1099,13 @@ kv-apply-returns-clause-effect _ known =
     let address = known.locate-loc.ensures.value in
     let same : get_or table (bucket key) [] ≡ known.element-value.value =
         grind only (before, known.deref_mut.ensures.before, known.element-value.is, address, get_elem?-eq-get_or table [] bound) in
-    (grind only (same, facts.selection), grind only (same, address, facts.log_delta),
+    let key_same = effective_key known.args.q.now (get_or table (bucket key) []) result.0 result.1 in
+    let c_bound = subst (λ k. bucket k < length table) (sym key_same) bound in
+    (grind only (same, key_same, facts.selection), grind only (same, address, facts.log_delta),
      grind only (same, before, address, known.end-table, known.end-value, known.deref_mut.ensures, facts.state),
      grind only (same, address, facts.response), (λ valid.
-        lookup table key known.args.now result.0 result.1 valid bound (grind only (same, facts.selection))),
+        lookup table (effective known.args.q.now (get_or table (bucket key) []) result.0 result.1).key.now
+            known.args.now result.0 result.1 valid c_bound (grind only (same, key_same, facts.selection))),
      grind, bound, grind only (same, facts.adjusted))
 
 pub net-impl-Peer-process-returns-clause-processed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
@@ -876,7 +1123,8 @@ net-impl-Peer-process-returns-clause-processed _ known =
         grind only (bytes, call.ensures.serial, known.end-self),
         grind only (full, known.end-self), grind only (suffix, known.end-self),
         grind, grind only (known.end-self, bytes, call.ensures.stopped), known.requires.drained,
-        grind (default_tactic), grind (default_tactic))
+        grind (default_tactic), grind (default_tactic),
+        grind only (known.end-self, bytes, call.ensures.more))
 
 pub net-receive-io-returns {𝓁} : net-receive-io-returns-goal {𝓁}
 net-receive-io-returns known =

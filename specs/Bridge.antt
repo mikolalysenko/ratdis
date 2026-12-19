@@ -14,7 +14,7 @@ from Rattle.ratdis.specs.Replay use Recoverable
 from Rattle.ratdis.specs.ValidatedTrace use Certified, emit, quiet, join, replayable, replicable
 from Rattle.ratdis.specs.Read use Loaded, Consistent
 from Rattle.std.specs.System.Io use Exchange
-from Rattle.ratdis.specs.Store use effective, Sound, moment, SameTarget, Choice, Suitable, change, stamp, room, Saved, changed,
+from Rattle.ratdis.specs.Store use effective, effective_key, Sound, moment, SameTarget, Choice, Suitable, change, stamp, room, Saved, changed,
     ActionLog, full, writing, tick, allowed
 from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
 from Rattle.ratdis.specs.Codec use Legal, exact_width
@@ -25,7 +25,7 @@ from native.List use length, take, drop, get_elem?, length-eq-zero_iff, get_elem
 from native.Bool use ltb, eqb
 from std.List use List, [], ◌++◌, append_assoc, append-nil
 from std.Logic use ◌⊎◌, inl, inr
-from std.Path use ◌≡◌, refl, sym, subst
+from std.Path use ◌≡◌, refl, sym, subst, ap
 from std.Bool use Bool, true, false, cond, ◌&&◌
 
 abbrev pub end : journal-Journal → ℕ
@@ -249,8 +249,11 @@ issued f now a b first last prefix output effect =
               let done = local.3 in
               let address = bucket cmd.0.key.now in
               let chosen = effective cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
+              let same_key = effective_key cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
               (effect.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal address local.1 chosen now
-                  local.2 done.5 done.6 done.7 done.0 done.1 done.2 refl local.0 effect.6)
+                  local.2 done.5 done.6 done.7 done.0 done.1 done.2
+                  (ap bucket (sym same_key))
+                  (subst (λ k. Local a.topology k) (sym same_key) local.0) effect.6)
         ]
     ]
 

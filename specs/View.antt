@@ -1,17 +1,140 @@
 -- Exact RESP2 and RESP3 single-key replies at the group's sampled time.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.types use view-View
-from Rattle.core.specs.Numbers.Decimal use of_natural
-from native.Bool use eqb
-from native.List use length
-from std.Bool use Bool, cond
+from Rattle.ratdis.specs.Request use decimal, Positive, Signed
+from Rattle.core.specs.Numbers.Decimal use of_natural, digits_within
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from RattleGenerated.Prelude use Some, None, Option
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append, get_or, get_elem?, drop, take
+from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌↔◌, ◌⊎◌
+from std.Path use ◌≡◌, refl
 
 abbrev pub bulk : List ℕ → List ℕ
 bulk payload = [ 36 ] ++ of_natural (length payload) ++ [ 13, 10 ] ++ payload ++ [ 13, 10 ]
 
 abbrev pub number_reply : ℕ → List ℕ
 number_reply n = [ 58 ] ++ of_natural n ++ [ 13, 10 ]
+
+abbrev pub of_signed : Bool → ℕ → List ℕ
+of_signed neg mag = cond neg [ 45 ] [] ++ of_natural mag
+
+abbrev pub signed_reply : Bool → ℕ → List ℕ
+signed_reply neg mag = [ 58 ] ++ of_signed neg mag ++ [ 13, 10 ]
+
+abbrev pub valid_int : Bool → ℕ → Type 0
+valid_int neg mag =
+    cond neg ((1 ≤ mag) × (mag ≤ 9223372036854775808)) (mag ≤ 9223372036854775807)
+
+abbrev pub same_sign : Bool → Bool → Bool
+same_sign a b = cond a b (not b)
+
+abbrev pub add_int : Bool → ℕ → Bool → ℕ → Option (Bool × ℕ)
+add_int an am bn bm =
+    cond (same_sign an bn)
+        (let limit = cond an 9223372036854775808 9223372036854775807 in
+         cond (leb (am + bm) limit) (Some (an, am + bm)) None)
+        (cond (eqb am bm) (Some (false, 0))
+            (cond (ltb bm am) (Some (an, am - bm)) (Some (bn, bm - am))))
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (c ∷ cs) = leb 48 c && leb c 57 && all_digits cs
+
+all_digits_at : (xs : List ℕ) (j c : ℕ) → all_digits xs ≡ true →
+    get_elem? xs j ≡ Some c → (48 ≤ c) × (c ≤ 57)
+all_digits_at [] _ _ _ h = absurd (grind only h)
+all_digits_at (_ ∷ _) zero _ ok at = grind only (ok, at)
+all_digits_at (_ ∷ xs) (suc k) c ok at = all_digits_at xs k c (grind only ok) at
+
+pub all_digits_iff : (xs : List ℕ) →
+    (all_digits xs ≡ true) ↔ ((j c : ℕ) → get_elem? xs j ≡ Some c → (48 ≤ c) × (c ≤ 57))
+all_digits_iff [] = (λ _ j c h. absurd (grind only h), λ _. grind)
+all_digits_iff (x ∷ xs) =
+    let rest = all_digits_iff xs in
+    (λ ok j c at. all_digits_at (x ∷ xs) j c ok at,
+     λ all. grind only (all 0 x refl, rest.1 (λ k c at. all (suc k) c at)))
+
+abbrev pub is_positive : List ℕ → Bool
+is_positive xs =
+    let n = length xs in
+    let d = decimal xs 0 n in
+    ltb 0 n && leb n 19 && not (eqb (get_or xs 0 0) 48)
+        && all_digits xs && ltb 0 d && leb d 9223372036854775808
+
+abbrev pow10 : ℕ → ℕ
+pow10 zero = 1
+pow10 (suc k) = 10 * pow10 k
+
+digits_len : (fuel n k : ℕ) → n < pow10 (suc k) → length (digits_within fuel n) ≤ suc k
+digits_len zero _ _ _ = omega
+digits_len (suc fuel) n zero lt = grind only lt
+digits_len (suc fuel) n (suc k) lt =
+    grind only (lt, digits_len fuel (n / 10) k,
+        length-append (digits_within fuel (n / 10)) [ 48 + n % 10 ])
+
+pub of_signed_len : (neg : Bool) (mag : ℕ) → valid_int neg mag → length (of_signed neg mag) ≤ 21
+of_signed_len neg mag ok =
+    let small : mag < pow10 20 = grind only ok in
+    let d : length (of_natural mag) ≤ 20 = digits_len mag mag 19 small in
+    grind only (d, length-append (cond neg [ 45 ] []) (of_natural mag))
+
+pub positive_iff : (xs : List ℕ) → (is_positive xs ≡ true) ↔ Positive xs
+positive_iff xs =
+    let digits = all_digits_iff xs in
+    (λ ok. (grind only ok, grind only ok,
+        (grind, (λ j c _ _ at. digits.0 (grind only ok) j c at), (λ _. grind only ok)),
+        grind only ok, grind only ok),
+     λ pos. grind only (pos, digits.1 (λ j c at. pos.2.1 j c (omega) (at_bound xs j at) at)))
+
+abbrev pub parse_signed : List ℕ → Option (Bool × ℕ)
+parse_signed xs =
+    let n = length xs in
+    cond (eqb n 1 && eqb (get_or xs 0 0) 48) (Some (false, 0))
+      (cond (ltb 0 n && eqb (get_or xs 0 0) 45)
+        (let tail = drop 1 xs in
+         cond (is_positive tail) (Some (true, decimal tail 0 (length tail))) None)
+        (cond (is_positive xs && leb (decimal xs 0 n) 9223372036854775807)
+          (Some (false, decimal xs 0 n)) None))
+
+pub parse_signed_valid : (xs : List ℕ) (neg : Bool) (mag : ℕ) →
+    parse_signed xs ≡ Some (neg, mag) → valid_int neg mag
+parse_signed_valid xs neg mag eq =
+    let p_tail = positive_iff (drop 1 xs) in
+    grind only (eq, p_tail.0)
+
+abbrev pub SignedValue : List ℕ → Bool → ℕ → Type 0
+SignedValue text neg mag =
+    ((length text ≡ 1) × (get_elem? text 0 ≡ Some 48) × (neg ≡ false) × (mag ≡ 0))
+    ⊎ ((get_elem? text 0 ≡ Some 45) × Positive (drop 1 text)
+        × (neg ≡ true) × (mag ≡ decimal (drop 1 text) 0 (length (drop 1 text))))
+    ⊎ (Positive text × (decimal text 0 (length text) ≤ 9223372036854775807)
+        × (neg ≡ false) × (mag ≡ decimal text 0 (length text)))
+
+pub parse_signed_ok : (xs : List ℕ) (neg : Bool) (mag : ℕ) →
+    (parse_signed xs ≡ Some (neg, mag)) ↔ SignedValue xs neg mag
+parse_signed_ok xs neg mag =
+    let p_self = positive_iff xs in
+    let p_tail = positive_iff (drop 1 xs) in
+    (λ eq. grind only (eq, p_self.0, p_tail.0),
+     λ val. grind only (val, p_self.1, p_tail.1))
+
+pub parse_signed_some : (xs : List ℕ) →
+    ((p : Bool × ℕ) × (parse_signed xs ≡ Some p)) ↔ Signed xs
+parse_signed_some xs =
+    let p_self = positive_iff xs in
+    let p_tail = positive_iff (drop 1 xs) in
+    (λ h. grind only (h, p_self.0, p_tail.0),
+     λ s. grind only (s, p_self.1, p_tail.1))
+
+abbrev pub range_bounds : ℕ → Bool → ℕ → Bool → ℕ → ℕ × ℕ
+range_bounds len sn sm en em =
+    let empty = eqb len 0 || (sn && en && ltb sm em) in
+    let start = cond sn (cond (leb len sm) 0 (len - sm)) (cond (leb len sm) len sm) in
+    let end = cond en (cond (eqb em 0) (len - 1) (cond (leb len em) 0 (len - em))) (cond (leb len em) (len - 1) em) in
+    cond (empty || ltb end start || leb len start) (0, 0) (start, end + 1)
 
 abbrev pub expiry_value : ℕ → ℕ → Bool → Bool → ℕ
 expiry_value deadline now absolute millis =
@@ -28,6 +151,9 @@ found view value deadline now =
       | view-View.Expiry absolute millis ↦
           cond (eqb deadline 18446744073709551615) [ 58, 45, 49, 13, 10 ]
                (number_reply (expiry_value deadline now absolute millis))
+      | view-View.Range sn sm en em ↦
+          let r = range_bounds (length value) sn sm en em in
+          bulk (drop r.0 (take r.1 value))
     ]
 
 abbrev pub missing : view-View → Bool → List ℕ
@@ -38,4 +164,5 @@ missing view three =
       | view-View.Length ↦ [ 58, 48, 13, 10 ]
       | view-View.Kind ↦ [ 43, 110, 111, 110, 101, 13, 10 ]
       | view-View.Expiry _ _ ↦ [ 58, 45, 50, 13, 10 ]
+      | view-View.Range _ _ _ _ ↦ [ 36, 48, 13, 10, 13, 10 ]
     ]

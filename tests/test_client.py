@@ -110,14 +110,22 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(c.command("COMMAND", "INFO", "get", "unknown", "SeT"),
                                  [rows[b"get"], None, rows[b"set"]])
                 flags = {
-                    **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime"], [b"RO", b"access"]),
+                    **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime", b"getrange"], [b"RO", b"access"]),
                     **dict.fromkeys([b"type", b"exists", b"strlen"], [b"RO"]),
                     **dict.fromkeys([b"del", b"unlink"], [b"RM", b"delete"]),
-                    b"set": [b"OW", b"update"], b"getdel": [b"RW", b"access", b"delete"],
+                    **dict.fromkeys([b"set", b"setex", b"psetex", b"setnx"], [b"OW", b"update"]),
+                    **dict.fromkeys([b"getset", b"append", b"incr", b"decr", b"incrby", b"decrby",
+                                     b"expire", b"pexpire", b"expireat", b"pexpireat", b"persist"], [b"RW", b"access", b"update"]),
+                    b"getdel": [b"RW", b"access", b"delete"],
+                }
+                arities = {
+                    b"set": -3, b"setex": 4, b"psetex": 4, b"getrange": 4,
+                    b"setnx": 3, b"getset": 3, b"append": 3, b"incrby": 3, b"decrby": 3,
+                    b"expire": 3, b"pexpire": 3, b"expireat": 3, b"pexpireat": 3,
                 }
                 self.assertEqual({name for name, row in rows.items() if row[3:6] != [0, 0, 0]}, set(flags))
                 for name, keys in flags.items():
-                    arity = -3 if name == b"set" else 2
+                    arity = arities.get(name, 2)
                     row = rows[name]
                     self.assertEqual(len(row), 10)
                     self.assertEqual(row[1], arity)

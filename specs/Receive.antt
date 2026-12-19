@@ -24,9 +24,10 @@ Processed bytes now a b p q =
     × BatchResult bytes now a p.session p.output used b q.session (queue q.output b.topology.slots q.shared) reject
     × (q.used ≡ length bytes - used) × (buffered q ≡ drop used bytes)
     × (q.closing ≡ (reject || q.session.close))
-    × (q.session.close ≡ false → Stopped bytes used (queue q.output b.topology.slots q.shared))
+    × (q.session.close ≡ false → q.more ≡ false → Stopped bytes used (queue q.output b.topology.slots q.shared))
     × (p.shared ≡ false)
     × (used ≡ 0 → q.active ≡ p.active) × (0 < used → q.active ≡ now)
+    × (q.more ≡ true → (used < length bytes) × (q.shared ≡ false) × (0 < length q.output))
 
 pub recorded : (bytes : List ℕ) (now : ℕ) (a b : command-Store) (p q : net-Peer) →
     Processed bytes now a b p q → Recorded a b

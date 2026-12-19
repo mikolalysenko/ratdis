@@ -78,15 +78,31 @@ enum Keys {
     Inspect, // RO
     Read,    // RO, access
     Write,   // OW, update
+    Modify,  // RW, access, update
     Remove,  // RM, delete
     Take,    // RW, access, delete
 }
 
 // Name, arity (negative for a minimum), command flag, and key access.
-const TABLE: [(&[u8], &[u8], &[u8], Keys); 21] = [
+const TABLE: [(&[u8], &[u8], &[u8], Keys); 36] = [
     (b"get", b"2", b"readonly", Keys::Read),
     (b"set", b"-3", b"write", Keys::Write),
     (b"del", b"2", b"write", Keys::Remove),
+    (b"setex", b"4", b"write", Keys::Write),
+    (b"psetex", b"4", b"write", Keys::Write),
+    (b"setnx", b"3", b"write", Keys::Write),
+    (b"getset", b"3", b"write", Keys::Modify),
+    (b"getrange", b"4", b"readonly", Keys::Read),
+    (b"append", b"3", b"write", Keys::Modify),
+    (b"incr", b"2", b"write", Keys::Modify),
+    (b"decr", b"2", b"write", Keys::Modify),
+    (b"incrby", b"3", b"write", Keys::Modify),
+    (b"decrby", b"3", b"write", Keys::Modify),
+    (b"expire", b"3", b"write", Keys::Modify),
+    (b"pexpire", b"3", b"write", Keys::Modify),
+    (b"expireat", b"3", b"write", Keys::Modify),
+    (b"pexpireat", b"3", b"write", Keys::Modify),
+    (b"persist", b"2", b"write", Keys::Modify),
     (b"ttl", b"2", b"readonly", Keys::Read),
     (b"pttl", b"2", b"readonly", Keys::Read),
     (b"type", b"2", b"readonly", Keys::Inspect),
@@ -112,7 +128,7 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
     let count = match keys {
         Keys::None => 0,
         Keys::Inspect => 1,
-        Keys::Take => 3,
+        Keys::Modify | Keys::Take => 3,
         _ => 2,
     };
     field(out, if three { b"~" } else { b"*" }, count);
@@ -125,6 +141,11 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
         }
         Keys::Write => {
             resp::bulk(out, b"OW");
+            resp::bulk(out, b"update");
+        }
+        Keys::Modify => {
+            resp::bulk(out, b"RW");
+            resp::bulk(out, b"access");
             resp::bulk(out, b"update");
         }
         Keys::Remove => {
@@ -141,7 +162,7 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
 
 #[total]
 fn entry(out: &mut Vec<u8>, i: usize, three: bool)
-    requires { i < 21 }
+    requires { i < 36 }
 {
     let (name, arity, flag, keys) = TABLE[i];
     out.extend_from_slice(b"*10\r\n");

@@ -62,7 +62,7 @@ Fresh p fd now id =
     × (p.session.three ≡ false) × (p.session.close ≡ false)
     × (p.session.name ≡ []) × (p.session.library ≡ []) × (p.session.release ≡ [])
     × (p.used ≡ 0) × (length p.input ≡ 8192) × (p.output ≡ []) × (p.sent ≡ 0)
-    × (p.shared ≡ false) × (p.closing ≡ false) × (p.interest ≡ 1)
+    × (p.shared ≡ false) × (p.closing ≡ false) × (p.more ≡ false) × (p.interest ≡ 1)
 
 abbrev pub Admission : ℕ → ℕ → ℕ → Peers → List ℕ → Peers → List ℕ → Type 0
 Admission now id next ps free qs stack =

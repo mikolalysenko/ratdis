@@ -10,7 +10,7 @@ from RattleIntegers.Integer use pos, negsuc, ℤ
 from RattleGenerated.Prelude use Some, None
 from native.List use get_elem?, get_or, set, length
 from native.Bool use leb, ltb
-from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
 from std.List use List
 from std.Path use ◌≡◌
 from std.Logic use ◌⊎◌, ◌≢◌
@@ -23,12 +23,12 @@ Finished now slots n p q action =
     (q.fd ≡ p.fd) × (q.used ≡ p.used) × (q.input ≡ p.input) × (q.session ≡ p.session)
     × (q.closing ≡ p.closing) × (q.interest ≡ p.interest)
     × ((k : ℕ) → n ≡ pos k → 0 < k → p.sent + k < total →
-        (action ≡ 4) × (q.sent ≡ p.sent + k) × same × (q.active ≡ now))
+        (action ≡ 4) × (q.sent ≡ p.sent + k) × same × (q.more ≡ p.more) × (q.active ≡ now))
     × (p.sent < total → ((n ≡ negsuc 3) ⊎ (n ≡ negsuc 10)) →
-        (action ≡ 4) × (q.sent ≡ p.sent) × same × (q.active ≡ p.active))
+        (action ≡ 4) × (q.sent ≡ p.sent) × same × (q.more ≡ p.more) × (q.active ≡ p.active))
     × ((k : ℕ) → n ≡ pos k → 0 < k → p.sent + k ≡ total →
-        (q.sent ≡ 0) × (length q.output ≡ 0) × (q.shared ≡ false) × (q.active ≡ now)
-        × (action ≡ cond p.closing 0 (cond (leb 65536 total && ltb 0 p.used) 4 1)))
+        (q.sent ≡ 0) × (length q.output ≡ 0) × (q.shared ≡ false) × (q.more ≡ false) × (q.active ≡ now)
+        × (action ≡ cond p.closing 0 (cond ((leb 65536 total || p.more) && ltb 0 p.used) 4 1)))
     × (p.sent < total → n ≡ pos 0 → action ≡ 0)
     × ((k : ℕ) → p.sent < total → n ≡ negsuc k → k ≢ 3 → k ≢ 10 → action ≡ 0)
     × ((k : ℕ) → p.sent < total → n ≡ pos k → total < p.sent + k → action ≡ 0)
