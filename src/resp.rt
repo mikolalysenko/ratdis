@@ -16,7 +16,7 @@ pub enum Fault {
 }
 
 use Fault::{Malformed, Partial};
-ghost { from native.List use take };
+ghost { from native.List use take, get_elem? };
 
 #[inline]
 #[total]
@@ -27,6 +27,14 @@ fn number(bytes: &[u8], pos: &mut usize, marker: u8, limit: usize) -> Result<usi
             Ok n ↦ (n ≤ limit) × specs.Header bytes.now marker pos.old pos.new n
           | Err _ ↦ pos.new ≡ pos.old
         ]
+    }
+    ensures complete {
+        (tail : List ℕ) (end value : ℕ) →
+            specs.Header (bytes.now ++ tail) marker pos.old end value → value ≤ limit →
+            elim result [
+                Ok actual ↦ (actual ≡ value) × (pos.new ≡ end)
+              | Err fault ↦ (fault ≡ types.resp-Fault.Partial) × (length bytes.now < end)
+            ]
     }
 {
     let mut i = *pos;
@@ -64,6 +72,14 @@ pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
           | Err _ ↦ ⊤
         ]
     }
+    ensures complete {
+        (tail : List ℕ) (x : specs.Layout) → specs.Frame (bytes.now ++ tail) x →
+        elim result [
+            Ok f ↦ (f.count ≡ x.count) × (f.used ≡ x.pos x.count)
+                × specs.Arguments (bytes.now ++ tail) x f.args x.count
+          | Err fault ↦ (fault ≡ types.resp-Fault.Partial) × (length bytes.now < x.pos x.count)
+        ]
+    }
 {
     let mut pos = 0;
     let count = number(bytes, &mut pos, b'*', ARGS)?;
@@ -74,6 +90,13 @@ pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
     while i < count {
         let len = number(bytes, &mut pos, b'$', INPUT)?;
         let end = pos + len;
+        prove! {
+            (tail : List ℕ) (x : specs.Layout) → specs.Frame (bytes.now ++ tail) x →
+            (pos ≡ x.body i) × (len ≡ x.size i) × (end + 2 ≡ x.pos (i + 1))
+            × (end + 2 ≤ x.pos x.count)
+            × (get_elem? (bytes.now ++ tail) end ≡ Some 13)
+            × (get_elem? (bytes.now ++ tail) (end + 1) ≡ Some 10)
+        };
         if end + 2 > INPUT { return Err(Malformed); }
         if end + 2 > bytes.len() { return Err(Partial); }
         if bytes[end] != b'\r' || bytes[end + 1] != b'\n' { return Err(Malformed); }
@@ -84,7 +107,11 @@ pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
     Ok(Frame { args, count, used: pos })
 }
 
-pub fn decimal(out: &mut Vec<u8>, mut n: usize) {
+#[total]
+pub fn decimal(out: &mut Vec<u8>, mut n: usize)
+    ensures exact { out.new ≡ out.old ++ specs.of_natural n }
+    ensures space { length out.new ≤ length out.old + 20 }
+{
     let mut buf = [0u8; 20];
     let mut i = buf.len();
     loop {
@@ -96,10 +123,14 @@ pub fn decimal(out: &mut Vec<u8>, mut n: usize) {
     out.extend_from_slice(&buf[i..]);
 }
 
-pub fn bulk(out: &mut Vec<u8>, data: &[u8]) {
+#[total]
+pub fn bulk(out: &mut Vec<u8>, payload: &[u8])
+    ensures exact { out.new ≡ out.old ++ specs.bulk payload.now }
+    ensures space { length out.new ≤ length out.old + length payload.now + 25 }
+{
     out.push(b'$');
-    decimal(out, data.len());
+    decimal(out, payload.len());
     out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(data);
+    out.extend_from_slice(payload);
     out.extend_from_slice(b"\r\n");
 }

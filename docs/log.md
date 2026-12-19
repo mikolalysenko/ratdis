@@ -217,3 +217,9 @@ The [first long fault run](https://github.com/mikolalysenko/ratdis/actions/runs/
 Switched the crate root to Rattle. IO permissions now have to be declared on each path that needs them. This exposed a missing comparison guarantee on byte slices. Recovery uses a checked equality helper. Replaced implicit buffering with bounded positional reads, and proved that the loop joins their consumed prefixes into exactly one run of [the state machine](../specs/Transition.antt). A successful read is assumed to reflect a stable file. Each call stays inside the supplied interval, with at most 17,631 replay reads per GiB. See the [details and assumptions](properties.md#from-a-file-to-a-cache).
 
 A new regression overwrites bytes on either side of the 64 KiB boundaries and injects EIO on pread64. The reader must refuse to start. Negative proofs also change a restored clock and the floor returned to the caller. The proof excludes these faults even when the table itself would be unchanged.
+
+## 2026-12-19 · Wire completeness and Redis errors
+
+The frame postcondition previously gave facts only when the parser returned success. [Request.antt](../specs/Request.antt) now quantifies over valid ways to finish the input. The parser has to consume exactly the first complete request, or report a partial request if its end has yet to arrive. A concrete PING layout is a checked witness. The TTL proof also runs in both directions. Deliberate refusals of array headers, one-argument commands and EX durations all fail verification. The output contracts require canonical decimal digits and exact bulk framing.
+
+Compared error responses directly with Redis 8.12.2. Both parsers reject EX +1 and EX 01. Redis distinguishes bad integer syntax and range from representable durations that cannot create an expiry. Added differential cases for these errors, signed limits and wrong arity. All 69 development tests and the application proof passed.

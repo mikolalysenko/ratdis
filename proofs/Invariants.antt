@@ -2,14 +2,16 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.crate.given use
-    cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-expiration-given,
-    delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-number-given, resp-parse-given
+    cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-positive-given,
+    delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
-from Prim.Native.Nat use bit_xor
+from Rattle.ratdis.specs use Future, Matches, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Prim.Native.Nat use bit_xor, ◌^◌
+from std.List use ◌++◌
+from Rattle.core.specs.Numbers.Decimal use of_natural
 from RattleGenerated.Prelude use
     Some, true, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from native.List use get_elem?, take, get_or
+from native.List use drop, get_elem?, take, get_or
 
 abbrev pub delivery-send-io {𝓁} : delivery-send-io-given {𝓁, _}
 delivery-send-io = record {
@@ -54,7 +56,8 @@ resp-number = record {
     × (now.start ≤ now.i) × (now.i ≤ now.start + 4)
     × (now.i ≤ length now.bytes.now) × (now.n ≤ now.limit)
     × (get_elem? now.bytes.now now.pos.old ≡ Some now.marker)
-    × Digits now.bytes.now now.start now.i now.n;
+    × Digits now.bytes.now now.start now.i now.n
+    × Future now.bytes.now now.marker now.pos.old now.limit now.i now.n;
   loop-i-measure = λ now. now.start + 4 - now.i;
 }
 
@@ -63,12 +66,13 @@ resp-parse = record {
   loop-i = λ now.
     (now.i ≤ now.count) × (now.count ≤ 5) × (1 ≤ now.count)
     × (4 + 6 * now.i ≤ now.pos) × (now.pos ≤ 8192) × (now.pos ≤ length now.bytes.now)
-    × Prefix now.bytes.now now.count (take now.i now.args-2) now.i now.pos;
+    × Prefix now.bytes.now now.count (take now.i now.args-2) now.i now.pos
+    × Matches now.bytes.now now.count now.i now.pos now.args-2;
   loop-i-measure = λ now. 5 - now.i;
 }
 
-abbrev pub command-expiration {𝓁} : command-expiration-given {𝓁, _}
-command-expiration = record {
+abbrev pub command-positive {𝓁} : command-positive-given {𝓁, _}
+command-positive = record {
   loop-i = λ now.
     (now.i ≤ length now.text.now) × (length now.text.now ≤ 19)
     × Digits now.text.now 0 now.i now.ttl;
@@ -143,4 +147,12 @@ abbrev pub journal-replay {𝓁} : journal-replay-given {𝓁, _}
 journal-replay = record {
   loop-at = λ now.
     (16 ≤ now.at) × (now.at ≤ now.end) × (length now.scratch.old ≡ 65536);
+}
+
+abbrev pub resp-decimal {𝓁} : resp-decimal-given {𝓁, _}
+resp-decimal = record {
+  loop-n = λ now.
+    (0 < now.i) × (now.i ≤ 20) × (now.n < 10 ^ now.i)
+    × (of_natural now.n ++ drop now.i now.buf ≡ of_natural now.args.n);
+  loop-n-measure = λ now. now.i;
 }

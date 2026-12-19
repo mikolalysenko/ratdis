@@ -1,3 +1,5 @@
+pub mod Request
+pub from Request use Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
 pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
@@ -18,6 +20,7 @@ pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, cr
 -- What Linux must report before a batch can be acknowledged. This describes
 -- actual system calls in program order. Storage semantics remain an assumption.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
+pub from Rattle.core.specs.Numbers.Decimal use of_natural
 pub from Rattle.std.specs.System.Io use Own
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, request
@@ -29,6 +32,9 @@ from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, Some
+
+abbrev pub bulk : List ℕ → List ℕ
+bulk payload = [ 36 ] ++ of_natural (length payload) ++ [ 13, 10 ] ++ payload ++ [ 13, 10 ]
 
 abbrev pub Write : ℕ → List ℕ → List Exchange → List Exchange → Type 0
 Write fd batch = Appends (request "write" [ fd, length batch ] [ batch ])
@@ -74,37 +80,6 @@ Published fd batch mark before after ok =
             ((marked : List Exchange) × (m : Mark fd mark synced marked) × (m.call.result ≡ pos 0)
                 × (f : Flush fd marked after)
                 × (((f.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((f.call.result ≢ pos 0) × (ok ≡ false))))))
-
--- Positional notation on the bytes in a decimal length field.
-abbrev pub decimal : List ℕ → ℕ → ℕ → ℕ
-decimal _ _ zero = 0
-decimal bytes start (suc n) = 10 * decimal bytes start n + (get_or bytes (start + n) 0 - 48)
-
-abbrev pub Digits : List ℕ → ℕ → ℕ → ℕ → Type 0
-Digits bytes start end value =
-    (value ≡ decimal bytes start (end - start))
-    × ((j c : ℕ) → start ≤ j → j < end → get_elem? bytes j ≡ Some c → (48 ≤ c) × (c ≤ 57))
-    × (start + 1 < end → get_or bytes start 0 ≢ 48)
-
-abbrev pub Header : List ℕ → (marker start end n : ℕ) → Type 0
-Header bytes marker start end n =
-    (start + 4 ≤ end) × (end ≤ start + 7) × (end ≤ length bytes)
-    × (get_elem? bytes start ≡ Some marker)
-    × (get_elem? bytes (end - 2) ≡ Some 13) × (get_elem? bytes (end - 1) ≡ Some 10)
-    × Digits bytes (start + 1) (end - 2) n
-
--- An array header followed by exactly i complete bulk strings. Each step
--- starts at the previous end, and associates the i-th payload with args[i].
-abbrev pub Prefix :
-    List ℕ → ℕ → List (RefValue (List ℕ)) → (i end : ℕ) → Type 0
-Prefix bytes count _ zero end = Header bytes 42 0 end count
-Prefix bytes count args (suc i) end =
-    (prev : ℕ) × (body : ℕ) × (n : ℕ) × (arg : RefValue (List ℕ))
-    × Prefix bytes count (take i args) i prev
-    × Header bytes 36 prev body n
-    × (end ≡ body + n + 2) × (end ≤ length bytes)
-    × (get_elem? bytes (end - 2) ≡ Some 13) × (get_elem? bytes (end - 1) ≡ Some 10)
-    × (get_elem? args i ≡ Some arg) × (arg.now ≡ drop body (take (body + n) bytes))
 
 -- A group makes at most one send attempt per supplied socket, in order,
 -- with exactly the supplied bytes and MSG_NOSIGNAL. Short writes are legal.

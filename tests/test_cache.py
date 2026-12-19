@@ -109,6 +109,26 @@ class Cache(unittest.TestCase):
             self.assertIsInstance(ans, Error)
         self.assertEqual(answers[-2:], [b"old", b"PONG"])
 
+    @unittest.skipUnless(REDIS, "redis-server unavailable")
+    def test_redis_arity_and_expiry_errors(self):
+        cases = [("PING", "a", "b"), ("GET",), ("GET", "a", "b"), ("DEL",),
+                 ("SET",), ("SET", "k"), ("SET", "k", "x", "EX"),
+                 ("SET", "k", "x", "unknown", 2)]
+        for unit in ("PX", "EX"):
+            for text in [0, -1, "-0", "+1", "-01", "01", "", "1 ", " 1", b"1\x00", b"\xff",
+                         -2**63, -2**63-1, 2**63-1, 2**63, 2**64, "1" * 50]:
+                cases.append(("SET", "k", "x", unit, text))
+        with redis(REDIS) as port, Client(port) as reference:
+            for c in (self.c, reference):
+                self.assertEqual(c.command("SET", "k", "preserved"), b"OK")
+            expected = reference.pipeline(cases)
+            actual = self.c.pipeline(cases)
+            for case, want, got in zip(cases, expected, actual):
+                self.assertIsInstance(want, Error, case)
+                self.assertIsInstance(got, Error, case)
+                self.assertEqual(got, want, case)
+            self.assertEqual(self.c.command("GET", "k"), b"preserved")
+
     def test_malformed_closes_only_that_peer(self):
         bad = [b"GET k\r\n", b"*0\r\n", b"*6\r\n", b"*-1\r\n",
                b"*1\r\n$99999999999999\r\n", b"*1\r\n$8192\r\n",

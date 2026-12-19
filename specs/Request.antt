@@ -1,0 +1,118 @@
+-- Wire language for bounded RESP requests.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
+from RattleOwnership.References use RefValue
+from native.List use length, get_or, get_elem?, take, drop, get_or-append, get_elem?-eq-get_or, length-append
+from std.Bool use cond
+from native.Bool use eqb
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
+from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, Some
+
+-- Positional notation on the bytes in a decimal length field.
+abbrev pub decimal : List ℕ → ℕ → ℕ → ℕ
+decimal _ _ zero = 0
+decimal bytes start (suc n) = 10 * decimal bytes start n + (get_or bytes (start + n) 0 - 48)
+
+abbrev pub Digits : List ℕ → ℕ → ℕ → ℕ → Type 0
+Digits bytes start end value =
+    (value ≡ decimal bytes start (end - start))
+    × ((j c : ℕ) → start ≤ j → j < end → get_elem? bytes j ≡ Some c → (48 ≤ c) × (c ≤ 57))
+    × (start + 1 < end → get_or bytes start 0 ≢ 48)
+
+abbrev pub Header : List ℕ → (marker start end n : ℕ) → Type 0
+Header bytes marker start end n =
+    (start + 4 ≤ end) × (end ≤ start + 7) × (end ≤ length bytes)
+    × (get_elem? bytes start ≡ Some marker)
+    × (get_elem? bytes (end - 2) ≡ Some 13) × (get_elem? bytes (end - 1) ≡ Some 10)
+    × Digits bytes (start + 1) (end - 2) n
+
+-- An array header followed by exactly i complete bulk strings. Each step
+-- starts at the previous end, and associates the i-th payload with args[i].
+abbrev pub Prefix :
+    List ℕ → ℕ → List (RefValue (List ℕ)) → (i end : ℕ) → Type 0
+Prefix bytes count _ zero end = Header bytes 42 0 end count
+Prefix bytes count args (suc i) end =
+    (prev : ℕ) × (body : ℕ) × (n : ℕ) × (arg : RefValue (List ℕ))
+    × Prefix bytes count (take i args) i prev
+    × Header bytes 36 prev body n
+    × (end ≡ body + n + 2) × (end ≤ length bytes)
+    × (get_elem? bytes (end - 2) ≡ Some 13) × (get_elem? bytes (end - 1) ≡ Some 10)
+    × (get_elem? args i ≡ Some arg) × (arg.now ≡ drop body (take (body + n) bytes))
+
+-- Any way to finish a legal header has to agree with all previous digits.
+abbrev pub Future : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Future bytes marker pos limit i n =
+    (tail : List ℕ) (end value : ℕ) →
+        Header (bytes ++ tail) marker pos end value → value ≤ limit →
+        (i + 2 ≤ end) × (n ≡ decimal (bytes ++ tail) (pos + 1) (i - (pos + 1)))
+
+pub same_element : (bytes tail : List ℕ) (i : ℕ) → i < length bytes →
+    get_elem? (bytes ++ tail) i ≡ get_elem? bytes i
+same_element bytes tail i inside =
+    grind only (get_or-append bytes tail 0 i inside, get_elem?-eq-get_or bytes 0 inside,
+        get_elem?-eq-get_or (bytes ++ tail) 0 {n = i} (omega only (inside, length-append bytes tail)))
+
+pub grows : (bytes : List ℕ) (at i n : ℕ) → i ≤ n →
+    decimal bytes at i ≤ decimal bytes at n
+grows bytes at i zero le = grind only le
+grows bytes at i (suc n) le =
+    grind only (le, grows bytes at i n)
+
+pub prefix_value : (bytes : List ℕ) (at i n : ℕ) → i < n →
+    10 * decimal bytes at i + (get_or bytes (at + i) 0 - 48) ≤ decimal bytes at n
+prefix_value bytes at i n lt = grows bytes at (suc i) n lt
+
+pub positive : (bytes : List ℕ) (at end n i : ℕ) → Digits bytes at end n →
+    end ≤ length bytes → at + 1 < end → 0 < i → 0 < decimal bytes at i
+positive bytes at end n i ok range more read =
+    let digit = ok.1 at (get_or bytes at 0) (omega) (omega only more)
+        (get_elem?-eq-get_or bytes 0 (omega only (more, range))) in
+    grind only (ok.2 more, digit, grows bytes at 1 i read)
+
+-- A declarative layout names the boundaries on the wire. The end of
+-- argument j is also the start of argument j + 1. Bytes after pos count
+-- are arbitrary and may contain the next request.
+pub record Layout : Type 0 where
+    pub count : ℕ
+    pub pos : ℕ → ℕ
+    pub body : ℕ → ℕ
+    pub size : ℕ → ℕ
+
+abbrev pub Frame : List ℕ → Layout → Type 0
+Frame bytes x =
+    (1 ≤ x.count) × (x.count ≤ 5) × (x.pos x.count ≤ 8192)
+    × Header bytes 42 0 (x.pos 0) x.count
+    × ((i : ℕ) → i ≤ x.count → x.pos i ≤ x.pos x.count)
+    × ((i : ℕ) → i < x.count →
+        Header bytes 36 (x.pos i) (x.body i) (x.size i)
+        × (x.pos (i + 1) ≡ x.body i + x.size i + 2)
+        × (x.pos (i + 1) ≤ length bytes)
+        × (get_elem? bytes (x.body i + x.size i) ≡ Some 13)
+        × (get_elem? bytes (x.body i + x.size i + 1) ≡ Some 10))
+
+abbrev pub Arguments : List ℕ → Layout → List (RefValue (List ℕ)) → ℕ → Type 0
+Arguments bytes x args i =
+    (j : ℕ) (r : RefValue (List ℕ)) → j < i → get_elem? args j ≡ Some r →
+        r.now ≡ drop (x.body j) (take (x.body j + x.size j) bytes)
+
+abbrev pub Matches : List ℕ → (count i pos : ℕ) → List (RefValue (List ℕ)) → Type 0
+Matches bytes count i pos args =
+    (tail : List ℕ) (x : Layout) → Frame (bytes ++ tail) x →
+        (x.count ≡ count) × (pos ≡ x.pos i) × Arguments (bytes ++ tail) x args i
+
+abbrev pub Positive : List ℕ → Type 0
+Positive text =
+    let n = decimal text 0 (length text) in
+    (0 < length text) × (length text ≤ 19) × Digits text 0 (length text) n
+    × (0 < n) × (n ≤ 9223372036854775808)
+
+abbrev pub Signed : List ℕ → Type 0
+Signed text =
+    ((length text ≡ 1) × (get_elem? text 0 ≡ Some 48))
+    ⊎ ((get_elem? text 0 ≡ Some 45) × Positive (drop 1 text))
+    ⊎ (Positive text × (decimal text 0 (length text) ≤ 9223372036854775807))
+
+-- A concrete witness for the completeness statement, including the CRLFs.
+pub ping : Frame [ 42, 49, 13, 10, 36, 52, 13, 10, 80, 73, 78, 71, 13, 10 ]
+    record { count = 1; pos = λ i. cond (eqb i 0) 4 14; body = λ _. 8; size = λ _. 4 }
+ping = grind

@@ -2,6 +2,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.specs.Recovery use seal_form, Mutation
+from Rattle.ratdis.crate.needs use resp-decimal-returns-clause-exact-goal
+from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive
+from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
+    resp-parse-returns-in_err-len-clause-complete-goal
 from Rattle.ratdis.specs.Read use piece
 from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal
 from Rattle.ratdis.specs.Transition use advance, start
@@ -11,10 +15,14 @@ from Rattle.ratdis.specs.Codec use reconstruct, join_fields
 from Rattle.ratdis.crate.needs use journal-inspect-returns-clause-inverse-goal
 from RattleStatements.Proofs.OwnCalls use own_steps
 from Rattle.ratdis.crate.needs use delivery-send-io-sendto-results-always-goal
-from Prim.Native.Nat use suc
+from Prim.Native.Nat use suc, ◌%◌, ◌^◌, ◌<◌, ◌/◌
+from native.Nat use pow-suc
+from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
+from Rattle.core.specs.Numbers.Decimal use of_natural, digit
+from std.List use [], append-nil, append_assoc, ◌∷◌
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_same, at_set_other, at_take
-from native.List use length-take, length-append, length-drop, take-append-drop, take-take, take-set_of_le, take-append_of_le, take-length,
+from native.List use set, take, set-eq-take-append-cons-drop, length-take, length-append, length-drop, take-append-drop, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, drop-append, drop_of_length-le, length, drop
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
@@ -113,3 +121,62 @@ journal-replay-io-loop-at-preserved known =
      grind only (known.at.is, step),
      λ more. omega only (work, progress, count, known.at.is, more),
      omega only (work, progress, count, known.at.is, known.loop-at-test.is))
+
+pub put_last : (i : ℕ) (l : List ℕ) (c : ℕ) → i < length l →
+    drop i (set l i c) ≡ c ∷ drop (i + 1) l
+put_last i l c bound =
+    grind only (set-eq-take-append-cons-drop l i c bound, bound, length-take i l,
+        drop_left (take i l) (c ∷ drop (suc i) l))
+
+pub fewer : (n i : ℕ) → 0 < i → n < 10 ^ i → n / 10 < 10 ^ (i - 1)
+fewer n i pos small = grind only (pos, small, pow-suc 10 (i - 1))
+
+pub front_digit : (n i : ℕ) (buf : List ℕ) → i < length buf → n < 10 →
+    drop i (set buf i (digit (n % 10))) ≡ of_natural n ++ drop (i + 1) buf
+front_digit n i buf inside small = grind only (small, put_last i buf (digit (n % 10)) inside, last_digit n)
+
+pub next_digit : (n i : ℕ) (buf : List ℕ) → i < length buf → 10 ≤ n →
+    of_natural (n / 10) ++ drop i (set buf i (digit (n % 10))) ≡ of_natural n ++ drop (i + 1) buf
+next_digit n i buf inside large =
+    grind only (large, put_last i buf (digit (n % 10)) inside, last_digit n,
+        append_assoc (of_natural (n / 10)) [ digit (n % 10) ] (drop (i + 1) buf))
+
+pub ruleset command-positive-default_tactic = (default_tactic, prefix_value, grows)
+
+pub ruleset resp-parse-default_tactic = (default_tactic, same_element)
+
+pub ruleset resp-number-default_tactic = (default_tactic, same_element, prefix_value, grows, positive)
+
+pub ruleset resp-decimal-default_tactic = (default_tactic, fewer, front_digit, next_digit, append-nil, drop_of_length-le)
+pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc)
+
+pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
+resp-decimal-returns-clause-exact known =
+    grind (front_digit known.loop-n.n known.i.result known.loop-n.buf, with_elements, with_exact_clones)
+
+pub resp-parse-returns-in_err-count-clause-complete {𝓁} : resp-parse-returns-in_err-count-clause-complete-goal {𝓁}
+resp-parse-returns-in_err-count-clause-complete known tail x frame =
+    grind only (known.number-count.ensures.complete tail (x.pos 0) x.count frame.3 frame.1,
+        known.in_err-count.is, frame.4 0 (omega))
+
+pub resp-parse-returns-in_err-len-clause-complete {𝓁} : resp-parse-returns-in_err-len-clause-complete-goal {𝓁}
+resp-parse-returns-in_err-len-clause-complete known tail x frame =
+    let cur = known.loop-i in
+    let matches = cur.invariant.7 tail x frame in
+    let inside : cur.i < x.count = omega only (matches.0, known.loop-i-test.is) in
+    let part = frame.5 cur.i inside in
+    let fits = frame.4 (cur.i + 1) (omega only inside) in
+    let agree = known.number-len.ensures.complete tail (x.body cur.i) (x.size cur.i)
+        (grind only (matches.1, part.0)) (omega only (part.1, fits, frame.2)) in
+    grind only (agree, known.in_err-len.is, part.1, fits)
+
+pub resp-parse-prove {𝓁} : resp-parse-prove-goal {𝓁}
+resp-parse-prove known tail x frame =
+    let cur = known.loop-i in
+    let matches = cur.invariant.7 tail x frame in
+    let inside : cur.i < x.count = omega only (matches.0, known.loop-i-test.is) in
+    let part = frame.5 cur.i inside in
+    let fits = frame.4 (cur.i + 1) (omega only inside) in
+    let agree = known.number-len.ensures.complete tail (x.body cur.i) (x.size cur.i)
+        (grind only (matches.1, part.0)) (omega only (part.1, fits, frame.2)) in
+    grind only (agree, known.in_ok-len.is, known.end.is, part.1, fits, part.3, part.4)
