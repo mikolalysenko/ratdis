@@ -15,7 +15,7 @@ pub struct Bucket {
 }
 
 impl Model for Bucket {
-    ghost Value = { List types.cache-Entry };
+    ghost Value = { List specs.cache-Entry };
     ghost Bucket = { λ tags until cells. cells };
 }
 
@@ -111,7 +111,7 @@ impl Bucket {
     #[total]
     pub fn mask(&self, tag: u8, now: u64) -> u64
         ensures skipped {
-            (j : ℕ) (e : types.cache-Entry) → j < 16 → get_elem? self.now j ≡ Some e →
+            (j : ℕ) (e : specs.cache-Entry) → j < 16 → get_elem? self.now j ≡ Some e →
                 test_bit result j ≡ false → (now < e.deadline) × (specs.fingerprint e.key ≢ tag)
         }
     {
@@ -127,7 +127,7 @@ impl Bucket {
     pub fn peers(&self, i: usize, now: u64) -> u64
         requires { (i < 16) × (i < length self.now) }
         ensures skipped {
-            (j : ℕ) (e pivot : types.cache-Entry) → j < 16 →
+            (j : ℕ) (e pivot : specs.cache-Entry) → j < 16 →
             get_elem? self.now i ≡ Some pivot → get_elem? self.now j ≡ Some e →
             test_bit result j ≡ false → (now < e.deadline) × (e.key ≢ pivot.key)
         }

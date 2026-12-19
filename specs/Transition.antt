@@ -1,6 +1,6 @@
 -- One physical state machine for both live mutations and crash recovery.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌/◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.specs.Recovery use Mutation, size, width, encoded, fold, followed_by, exact
 from Rattle.ratdis.specs.Codec use Legal, Valid, stream, stream_length, join_fields, cut_stream
 from native.List use set, length, get_or, get_elem?, take, drop, length-take, drop-take

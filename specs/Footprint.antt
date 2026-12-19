@@ -1,7 +1,8 @@
 -- Exact logical bytes for all children of an offline expansion. Each
 -- entry contributes its encoded width once iff visible at the cut.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌
-from Rattle.ratdis.types use cache-Entry, split-Plan, journal-Journal
+from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.types use split-Plan, journal-Journal
 from Rattle.ratdis.specs.Partition use children
 from Rattle.ratdis.specs.Transition use Table, Image, Run, start, apply, Enabled, Accepted
 from Rattle.ratdis.specs.Projection use retain

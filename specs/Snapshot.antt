@@ -1,7 +1,8 @@
 -- A complete bucket can always be packed into a correctly budgeted
 -- snapshot. Its exact physical indices reconstruct the filtered vector.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use cache-Entry, journal-Journal
+from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.types use journal-Journal
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use request, Appends
 from Rattle.ratdis.specs.Copy use Put

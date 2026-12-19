@@ -942,16 +942,16 @@ fn replacement(row: &crate::filter::Bucket, i: usize, key: &[u8], tag: u8, floor
     ensures choice {
         elim result [
             Some reuse ↦ (i ≤ length row.now)
-                × ((e : types.cache-Entry) → get_elem? row.now i ≡ Some e →
+                × ((e : specs.cache-Entry) → get_elem? row.now i ≡ Some e →
                     floor < e.deadline → e.key ≡ key.now)
                 × (specs.Unique row.now 0 → specs.OnlyAt row.now key.now 0 i)
-                × (reuse ≡ true → (e : types.cache-Entry) → get_elem? row.now i ≡ Some e → e.key ≡ key.now)
+                × (reuse ≡ true → (e : specs.cache-Entry) → get_elem? row.now i ≡ Some e → e.key ≡ key.now)
           | None ↦ ⊤
         ]
     }
     ensures complete {
         i ≤ length row.now →
-        ((e : types.cache-Entry) → get_elem? row.now i ≡ Some e → floor < e.deadline → e.key ≡ key.now) →
+        ((e : specs.cache-Entry) → get_elem? row.now i ≡ Some e → floor < e.deadline → e.key ≡ key.now) →
         specs.OnlyAt row.now key.now 0 i →
         result ≢ None
     }

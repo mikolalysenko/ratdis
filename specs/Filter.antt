@@ -1,7 +1,8 @@
 -- A nonzero lane has an exact fingerprint and a known lower bound on
 -- its deadline. A zero lane must be inspected even for a different key.
 from Prim.Native.Nat use ℕ, max, bit_xor, ◌%◌, ◌/◌, ◌≤◌, ◌<◌, ◌+◌, ◌-◌
-from Rattle.ratdis.types use cache-Entry, command-Store as Store, voter-Voter as Voter
+from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.types use command-Store as Store, voter-Voter as Voter
 from Rattle.ratdis.specs.Hash use fnv
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, test_bit-bitmask
 from Rattle.core.specs.Numbers.Simd use bitmask, either, zip_with

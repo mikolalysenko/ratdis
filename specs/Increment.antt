@@ -2,7 +2,7 @@
 -- result passes full validation, no other positive-deadline slot
 -- could already carry the new key, even when its lease has expired.
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌/◌, ◌%◌
-from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.specs.Map use OnlyAt
 from Rattle.ratdis.specs.Store use Resident, Sound
 from Rattle.ratdis.specs.Replica use Protects

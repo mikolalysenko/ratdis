@@ -1,7 +1,8 @@
 -- A frozen source supplies k consecutive ranges of the expanded layout.
 -- Compute each active cell's route once. 65535 never names a valid owner.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
-from Rattle.ratdis.types use split-Plan, cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.types use split-Plan
 from Rattle.ratdis.specs.Partition use children, valid
 from Rattle.ratdis.specs.Routing use Target, unique
 from Rattle.ratdis.specs.Transition use Table
