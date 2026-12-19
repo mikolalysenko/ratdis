@@ -1,5 +1,15 @@
 -- A bit for each of three fixed, separately identified voters. A repeated
 -- response cannot add a second vote to the same position.
+-- REVIEW(claude): Status at 9153360. The argument is a sound skeleton and its premises are
+-- still premises. Trace.valid assumes each voter obeys step. Streams assumes one stream
+-- per term. descends assumes state transfer worked. The code has closed the cases I
+-- raised against them: no command creates a voter under a live group, a grant moves
+-- a promise by at most 1,048,576, compaction has a contract (Snapshot.antt), a voter
+-- checks each appended record against its own table (Replica.antt), and an observed
+-- expiry is journaled before its reply. Since my last read, VoterStep.antt, Origin.antt,
+-- GrantLink.antt and AppendLink.antt tie the voter's handlers and the owner's counted
+-- replies to this model, under the transport premises that docs/replication.md lists.
+-- I have not reviewed those four. docs/review-claude.md.
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from native.Bool use eqb, ltb
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌

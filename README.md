@@ -77,6 +77,11 @@ The [user service guide](deploy/README.md) covers a durable loopback owner, read
 
 For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
 
+<!-- REVIEW(claude): An independent review is in docs/review-claude.md, with its status at 9153360.
+Read the Evidence list below with one fact in mind. The theorem about the whole executable is memory
+safety plus a system-call allow-list. Service behaviour is proved function by function, and the
+negative controls in tests/challenge.py show which wrong orders and wrong descriptors are rejected. -->
+
 ## Evidence
 
 * The executable contract covers memory safety and [permitted system calls](specs/Allows.antt) under Rattle's threat model. A [separate witness](proofs/Guarantee.antt) checks the entry-point guarantee. The contract still allows panics, blocking and allocation failure.
@@ -96,6 +101,6 @@ make challenge
 
 For an optional full-capacity recovery test, run `python3 tests/full_journal.py /path/to/scratch` with at least 2 GiB free plus filesystem overhead on the scratch volume. It creates a temporary journal, fills it using the client protocol, checks refusal at capacity, restarts and tests a file one byte over the limit. The temporary directory is removed on completion.
 
-Run `python3 -B tests/full_table.py /path/to/scratch` with 1 GiB free and 1 GiB RAM to fill all 65,536 cells with maximum-size keys and values. It checks the exact snapshot ceiling, deadline preservation and every value after compaction and another restart. Both capacity tests run on the checked executable when the extended CI checks are selected.
+Run `python3 -B tests/full_table.py /path/to/scratch` with 1 GiB free and 1 GiB RAM to fill all 65,536 cells with maximum-size keys and values. It checks the exact snapshot ceiling, deadline preservation and every value after compaction and another restart. `python3 -B tests/full_group.py /path/to/scratch` installs the same table on two voters, elects an owner that also fills an empty third, then elects again after a write that only one of the two remaining voters holds. Allow 3 GiB of scratch space and 2 GiB of RAM. These capacity tests run on the checked executable when the extended CI checks are selected.
 
 `make challenge` checks that deliberately broken implementations fail the intended proofs. `make dev` and `make fast` skip proof checking for local iteration. Only use `make check` for proof evidence.

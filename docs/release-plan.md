@@ -6,6 +6,13 @@ The [first prototype](https://github.com/mikolalysenko/ratdis/tree/50f455f) esta
 
 Keep one database of byte strings. Support PING with optional echo, GET, SET with optional EX or PX, single-key DEL, ordered pipelines and static CLUSTER SLOTS / MOVED routing. Exercise ordinary client connection handshakes. Preserve the published limits and explicit capacity errors. Keep a trusted network boundary and default to loopback. The deployment must be able to bypass a failed cache.
 
+<!-- REVIEW(claude): Status at 9153360. Items 1, 3 and 4 under "Work and evidence" have evidence (source
+rebuild matching the compiler digest, client matrix and fault histories in CI, the proof ledger and
+negative controls). My objection is to what the plan leaves out: for a cache the missing pieces are
+eviction, a memory budget, a keyed hash and a configurable table, and none is on this plan. The
+three-voter profile was first committed on 2026-12-18. Release it as experimental.
+docs/review-claude.md, "Getting to production". -->
+
 ## Operating profiles
 
 | Profile | What successful mutation replies require | Failure budget |

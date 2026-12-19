@@ -61,6 +61,11 @@ use cache::Key as Host;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpListener};
 
+// REVIEW(claude): Status at 9153360. The clause below bounds which system calls the
+// program may make (specs/Allows.antt), and Guarantee.antt checks it against
+// main-guarantee. It does not constrain their order or arguments, so the theorem
+// about the whole program is memory safety plus this allow-list. Ordering is proved
+// per function, and tests/challenge.py lists the wrong orders that must be rejected.
 #[unconfined]
 fn main() -> u8
     spec { λ run. limited_to (λ _. specs.service) this-clauses run }

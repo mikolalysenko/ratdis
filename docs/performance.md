@@ -234,6 +234,11 @@ Rates are median successful commands per second over seven trials of each server
 | Mixed | 1 | 1 | 54,133 | 43,007 | 1.26× | 1.17–1.49× |
 | Mixed, synchronous durability | 16 | 128 | 707,386 | 497,242 | 1.42× | 0.91–1.62× |
 
+<!-- REVIEW(claude): I recomputed every median and range in this section from the raw trials and they
+match. Two rows measure the driver, as the paragraph below says: at depth 16, and at depth 1 with 16
+clients, the Python client is saturated. The durable row predates the second flush per group. Use
+the sections above for the current code. -->
+
 Redis won all seven mixed, 16-client, depth-1 pairs. The driver used a median 0.97 CPU for ratdis and 0.99 for Redis there. It also used 0.99 CPU for ratdis at depth 16. These are client-inclusive results. With deep pipelines in the primary case the driver used 0.49 and 0.17 CPU respectively. A prior five-pair run on an earlier build included a primary pair below 2× under CPU contention. The target is not a guarantee for individual runs, latency, other hardware, misses or arbitrary Redis workloads.
 
 * [Volatile trials](../bench/results/volatile.jsonl) used 16,384 distinct 12-byte keys, uniformly sampled within each client's partition, and changing 64-byte binary values. Persistence was off for both servers. Redis snapshots were disabled and it used one I/O thread. Each primary timed section issued 3,276,800 commands after preloading and warmup.

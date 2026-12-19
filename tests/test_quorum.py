@@ -318,6 +318,27 @@ class Group(unittest.TestCase):
         with self.leader() as (port, _), Client(port) as c:
             self.assertEqual(c.command("GET", "k"), b"good")
 
+    def test_stalled_majority_releases_no_reply(self):
+        # Two voters take the bytes into their socket buffers and never
+        # answer. A vote is a confirmation read back, never a completed send.
+        with self.leader() as (port, p), Client(port) as c:
+            self.assertEqual(c.command("SET", "k", "good"), b"OK")
+            stalled = [self.running[i] for i in (1, 2)]
+            try:
+                for voter in stalled:
+                    voter.send_signal(signal.SIGSTOP)
+                    _, status = os.waitpid(voter.pid, os.WUNTRACED)
+                    self.assertTrue(os.WIFSTOPPED(status))
+                try:
+                    c.sock.sendall(frame("GET", "k") + frame("SET", "k", "uncertain"))
+                    self.assertEqual(c.file.read(1), b"")
+                except (ConnectionResetError, BrokenPipeError):
+                    pass
+                self.assertGreater(p.wait(timeout=5), 0)
+            finally:
+                for voter in stalled:
+                    voter.send_signal(signal.SIGCONT)
+
     def test_delayed_fetch_cannot_install_after_standby_takes_over(self):
         with self.leader() as (port, _), Client(port) as client:
             self.assertEqual(client.command("SET", "k", "old"), b"OK")

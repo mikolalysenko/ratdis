@@ -330,6 +330,10 @@ class Journal(unittest.TestCase):
         self.path.symlink_to(real)
         self.refuse()
 
+    # REVIEW(claude): This injects an errno on a healthy disk. A failed block write or
+    # flush under ext4, followed by power loss, is covered by tests/disk in a QEMU
+    # guest. The hosted workflow runs that harness when its disk, soak or release
+    # inputs are selected, and not on an ordinary check.
     def test_sync_failure_withholds_dependent_read(self):
         try:
             ctypes.CDLL("libseccomp.so.2")

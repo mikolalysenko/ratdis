@@ -2,6 +2,13 @@
 
 These were [the original proof obligations](https://github.com/mikolalysenko/ratdis/blob/aa22c86/docs/properties.md). They have three kinds of evidence. **Checked** means a property in the optimized Rattle build or an AnTT theorem about an explicit model. **Derived** is a paper argument below, conditional on the code, input limits and scheduling assumptions. **Tested** means specific executions passed. The [design](design.md) defines the supported protocol and fault model.
 
+<!-- REVIEW(claude): Status at 9153360. This page is accurate about where each proof stops. The
+executable contract below is an allow-list of system calls. It says nothing about their order. Ordering
+and state are proved per function. At a60d261 seven mutants of the code between those functions (event
+loop, journal commit, election, voter) passed every proof and only the tests caught them. All seven are
+now negative controls, and hosted run 50510468859 rejected each one at 8859961. The contracts added
+since 5c3a836 are not reviewed. docs/review-claude.md has the list. -->
+
 ## Executable contract
 
 The [entry point](../src/main.rt) has an explicit effect bound. [Guarantee.antt](../proofs/Guarantee.antt) checks the actual `main-guarantee` from Rattle against [that bound](../specs/Service.antt). Dropping it fails the witness. The [table](../specs/Allows.antt) gives the allowed Linux calls by Rattle name, including specific socket options and ioctls. It allows runtime allocation operations, heap exhaustion, panics and indefinite execution. Runtime setup, exit and panic diagnostics have the compiler's own rules.
