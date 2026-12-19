@@ -25,6 +25,8 @@ Once the table is valid, a voter can validate an APPEND one record at a time. Th
 
 Each accepted change preserves the table invariant. Conversely, the [replacement proof](../specs/Increment.antt) shows that an enabled write which protects the existing occupant and produces a valid table satisfies the local checks. A later DELETE cannot mask an invalid intermediate APPEND. A voter rejecting a batch discards its tentative changes by reloading the accepted prefix.
 
+The [batch proof](../specs/Append.antt) starts with a sequence of legal mutations encoded independently of the reader. Given a valid owner and an in-range offset, the validator must accept the whole sequence if every record belongs to the shard, can be applied to its predecessor, protects live keys and leaves a valid table. The loop proves the next record can be decoded and the remainder still meets the same conditions. This covers empty batches too. The contract concerns validation in memory. A storage or network failure can still prevent acknowledgement.
+
 ## Capacity
 
 A colliding seventeenth live key still returns the bucket-full error. Occupancy limits may be reached well before 65,536 keys. The journal, owner check and table proof agree on exactly one home bucket per key. Changing that rule requires a migration and a new recovery proof. [Blocked cuckoo designs](https://doi.org/10.1145/3828523.3857012) can move a key to another bucket. [Static k-perfect hashing](https://doi.org/10.4230/LIPIcs.ESA.2026.20) assumes the key set is known at construction. Neither property applies to the current online WAL format.

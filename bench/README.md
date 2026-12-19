@@ -114,6 +114,25 @@ with the candidate's Rattle toolchain. The job checks the candidate first,
 then runs both binaries on the same runner and uploads the raw `paired-trials`
 artifact. It keeps the two- and three-owner trials in `measure_shards` separate.
 
+### Comparing replicated reads
+
+Use `--quorum` with `--baseline` for a fresh three-voter group per executable
+and trial. The owner and voters all share the selected server CPU. The
+client uses the other CPU. Every directory is temporary. A final INSPECT
+checks that all three voters agree on the promised term and accepted
+position. The measured interval excludes election and this final check.
+
+```sh
+python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --quorum --workload get --ways 1 --depth 1 --commands 32768 --repeats 1 --trials 6
+```
+
+The owner still needs fresh majority confirmation for each group of reads.
+`voter_ns_per_op` gives one main-thread cost per voter in member order when
+Linux schedstat is available. Add these to the owner's
+`main_thread_ns_per_op` for the combined CPU cost per client command. Use
+the latency samples for the whole round trip. These loopback trials do
+not measure independent disks or network distance between machines.
+
 ## Key-slot queries and WAL recovery
 
 ```sh
