@@ -499,3 +499,56 @@ class StorageProtocol(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result)
         with self.v.running():
             self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.base))
+
+    def test_silent_connections_do_not_lock_out_real_client(self):
+        with self.v.running():
+            campers = []
+            try:
+                for _ in range(16):
+                    campers.append(socket.create_connection(("127.0.0.1", self.v.port), timeout=2))
+                # Connect before IDLE_MS (5s) elapses so the listener pauses cleanly,
+                # then verify the voter reclaims an idle slot once IDLE_MS passes.
+                start = time.monotonic()
+                with socket.create_connection(("127.0.0.1", self.v.port), timeout=10) as client:
+                    client.settimeout(10)
+                    client.sendall(self.v.packet(INSPECT))
+                    reply = HEAD.unpack(client.recv(HEAD.size, socket.MSG_WAITALL))
+                    elapsed = time.monotonic() - start
+                self.assertEqual(reply[5:10], (OK, 0, 0, 0, 16))
+                self.assertGreaterEqual(elapsed, 4.5)
+                self.assertLess(elapsed, 9.0)
+            finally:
+                for sock in campers:
+                    sock.close()
+
+    def test_active_client_not_evicted_while_idle_campers_reclaimed(self):
+        with self.v.running():
+            campers = []
+            try:
+                active = socket.create_connection(("127.0.0.1", self.v.port), timeout=2)
+                active.sendall(self.v.packet(INSPECT))
+                self.assertEqual(HEAD.unpack(active.recv(HEAD.size, socket.MSG_WAITALL))[5], OK)
+                for _ in range(15):
+                    campers.append(socket.create_connection(("127.0.0.1", self.v.port), timeout=2))
+                # Keep the active connection busy past IDLE_MS while campers sit silent.
+                deadline = time.monotonic() + 6.5
+                while time.monotonic() < deadline:
+                    active.sendall(self.v.packet(INSPECT))
+                    self.assertEqual(HEAD.unpack(active.recv(HEAD.size, socket.MSG_WAITALL))[5], OK)
+                    time.sleep(0.5)
+                # Real newcomer must still succeed by evicting an idle camper, not active.
+                self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 0, (0, 0, 16)))
+                active.sendall(self.v.packet(INSPECT))
+                self.assertEqual(HEAD.unpack(active.recv(HEAD.size, socket.MSG_WAITALL))[5], OK)
+                active.close()
+            finally:
+                for sock in campers:
+                    sock.close()
+
+    def test_abrupt_resets_release_slots_without_spinning(self):
+        with self.v.running():
+            for _ in range(16):
+                s = socket.create_connection(("127.0.0.1", self.v.port), timeout=2)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                s.close()
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 0, (0, 0, 16)))
