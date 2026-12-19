@@ -140,7 +140,18 @@ pub fn key_slot(key: &[u8]) -> u16
 {
     let mut crc = 0u16;
     let tag = hash_input(key);
-    let mut i = 0;
+    let mut cursor = 0;
+    while cursor + 8 <= tag.len() {
+        crc = crate::checksum::tag8(crc, tag[cursor], tag[cursor + 1], tag[cursor + 2],
+            tag[cursor + 3], tag[cursor + 4], tag[cursor + 5], tag[cursor + 6], tag[cursor + 7]);
+        cursor += 8;
+    }
+    let mut pos = cursor;
+    while tag.len() - pos >= 4 {
+        crc = crate::checksum::tag4(crc, tag[pos], tag[pos + 1], tag[pos + 2], tag[pos + 3]);
+        pos += 4;
+    }
+    let mut i = pos;
     while i < tag.len() {
         crc = crate::checksum::extend16(crc, tag[i]);
         i += 1;

@@ -2,14 +2,19 @@
 -- reference polynomial and shift direction are still defined in Hash.
 from Prim.Native.Nat use ℕ, zero, suc, bit_and, bit_xor, ◌<◌, ◌+◌, ◌*◌, ◌^◌, ◌/◌, ◌%◌
 from native.Bits use
-    bit_xor-zero, zero-bit_xor, bit_xor_assoc, bit_xor_comm, bit_and-one, bit_and-two-pow, bit_and-two-pow-sub-one, bit_xor-div-two-pow,
+    bit_xor-lt-two-pow, bit_xor-zero, zero-bit_xor, bit_xor_assoc, bit_xor_comm, bit_and-one, bit_and-two-pow, bit_and-two-pow-sub-one, bit_xor-div-two-pow,
     bit_xor-mul-two-pow, bit_xor-mod-two-pow, eq_of_test_bit-eq, mul-two-pow-bit_xor,
     test_bit, test_bit-bit_xor, test_bit-cond, test_bit_of_lt-two-pow
 from native.Bool use eq_of_all_below, ltb
-from native.List use get_or
+from native.List use get_or, get_elem?, get_elem?-eq-get_or
+from RattleGenerated.Prelude use Some, List
+from std.List use ◌∷◌, []
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from native.Nat use pow-suc, pow-succ', mul_assoc
 from Rattle.ratdis.specs.Hash use bits32, bits16
-from Rattle.ratdis.types use checksum-C0, checksum-C1, checksum-C2, checksum-C3, checksum-X0
+from Rattle.ratdis.types use checksum-C0, checksum-C1, checksum-C2, checksum-C3, checksum-C4, checksum-C5, checksum-C6, checksum-C7,
+    checksum-X0, checksum-X1, checksum-X2, checksum-X3, checksum-X4, checksum-X5, checksum-X6, checksum-X7
 from std.Bool use Bool, cond, beq, not
 from std.Path use ◌≡◌, ◌∙◌, refl, ap, sym
 
@@ -160,3 +165,221 @@ sliced s a b c d bound small_a small_b small_c small_d =
              ∙ linear32 (get_or checksum-C1 b0 0) (get_or checksum-C2 a0 0) 8
              ∙ (λ j. bit_xor (c2 b0 omega j) (c3 a0 omega j))) i)) in
     four ∙ (λ i. bit_xor (empty i) (bit_xor (entry d0) (third i))) ∙ zero-bit_xor _
+
+-- XMODEM shifts in the other direction and consumes its two state
+-- bytes first. In each step, feed the accumulated contribution through
+-- eight more zero bits while independently advancing the next byte.
+abbrev next16 : ℕ → ℕ → ℕ
+next16 s b = bits16 (bit_xor s (b * 256)) 8
+
+abbrev pub word16 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+word16 s a b c d = next16 (next16 (next16 (next16 s a) b) c) d
+
+abbrev xi : ℕ → ℕ
+xi i = get_or checksum-X0 i 0
+
+abbrev xj : ℕ → ℕ
+xj i = get_or checksum-X1 i 0
+
+abbrev xk : ℕ → ℕ
+xk i = get_or checksum-X2 i 0
+
+abbrev xl : ℕ → ℕ
+xl i = get_or checksum-X3 i 0
+
+x1 : (i : ℕ) → i < 256 → bits16 (xi i) 8 ≡ xj i
+x1 = eq_of_all_below 256 (λ i. bits16 (xi i) 8) xj refl
+
+x2 : (i : ℕ) → i < 256 → bits16 (xj i) 8 ≡ xk i
+x2 = eq_of_all_below 256 (λ i. bits16 (xj i) 8) xk refl
+
+x3 : (i : ℕ) → i < 256 → bits16 (xk i) 8 ≡ xl i
+x3 = eq_of_all_below 256 (λ i. bits16 (xk i) 8) xl refl
+
+upper : (s b : ℕ) → s < 256 → b < 256 →
+    next16 (s * 256) b ≡ xi (bit_xor s b)
+upper s b small byte =
+    ap (λ y. bits16 y 8) (sym (bit_xor-mul-two-pow 8 s b))
+    ∙ sym (x0 (bit_xor s b) (bit_xor-lt-two-pow 8 s b small byte))
+
+carry16 : (s prior b : ℕ) → next16 (bit_xor s prior) b ≡ bit_xor (next16 s b) (bits16 prior 8)
+carry16 s prior b =
+    let crossed = bit_xor_assoc s prior (b * 256)
+        ∙ ap (bit_xor s) (bit_xor_comm prior (b * 256))
+        ∙ sym (bit_xor_assoc s (b * 256) prior) in
+    ap (λ x. bits16 x 8) crossed ∙ linear16 (bit_xor s (b * 256)) prior 8
+
+feed16 : (prior b : ℕ) → b < 256 → next16 prior b ≡ bit_xor (xi b) (bits16 prior 8)
+feed16 prior b small =
+    ap (λ x. bits16 x 8) (bit_xor_comm prior (b * 256))
+    ∙ linear16 (b * 256) prior 8
+    ∙ (λ i. bit_xor (sym (x0 b small) i) (bits16 prior 8))
+
+pub sliced16 : (s a b c d : ℕ) → s < 65536 → a < 256 → b < 256 → c < 256 → d < 256 →
+    word16 s a b c d ≡
+        bit_xor (xi d) (bit_xor (xj c) (bit_xor (xk (bit_xor (s % 256) b)) (xl (bit_xor (s / 256) a))))
+sliced16 s a b c d bound va vb vc vd =
+    let a0 = bit_xor (s / 256) a in
+    let b0 = bit_xor (s % 256) b in
+    let a_ok = bit_xor-lt-two-pow 8 (s / 256) a (omega only bound) va in
+    let b_ok = bit_xor-lt-two-pow 8 (s % 256) b omega vb in
+    let one = ap (λ x. next16 x a) (sym (split_byte s))
+        ∙ carry16 (s / 256 * 256) (s % 256) a
+        ∙ (λ i. bit_xor (upper (s / 256) a (omega only bound) va i) (aligned16 (s % 256) 8 omega i))
+        ∙ bit_xor_comm _ _ in
+    let two = ap (λ x. next16 x b) one ∙ carry16 (s % 256 * 256) (xi a0) b
+        ∙ (λ i. bit_xor (upper (s % 256) b omega vb i) (x1 a0 a_ok i)) in
+    let b1 = bit_xor (xi b0) (xj a0) in
+    let three = ap (λ x. next16 x c) two ∙ feed16 b1 c vc
+        ∙ (λ i. bit_xor (xi c)
+            ((linear16 (xi b0) (xj a0) 8 ∙ (λ j. bit_xor (x1 b0 b_ok j) (x2 a0 a_ok j))) i)) in
+    let b2 = bit_xor (xj b0) (xk a0) in
+    let last = linear16 (xj b0) (xk a0) 8 ∙ (λ i. bit_xor (x2 b0 b_ok i) (x3 a0 a_ok i)) in
+    ap (λ x. next16 x d) three ∙ feed16 (bit_xor (xi c) b2) d vd
+    ∙ (λ i. bit_xor (xi d)
+        ((linear16 (xi c) b2 8 ∙ (λ j. bit_xor (x1 c vc j) (last j))) i))
+
+-- Slicing by eight. Linearity lets the last four bytes start from
+-- state zero in parallel with the first four. This argument is shared
+-- by both shift directions.
+abbrev block : (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+block op s a b c d = op (op (op (op s a) b) c) d
+abbrev shift : (ℕ → ℕ) → ℕ → ℕ
+shift t x = t (t (t (t x)))
+abbrev combine : ℕ → ℕ → ℕ → ℕ → ℕ
+combine a b c d = bit_xor a (bit_xor b (bit_xor c d))
+
+separate : (op : ℕ → ℕ → ℕ) (t : ℕ → ℕ) →
+    ((s p b : ℕ) → op (bit_xor s p) b ≡ bit_xor (op s b) (t p)) →
+    (p a b c d : ℕ) → block op p a b c d ≡ bit_xor (block op 0 a b c d) (shift t p)
+separate op t move p a b c d =
+    let one = ap (λ x. op x a) (sym (zero-bit_xor p)) ∙ move 0 p a in
+    let two = ap (λ x. op x b) one ∙ move (op 0 a) (t p) b in
+    let three = ap (λ x. op x c) two ∙ move (op (op 0 a) b) (t (t p)) c in
+    ap (λ x. op x d) three ∙ move (op (op (op 0 a) b) c) (t (t (t p))) d
+
+distribute : (t : ℕ → ℕ) → ((a b : ℕ) → t (bit_xor a b) ≡ bit_xor (t a) (t b)) →
+    (a b c d : ℕ) → t (combine a b c d) ≡ combine (t a) (t b) (t c) (t d)
+distribute t lin a b c d =
+    lin a (bit_xor b (bit_xor c d)) ∙ ap (bit_xor (t a))
+        (lin b (bit_xor c d) ∙ ap (bit_xor (t b)) (lin c d))
+
+carry32 : (s prior b : ℕ) → advance (bit_xor s prior) b ≡ bit_xor (advance s b) (bits32 prior 8)
+carry32 s prior b =
+    let crossed = bit_xor_assoc s prior b ∙ ap (bit_xor s) (bit_xor_comm prior b)
+        ∙ sym (bit_xor_assoc s b prior) in
+    ap (λ x. bits32 x 8) crossed ∙ linear32 (bit_xor s b) prior 8
+
+c4 : (i : ℕ) → i < 256 → bits32 (get_or checksum-C0 i 0) 32 ≡ get_or checksum-C4 i 0
+c4 = eq_of_all_below 256 (λ i. bits32 (get_or checksum-C0 i 0) 32) (λ i. get_or checksum-C4 i 0) refl
+
+c5 : (i : ℕ) → i < 256 → bits32 (get_or checksum-C1 i 0) 32 ≡ get_or checksum-C5 i 0
+c5 = eq_of_all_below 256 (λ i. bits32 (get_or checksum-C1 i 0) 32) (λ i. get_or checksum-C5 i 0) refl
+
+c6 : (i : ℕ) → i < 256 → bits32 (get_or checksum-C2 i 0) 32 ≡ get_or checksum-C6 i 0
+c6 = eq_of_all_below 256 (λ i. bits32 (get_or checksum-C2 i 0) 32) (λ i. get_or checksum-C6 i 0) refl
+
+c7 : (i : ℕ) → i < 256 → bits32 (get_or checksum-C3 i 0) 32 ≡ get_or checksum-C7 i 0
+c7 = eq_of_all_below 256 (λ i. bits32 (get_or checksum-C3 i 0) 32) (λ i. get_or checksum-C7 i 0) refl
+
+x4 : (i : ℕ) → i < 256 → bits16 (get_or checksum-X0 i 0) 32 ≡ get_or checksum-X4 i 0
+x4 = eq_of_all_below 256 (λ i. bits16 (get_or checksum-X0 i 0) 32) (λ i. get_or checksum-X4 i 0) refl
+
+x5 : (i : ℕ) → i < 256 → bits16 (get_or checksum-X1 i 0) 32 ≡ get_or checksum-X5 i 0
+x5 = eq_of_all_below 256 (λ i. bits16 (get_or checksum-X1 i 0) 32) (λ i. get_or checksum-X5 i 0) refl
+
+x6 : (i : ℕ) → i < 256 → bits16 (get_or checksum-X2 i 0) 32 ≡ get_or checksum-X6 i 0
+x6 = eq_of_all_below 256 (λ i. bits16 (get_or checksum-X2 i 0) 32) (λ i. get_or checksum-X6 i 0) refl
+
+x7 : (i : ℕ) → i < 256 → bits16 (get_or checksum-X3 i 0) 32 ≡ get_or checksum-X7 i 0
+x7 = eq_of_all_below 256 (λ i. bits16 (get_or checksum-X3 i 0) 32) (λ i. get_or checksum-X7 i 0) refl
+
+abbrev pub wide32 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+wide32 s a b c d e f g h = word (word s a b c d) e f g h
+
+abbrev pub wide16 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+wide16 s a b c d e f g h = word16 (word16 s a b c d) e f g h
+
+zero_index : (x : ℕ) → x < 256 → index 0 x ≡ x
+zero_index x bound = ap (λ y. y % 256) (zero-bit_xor x) ∙ omega
+
+pub eight32 : (s a b c d e f g h : ℕ) → s < 4294967296 →
+    a < 256 → b < 256 → c < 256 → d < 256 → e < 256 → f < 256 → g < 256 → h < 256 →
+    wide32 s a b c d e f g h ≡ bit_xor
+        (combine (entry h) (get_or checksum-C1 g 0) (get_or checksum-C2 f 0) (get_or checksum-C3 e 0))
+        (combine (get_or checksum-C4 (index (s / 256 / 256 / 256) d) 0)
+            (get_or checksum-C5 (index (s / 256 / 256) c) 0)
+            (get_or checksum-C6 (index (s / 256) b) 0) (get_or checksum-C7 (index s a) 0))
+eight32 s a b c d e f g h bound va vb vc vd ve vf vg vh =
+    let a0 = index s a in
+    let b0 = index (s / 256) b in
+    let c0 = index (s / 256 / 256) c in
+    let d0 = index (s / 256 / 256 / 256) d in
+    let direct = sliced 0 e f g h omega ve vf vg vh
+        ∙ (λ i. combine (entry (zero_index h vh i))
+            (get_or checksum-C1 (zero_index g vg i) 0)
+            (get_or checksum-C2 (zero_index f vf i) 0)
+            (get_or checksum-C3 (zero_index e ve i) 0)) in
+    let advanced = ap (λ x. bits32 x 32) (sliced s a b c d bound va vb vc vd)
+        ∙ distribute (λ x. bits32 x 32) (λ x y. linear32 x y 32)
+            (entry d0) (get_or checksum-C1 c0 0) (get_or checksum-C2 b0 0) (get_or checksum-C3 a0 0)
+        ∙ (λ i. combine (c4 d0 omega i) (c5 c0 omega i) (c6 b0 omega i) (c7 a0 omega i)) in
+    separate advance (λ x. bits32 x 8) carry32 (word s a b c d) e f g h
+        ∙ (λ i. bit_xor (direct i) (advanced i))
+
+pub eight16 : (s a b c d e f g h : ℕ) → s < 65536 →
+    a < 256 → b < 256 → c < 256 → d < 256 → e < 256 → f < 256 → g < 256 → h < 256 →
+    wide16 s a b c d e f g h ≡ bit_xor (combine (xi h) (xj g) (xk f) (xl e))
+        (combine (get_or checksum-X4 d 0) (get_or checksum-X5 c 0)
+            (get_or checksum-X6 (bit_xor (s % 256) b) 0) (get_or checksum-X7 (bit_xor (s / 256) a) 0))
+eight16 s a b c d e f g h bound va vb vc vd ve vf vg vh =
+    let a0 = bit_xor (s / 256) a in
+    let b0 = bit_xor (s % 256) b in
+    let a_ok = bit_xor-lt-two-pow 8 (s / 256) a (omega only bound) va in
+    let b_ok = bit_xor-lt-two-pow 8 (s % 256) b omega vb in
+    let direct = sliced16 0 e f g h omega ve vf vg vh
+        ∙ (λ i. combine (xi h) (xj g) (xk (zero-bit_xor f i)) (xl (zero-bit_xor e i))) in
+    let advanced = ap (λ x. bits16 x 32) (sliced16 s a b c d bound va vb vc vd)
+        ∙ distribute (λ x. bits16 x 32) (λ x y. linear16 x y 32) (xi d) (xj c) (xk b0) (xl a0)
+        ∙ (λ i. combine (x4 d vd i) (x5 c vc i) (x6 b0 b_ok i) (x7 a0 a_ok i)) in
+    separate next16 (λ x. bits16 x 8) carry16 (word16 s a b c d) e f g h
+        ∙ (λ i. bit_xor (direct i) (advanced i))
+
+
+pub read_table : (xs : List ℕ) (i value : ℕ) → get_elem? xs i ≡ Some value → get_or xs i 0 ≡ value
+read_table xs i value found =
+    grind only (found, get_elem?-eq-get_or xs 0 (at_bound xs i found))
+
+-- The folds recurse over successors. The loops address bytes by offset.
+abbrev bump : ℕ → ℕ → ℕ
+bump i zero = i
+bump i (suc n) = suc (bump i n)
+
+pub offset : (i n : ℕ) → i + n ≡ bump i n
+offset i zero = omega
+offset i (suc n) = omega only (offset i n)
+
+-- An unaligned little-endian word xor implements the four input mixes.
+abbrev pub SplitWord : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+SplitWord s a b c d x =
+    (x % 256 ≡ index s a)
+    × (x / 256 % 256 ≡ index (s / 256) b)
+    × (x / 65536 % 256 ≡ index (s / 256 / 256) c)
+    × (x / 16777216 % 256 ≡ index (s / 256 / 256 / 256) d)
+
+low_index : (s p a : ℕ) → p % 256 ≡ a → index s p ≡ index s a
+low_index s p a ok =
+    let same : p % 256 ≡ a % 256 = omega in
+    bit_xor-mod-two-pow 8 s p ∙ ap (bit_xor (s % 256)) same ∙ sym (bit_xor-mod-two-pow 8 s a)
+
+pub packed : (s a b c d p : ℕ) → little_endian 4 p ≡ a ∷ b ∷ c ∷ d ∷ [] → SplitWord s a b c d (bit_xor s p)
+packed s a b c d p order =
+    let two = bit_xor-div-two-pow 8 s p in
+    let three = bit_xor-div-two-pow 16 s p in
+    let four = bit_xor-div-two-pow 24 s p in
+    (low_index s p a (grind only order),
+     ap (λ x. x % 256) two ∙ low_index (s / 256) (p / 256) b (grind only order),
+     ap (λ x. x % 256) three ∙ low_index (s / 65536) (p / 65536) c (grind only order)
+        ∙ ap (λ x. index x c) omega,
+     ap (λ x. x % 256) four ∙ low_index (s / 16777216) (p / 16777216) d (grind only order)
+        ∙ ap (λ x. index x d) omega)

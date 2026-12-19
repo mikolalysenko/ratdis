@@ -108,6 +108,12 @@ cluster-impl-Topology-new = record {
 
 abbrev pub cluster-key_slot {𝓁} : cluster-key_slot-given {𝓁, _}
 cluster-key_slot = record {
+  loop-cursor = λ now. (now.cursor ≤ length now.tag.now)
+    × (now.crc ≡ xmodem now.tag.now now.cursor);
+  loop-cursor-measure = λ now. length now.tag - now.cursor;
+  loop-tag = λ now. (now.pos ≤ length now.tag.now)
+    × (now.crc ≡ xmodem now.tag.now now.pos);
+  loop-tag-measure = λ now. length now.tag - now.pos;
   loop-i = λ now. (now.i ≤ length now.tag.now)
     × (now.crc ≡ xmodem now.tag.now now.i);
   loop-i-measure = λ now. length now.tag - now.i;
@@ -115,6 +121,9 @@ cluster-key_slot = record {
 
 abbrev pub journal-crc {𝓁} : journal-crc-given {𝓁, _}
 journal-crc = record {
+  loop-cursor = λ now. (now.cursor ≤ length now.bytes.now)
+    × (now.state ≡ crc_state now.bytes.now now.cursor);
+  loop-cursor-measure = λ now. length now.bytes - now.cursor;
   loop-bytes = λ now. (now.pos ≤ length now.bytes.now)
     × (now.state ≡ crc_state now.bytes.now now.pos);
   loop-bytes-measure = λ now. length now.bytes - now.pos;

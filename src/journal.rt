@@ -35,7 +35,13 @@ pub fn crc(bytes: &[u8]) -> u32
     ensures { result ≡ specs.crc32c bytes.now }
 {
     let mut state = u32::MAX;
-    let mut pos = 0;
+    let mut cursor = 0;
+    while cursor + 8 <= bytes.len() {
+        state = crate::checksum::eight(state, bytes[cursor], bytes[cursor + 1], bytes[cursor + 2],
+            bytes[cursor + 3], bytes[cursor + 4], bytes[cursor + 5], bytes[cursor + 6], bytes[cursor + 7]);
+        cursor += 8;
+    }
+    let mut pos = cursor;
     while bytes.len() - pos >= 4 {
         state = crate::checksum::four(state, bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
         pos += 4;

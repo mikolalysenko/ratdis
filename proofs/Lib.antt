@@ -1,11 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
-from Rattle.ratdis.specs.Hash use crc_state
+from Rattle.ratdis.specs.Hash use crc_state, xmodem
 from Rattle.ratdis.specs.Checksum use word as crc_word
 from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checksum-four-returns-goal,
-    cluster-find-returns-clause-match_at-goal, cluster-find-returns-clause-skipped-goal
-from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced
+    cluster-find-returns-clause-match_at-goal, cluster-find-returns-clause-skipped-goal,
+    checksum-tag4-returns-goal, cluster-key_slot-loop-tag-preserved-goal,
+    cluster-key_slot-loop-cursor-preserved-goal,
+    journal-crc-loop-cursor-preserved-goal,
+    checksum-eight-returns-goal, checksum-tag8-returns-goal, checksum-pack-returns-goal
+from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced, word16, sliced16, wide32, wide16, eight32, eight16, read_table, offset as after_bytes, packed
 from Rattle.ratdis.specs.Hash use suffix_at
 from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-intact-loop-pos-preserved-goal,
     journal-intact-returns-clause-applied-goal
@@ -24,7 +28,7 @@ from Rattle.ratdis.crate.needs use journal-impl-Journal-snapshot-pack-requires-c
     journal-impl-Journal-snapshot-io-returns-goal
 from Rattle.ratdis.crate.needs use journal-impl-Journal-spill-io-returns-then-n-eq0-goal, journal-impl-Journal-spill-io-returns-goal
 from native.List use replicate, length-eq-zero_iff
-from std.Path use refl
+from std.Path use refl, sym, ◌∙◌
 from Rattle.ratdis.crate.needs use journal-impl-Journal-pack-loop-i-preserved-goal
 from Rattle.ratdis.specs.Projection use move, shorter, next, selected, sound
 from Rattle.ratdis.crate.needs use journal-vacuum-returns-clause-selected-goal, journal-vacuum-returns-clause-sound-goal
@@ -697,14 +701,17 @@ cluster-find-returns-clause-skipped known j after before =
 pub ruleset checksum-extend32-default_tactic = (default_tactic, byte32)
 pub ruleset checksum-extend16-default_tactic = (default_tactic, byte16)
 
+pub checksum-pack-returns {𝓁} : checksum-pack-returns-goal {𝓁}
+checksum-pack-returns known =
+    let q = known.args in
+    packed q.s q.a q.b q.c q.d _ known.from_le_bytes-p.ensures.value.1
+
 pub checksum-four-returns {𝓁} : checksum-four-returns-goal {𝓁}
 checksum-four-returns known =
     let q = known.args in
     let r = known.ranges in
-    let third : q.s / 256 / 256 ≡ q.s / 65536 = omega in
-    let fourth : q.s / 256 / 256 / 256 ≡ q.s / 16777216 = omega in
     let eq = sliced q.s q.a q.b q.c q.d r.s r.a r.b r.c r.d in
-    grind (default_tactic, eq, third, fourth)
+    grind (read_table, eq)
 
 pub journal-crc-loop-bytes-preserved {𝓁} : journal-crc-loop-bytes-preserved-goal {𝓁}
 journal-crc-loop-bytes-preserved known =
@@ -714,3 +721,72 @@ journal-crc-loop-bytes-preserved known =
         crc_word (crc_state xs i) (get_or xs i 0) (get_or xs (suc i) 0)
             (get_or xs (suc (suc i)) 0) (get_or xs (suc (suc (suc i))) 0) = refl in
     grind (default_tactic, expanded)
+
+pub checksum-tag4-returns {𝓁} : checksum-tag4-returns-goal {𝓁}
+checksum-tag4-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let eq = sliced16 q.s q.a q.b q.c q.d r.s r.a r.b r.c r.d in
+    grind (default_tactic, eq)
+
+pub cluster-key_slot-loop-tag-preserved {𝓁} : cluster-key_slot-loop-tag-preserved-goal {𝓁}
+cluster-key_slot-loop-tag-preserved known =
+    let xs = known.hash_input-tag.result.now in
+    let i = known.loop-tag.pos in
+    let expanded : xmodem xs (suc (suc (suc (suc i)))) ≡
+        word16 (xmodem xs i) (get_or xs i 0) (get_or xs (suc i) 0)
+            (get_or xs (suc (suc i)) 0) (get_or xs (suc (suc (suc i))) 0) = refl in
+    grind (default_tactic, expanded)
+
+pub checksum-eight-returns {𝓁} : checksum-eight-returns-goal {𝓁}
+checksum-eight-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let eq = eight32 q.s q.a q.b q.c q.d q.e q.f q.g q.h r.s r.a r.b r.c r.d r.e r.f r.g r.h in
+    grind (read_table, eq)
+
+pub checksum-tag8-returns {𝓁} : checksum-tag8-returns-goal {𝓁}
+checksum-tag8-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let eq = eight16 q.s q.a q.b q.c q.d q.e q.f q.g q.h r.s r.a r.b r.c r.d r.e r.f r.g r.h in
+    let upper : q.s / 256 % 256 ≡ q.s / 256 = omega only r.s in
+    grind (read_table, eq, upper)
+
+pub cluster-key_slot-loop-cursor-preserved {𝓁} : cluster-key_slot-loop-cursor-preserved-goal {𝓁}
+cluster-key_slot-loop-cursor-preserved known =
+    let xs = known.hash_input-tag.result.now in
+    let i = known.loop-cursor.cursor in
+    let expanded : xmodem xs (i + 8) ≡
+        wide16 (xmodem xs i) (get_or xs i 0) (get_or xs (i + 1) 0)
+            (get_or xs (i + 2) 0) (get_or xs (i + 3) 0) (get_or xs (i + 4) 0)
+            (get_or xs (i + 5) 0) (get_or xs (i + 6) 0) (get_or xs (i + 7) 0) =
+            rw (after_bytes i 8, after_bytes i 7, after_bytes i 6, after_bytes i 5,
+                after_bytes i 4, after_bytes i 3, after_bytes i 2, after_bytes i 1) refl in
+    (omega only (known.cursor.is, known.len.ensures.value, known.loop-cursor-test.is),
+     known.tag8-crc.ensures.value
+     ∙ (λ k. wide16 (known.loop-cursor.invariant.1 k)
+         (sym (read_table xs _ _ known.element-tag.is) k) (sym (read_table xs _ _ known.element-tag-2.is) k)
+         (sym (read_table xs _ _ known.element-tag-3.is) k) (sym (read_table xs _ _ known.element-tag-4.is) k)
+         (sym (read_table xs _ _ known.element-tag-5.is) k) (sym (read_table xs _ _ known.element-tag-6.is) k)
+         (sym (read_table xs _ _ known.element-tag-7.is) k) (sym (read_table xs _ _ known.element-tag-8.is) k))
+     ∙ sym expanded ∙ ap (xmodem xs) (sym known.cursor.is))
+
+pub journal-crc-loop-cursor-preserved {𝓁} : journal-crc-loop-cursor-preserved-goal {𝓁}
+journal-crc-loop-cursor-preserved known =
+    let xs = known.args.bytes.now in
+    let i = known.loop-cursor.cursor in
+    let expanded : crc_state xs (i + 8) ≡
+        wide32 (crc_state xs i) (get_or xs i 0) (get_or xs (i + 1) 0)
+            (get_or xs (i + 2) 0) (get_or xs (i + 3) 0) (get_or xs (i + 4) 0)
+            (get_or xs (i + 5) 0) (get_or xs (i + 6) 0) (get_or xs (i + 7) 0) =
+            rw (after_bytes i 8, after_bytes i 7, after_bytes i 6, after_bytes i 5,
+                after_bytes i 4, after_bytes i 3, after_bytes i 2, after_bytes i 1) refl in
+    (omega only (known.cursor.is, known.len.ensures.value, known.loop-cursor-test.is),
+     known.eight-state.ensures.value
+     ∙ (λ k. wide32 (known.loop-cursor.invariant.1 k)
+         (sym (read_table xs _ _ known.element-bytes.is) k) (sym (read_table xs _ _ known.element-bytes-2.is) k)
+         (sym (read_table xs _ _ known.element-bytes-3.is) k) (sym (read_table xs _ _ known.element-bytes-4.is) k)
+         (sym (read_table xs _ _ known.element-bytes-5.is) k) (sym (read_table xs _ _ known.element-bytes-6.is) k)
+         (sym (read_table xs _ _ known.element-bytes-7.is) k) (sym (read_table xs _ _ known.element-bytes-8.is) k))
+     ∙ sym expanded ∙ ap (crc_state xs) (sym known.cursor.is))
