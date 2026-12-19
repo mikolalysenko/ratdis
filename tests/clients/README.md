@@ -1,6 +1,6 @@
 # Client checks
 
-Run Redis clients with their standard startup handshakes, with one owner and with two owners using `CLUSTER SLOTS`. The test writes expiring strings on both halves of the slot map and checks retrieval, single deletion and misses. It uses nontransactional pipelines or overlapping calls. These tests exercise this particular subset, with no claims about unrelated Redis commands.
+Run Redis clients with their standard startup handshakes, with a standalone server and with two and three owners using `CLUSTER SLOTS`. The test writes expiring strings across all ranges and checks retrieval, single deletion and misses. It uses nontransactional pipelines or overlapping calls. These tests exercise this particular subset, with no claims about unrelated Redis commands.
 
 | Client | Version | Protocol |
 | --- | --- | --- |

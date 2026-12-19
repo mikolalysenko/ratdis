@@ -13,7 +13,7 @@ ratdis [--bind IP] [--port PORT] [--idle-seconds N]
 
 * Default to IPv4 loopback, port 6380. Private IPv4 binds require network isolation. Serve binary [RESP2 and RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Allow only trusted clients. The [replication contract](replication.md) defines voter commands and endpoint ordering.
 * With no directory, start empty. With `--dir`, require an existing private directory on a local filesystem. Use `--init` once to create `ratdis.wal` exclusively. Omit it on restart to require an existing journal. Lock, recover and sync the file before accepting clients. Give every shard its own directory.
-* `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count must be 2, 4, 8, 16, 32 or 64. Reject invalid options, an overflowing port range or a port outside that range.
+* `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count can be any integer from 2 through 255. Reject invalid options, an overflowing port range or a port outside that range.
 * There is one database. No inline commands, transactions, background replication, eviction of live keys, or non-string data types.
 
 ### Wire behavior
@@ -68,7 +68,9 @@ Durable TTL changes and newly observed expirations advance the clock floor in th
 
 ## Availability and routing
 
-Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Find the first opening brace and then the first closing brace after it. Hash the bytes between those braces if nonempty. Otherwise hash the whole key, even if a later tag is nonempty. Compute CRC16/XMODEM modulo 16,384. Partition the slot space into equal contiguous ranges. A request to the wrong shard gets `-MOVED slot 127.0.0.1:port` without executing there. Clients can cache the static map. There is no proxy hop. Replicated owners also contact their voters. Private clusters advertise their configured address for each owner.
+Use [Redis hash slots](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Find the first opening brace and then the first closing brace after it. Hash the bytes between those braces if nonempty. Otherwise hash the whole key, even if a later tag is nonempty. Compute CRC16/XMODEM modulo 16,384. For S owners, the index of slot x is `floor(x × S / 16384)`. This is [multiply-and-shift range reduction](https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/) on 14 bits. The [inverse map](../specs/Partition.antt) starts row i at `ceil(i × 16384 / S)`. The last slot in each row precedes the next start. With three owners the ranges are 0–5,461, 5,462–10,922 and 10,923–16,383. Power-of-two deployments retain every slot assignment and their existing storage and voter identities.
+
+A request to the wrong shard gets `-MOVED slot 127.0.0.1:port` without executing there. Clients can cache the static map. There is no proxy hop. Replicated owners also contact their voters. Private clusters advertise their configured address for each owner.
 
 | Assumption or failure | What stays available | Recovery and guarantees |
 | --- | --- | --- |

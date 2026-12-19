@@ -1,35 +1,103 @@
--- Slots form equal half-open intervals. The numbers are independent of
--- endpoint configuration and of the bytes used to encode the slot map.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
-from std.Bool use Bool, true, false, cond, ◌||◌
-from native.Bool use eqb, leb, ltb
-from std.Path use ◌≡◌
-from std.Logic use ◌≢◌
+-- Multiply a Redis slot by the owner count, then drop 14 low bits.
+-- The inverse is a ceiling, so adjacent rows share a boundary even when
+-- the owner count does not divide 16,384.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from native.Bool use leb, ltb
+from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, lt_of_mul-lt-mul_right
+from std.Path use ◌≡◌, ap
 
 abbrev pub valid : ℕ → Bool
-valid n = eqb n 1 || eqb n 2 || eqb n 4 || eqb n 8 || eqb n 16 || eqb n 32 || eqb n 64
+valid n = ltb 0 n && leb n 255
 
-abbrev pub span : ℕ → ℕ
-span n = cond (eqb n 64) 256 (cond (eqb n 32) 512 (cond (eqb n 16) 1024
-    (cond (eqb n 8) 2048 (cond (eqb n 4) 4096 (cond (eqb n 2) 8192 16384)))))
+abbrev pub edge : ℕ → ℕ → ℕ
+edge n i = (i * 16384 + n - 1) / n
 
 abbrev pub covers : ℕ → ℕ → ℕ → Type 0
-covers n i slot = (i * span n ≤ slot) × (slot < (i + 1) * span n)
+covers n i slot = (i * 16384 ≤ slot * n) × (slot * n < (i + 1) * 16384)
 
 pub disjoint : (n i j slot : ℕ) → valid n ≡ true →
     covers n i slot → covers n j slot → i ≡ j
-disjoint n i j slot good a b = grind
+disjoint n i j slot good a b = omega
 
 pub total : (n slot : ℕ) → valid n ≡ true → slot < 16384 →
     (i : ℕ) × (i < n) × covers n i slot
-total n slot good small = (slot / span n, grind, grind)
+total n slot good small =
+    let positive : 0 < n = grind only good in
+    (slot * n / 16384, omega (mul-lt-mul_of_pos_right small positive), omega)
+
+rounding : (n i : ℕ) → 0 < n →
+    (i * 16384 ≤ edge n i * n) × (edge n i * n < i * 16384 + n)
+rounding n i positive = omega
+
+unscale : (n : ℕ) {a b : ℕ} → a * n < (b + 1) * n → a ≤ b
+unscale n {a} {b} h = omega (lt_of_mul-lt-mul_right n h)
+
+pub interval : (n i slot : ℕ) → 0 < n →
+    ((edge n i ≤ slot) × (slot < edge n (i + 1)) → covers n i slot)
+    × (covers n i slot → (edge n i ≤ slot) × (slot < edge n (i + 1)))
+interval n i slot positive =
+    let lo = rounding n i positive in
+    let hi = rounding n (i + 1) positive in
+    (λ inside. omega (mul-le-mul_right n inside.0, mul-le-mul_right n inside.1),
+     λ selected. (unscale n (omega),
+                  lt_of_mul-lt-mul_right n (omega)))
 
 pub balanced : (n i : ℕ) → valid n ≡ true → i < n →
-    ((i + 1) * span n ≡ i * span n + span n) × ((i + 1) * span n ≤ 16384)
-balanced n i good small = grind
+    (edge n i < edge n (i + 1)) × (edge n (i + 1) ≤ 16384)
+    × (edge n i + 16384 / n ≤ edge n (i + 1))
+    × (edge n (i + 1) ≤ edge n i + 16384 / n + 1)
+balanced n i good small =
+    let positive : 0 < n = grind only good in
+    let bound : n ≤ 255 = grind only good in
+    let lo = rounding n i positive in
+    let hi = rounding n (i + 1) positive in
+    (lt_of_mul-lt-mul_right n (omega),
+     unscale n (omega),
+     unscale n (omega),
+     unscale n (omega))
 
--- For any subset of reachable owners, add the widths of those disjoint
--- intervals. This counts available slots, independent of traffic skew.
-pub capacity : (n up down : ℕ) → valid n ≡ true → up + down ≡ n →
-    (up * span n + down * span n ≡ 16384) × (up * span n ≤ 16384)
-capacity n up down good split = grind
+-- Sum a weight over exactly the reachable row indices. Reachability may
+-- select any subset. No assumption about which owners failed is needed.
+abbrev pub sum : ℕ → (ℕ → Bool) → (ℕ → ℕ) → ℕ
+sum zero _ _ = 0
+sum (suc i) up weight = cond (up i) (sum i up weight + weight i) (sum i up weight)
+
+abbrev pub width : ℕ → ℕ → ℕ
+width n i = edge n (i + 1) - edge n i
+
+abbrev pub down : (ℕ → Bool) → ℕ → Bool
+down up i = cond (up i) false true
+
+prefix : (n i : ℕ) (up : ℕ → Bool) → valid n ≡ true → i ≤ n →
+    let owners = sum i up (λ _. 1) in
+    let slots = sum i up (width n) in
+    (slots + sum i (down up) (width n) ≡ edge n i)
+    × (owners + sum i (down up) (λ _. 1) ≡ i)
+    × (owners * (16384 / n) ≤ slots) × (slots ≤ owners * (16384 / n + 1))
+prefix n zero up good small =
+    let a = rounding n 0 (grind only good) in
+    let first : edge n 0 ≤ 0 = unscale n (omega) in
+    omega
+prefix n (suc i) up good small =
+    let prior = prefix n i up good (omega) in
+    let size = balanced n i good (omega) in
+    grind only (prior, size)
+
+pub capacity : (n : ℕ) (up : ℕ → Bool) → valid n ≡ true →
+    let owners = sum n up (λ _. 1) in
+    let slots = sum n up (width n) in
+    (slots + sum n (down up) (width n) ≡ 16384)
+    × (owners * (16384 / n) ≤ slots) × (slots ≤ owners * (16384 / n + 1))
+    × (slots ≤ owners * (16384 / n) + 16384 % n)
+    × (16384 % n ≡ 0 → slots ≡ owners * (16384 / n))
+capacity n up good =
+    let a = rounding n n (grind only good) in
+    let last : edge n n ≡ 16384 =
+        let low : 16384 ≤ edge n n = unscale n (omega) in
+        let high : edge n n ≤ 16384 = unscale n (omega) in
+        omega in
+    let counted = prefix n n up good (omega) in
+    let lost = prefix n n (down up) good (omega) in
+    let positive : 0 < n = grind only good in
+    omega (ap (λ i. i * (16384 / n)) counted.1)

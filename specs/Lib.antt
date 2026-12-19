@@ -34,7 +34,7 @@ pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
 pub mod Partition
-pub from Partition use span, valid, covers
+pub from Partition use edge, valid, covers
 pub mod Replica
 pub from Replica use Verified, Assigned, Protects
 pub mod Transfer

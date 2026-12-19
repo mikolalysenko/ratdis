@@ -29,6 +29,7 @@ from Rattle.ratdis.crate.needs use journal-impl-Journal-snapshot-pack-requires-c
 from Rattle.ratdis.crate.needs use journal-impl-Journal-spill-io-returns-then-n-eq0-goal, journal-impl-Journal-spill-io-returns-goal
 from native.List use replicate, length-eq-zero_iff
 from std.Path use refl, sym, ◌∙◌
+from Rattle.ratdis.specs.Routing use rows
 from Rattle.ratdis.crate.needs use journal-impl-Journal-pack-loop-i-preserved-goal
 from Rattle.ratdis.specs.Projection use move, shorter, next, selected, sound
 from Rattle.ratdis.crate.needs use journal-vacuum-returns-clause-selected-goal, journal-vacuum-returns-clause-sound-goal
@@ -59,7 +60,8 @@ from Rattle.ratdis.crate.needs use kv-apply-returns-clause-valid-goal, kv-apply-
 from Rattle.ratdis.specs.Store use lookup
 from Rattle.ratdis.specs.Hash use bucket
 from native.List use get_or, get_elem?-eq-get_or
-from Rattle.ratdis.crate.needs use cluster-impl-Topology-redirect-returns-clause-append-goal,
+from Rattle.ratdis.crate.needs use cluster-impl-Topology-new-loop-i-preserved-goal,
+    cluster-impl-Topology-redirect-returns-clause-append-goal,
     cluster-padding-returns-clause-exact-goal,
     cluster-append_id-returns-clause-exact-goal, cluster-append_row-returns-clause-exact-goal
 from native.List use replicate
@@ -262,6 +264,19 @@ resp-parse-prove known tail x frame =
     let agree = known.number-len.ensures.complete tail (x.body cur.i) (x.size cur.i)
         (grind only (matches.1, part.0)) (omega only (part.1, fits, frame.2)) in
     grind only (agree, known.in_ok-len.is, known.end.is, part.1, fits, part.3, part.4)
+
+pub cluster-impl-Topology-new-loop-i-preserved {𝓁} : cluster-impl-Topology-new-loop-i-preserved-goal {𝓁}
+cluster-impl-Topology-new-loop-i-preserved known =
+    let args = known.args in
+    let cur = known.loop-i in
+    let next : known.i.result ≡ suc cur.i = omega only known.i.is in
+    let fits : cur.i < length args.hosts.now = grind in
+    let host = get_elem?-eq-get_or args.hosts.now [] fits in
+    let exact : known.borrow-append_row.new ≡ rows args.base args.count args.hosts.now (suc cur.i) =
+        grind only (cur.invariant.2, known.bounds-lo.ensures.lo, known.bounds-lo.ensures.hi,
+            known.target-2.is, known.append_row.ensures.exact, known.as_slice-ip.ensures.value,
+            known.element-hosts.is, host) in
+    (grind, grind (default_tactic), exact ∙ ap (rows args.base args.count args.hosts.now) (sym next))
 
 pub cluster-padding-returns-clause-exact {𝓁} : cluster-padding-returns-clause-exact-goal {𝓁}
 unfolding replicate

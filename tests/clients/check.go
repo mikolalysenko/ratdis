@@ -15,7 +15,7 @@ func exercise(ctx context.Context, c redis.UniversalClient) {
 	if err := c.Ping(ctx).Err(); err != nil {
 		panic(err)
 	}
-	keys := []string{"{foo}a", "{bar}b", "{foo}c", "{bar}d"}
+	keys := []string{"{foo}a", "{bar}b", "{c}c", "{bar}d"}
 	p := c.Pipeline()
 	for _, key := range keys {
 		p.Set(ctx, key, "value\r\n\x00"+key, time.Minute)
