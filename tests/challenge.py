@@ -8,6 +8,7 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("journal-inspect", "loc: cache::locate(key),", "loc: cache::locate(value),"),
     ("journal-accept", "entries[i].deadline > *floor", "false"),
     ("journal-accept", "x.cell == TIME || cache.valid_at(b)", "true"),
     # Explicit proofs discharge this loop. Name the step that needs the whole batch.
@@ -32,7 +33,7 @@ BUGS = [
     ("net-receive-io", "linux::read(fd, &mut input[used..])", "linux::read(fd, &mut input[..])"),
     ("net-shift", "input.copy_within(pos..used, 0);", ""),
     ("net-impl-Peer-prepare-io", "let n = receive(self.fd,", "let n = receive(self.fd ^ 1,"),
-    ("journal-trim", "if !policy::live(entries[i].deadline, now)", "if policy::live(entries[i].deadline, now)"),
+    ("journal-trim", "if !policy::live(entries.rows()[i].deadline, now)", "if policy::live(entries.rows()[i].deadline, now)"),
     ("journal-vacuum", "while b < cache.buckets.len() {\n        trim",
      "while b + 1 < cache.buckets.len() {\n        trim"),
     ("journal-impl-Journal-pack", "while i < entries.len() {\n            let e",
@@ -47,7 +48,15 @@ BUGS = [
      "while i + 1 < BUCKETS {\n            buckets.push"),
     ("cache-placed", "else if bucket(&e.key) != b", "else if false"),
     ("cache-placed", "e.value.len() > MAX_VALUE", "e.value.len() >= MAX_VALUE"),
-    ("cache-bucket", "h ^ (h >> 32)", "h ^ (h >> 31)"),
+    ("cache-locate", "h ^ (h >> 32)", "h ^ (h >> 31)"),
+    ("cache-locate", "(h >> 16) as u8", "(h >> 17) as u8"),
+    ("filter-control", "if deadline == u64::MAX { tag }", "if deadline > 0 { tag }"),
+    ("filter-candidate", "row.simd_eq(u8x16::splat(0))", "row.simd_eq(u8x16::splat(1))"),
+    ("filter-impl-Bucket-mask", "if now == u64::MAX { return 65535; }", ""),
+    ("filter-advance", "bits & (bits - 1)", "bits & (bits - 2)"),
+    ("filter-impl-Bucket-remove", "self.tags.copy_within(i+1.., i);", ""),
+    ("policy-install", "entries.tags[i] = filter::control(tag, deadline);", ""),
+    ("policy-erase", "entries.tags[i] = 0;", ""),
     ("cluster-index", "port < base || port > last", "port < base || port >= last"),
     ("cluster-bounds", "(i + 1) * width - 1", "(i + 1) * width - 2"),
     ("cluster-hash_input", "&key[start..end]", "key"),
@@ -118,8 +127,8 @@ BUGS = [
     ("kv-moment", "if !hit && i < entries.len()", "if hit && i < entries.len()"),
     ("kv-save", "!write || j.stage(b, i, key, value, deadline)", "true"),
     ("kv-save", "if !j.space(need)", "if !j.space(need.saturating_sub(28))"),
-    ("kv-access", "policy::install(entries, i, q.key, q.value, q.deadline);", ""),
-    ("kv-access", "resp::bulk(out, &entries[i].value);", "resp::bulk(out, &entries[i].key);"),
+    ("kv-access", "policy::install(entries, i, q.key, q.value, q.deadline, tag, hit);", ""),
+    ("kv-access", "resp::bulk(out, &entries.rows()[i].value);", "resp::bulk(out, &entries.rows()[i].key);"),
     ("kv-access", "policy::erase(entries, i);", ""),
     ("policy-extent", "if end > available {", "if end > available + 1 {"),
     ("policy-extent", "if !valid || at < HEADER", "if at < HEADER"),
@@ -131,9 +140,11 @@ BUGS = [
     ("policy-valid_bucket", "if entries.len() > WAYS {", "if entries.len() >= WAYS {"),
     ("policy-probe", "if !expired {", "if true {"),
     ("policy-probe", "e.key.as_slice() == key", "e.key.len() == key.len()"),
-    ("policy-probe", "i < WAYS {", "i <= WAYS {"),
+    ("policy-probe", "while i < limit {", "while i <= limit {"),
     ("policy-deadline", "delta = amount * 1000;", "delta = amount * 100;"),
     ("policy-install", "e.value.extend_from_slice(value);", "e.value.extend_from_slice(key);"),
+    ("policy-install", "e.value.copy_from_slice(value);", ""),
+    ("policy-install", "        if !hit {", "        if false {"),
     ("policy-erase", "Vec::new(), deadline: 0 };", "Vec::new(), deadline: 1 };"),
 ]
 

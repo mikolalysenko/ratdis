@@ -2,6 +2,7 @@
 #![dialect(Rattle)]
 use crate::cache::{self, Cache, Entry, WAYS};
 use crate::journal::{Journal, RECORD};
+use crate::filter::Bucket;
 use crate::{policy, resp};
 ghost { from native.List use get_elem? };
 
@@ -62,9 +63,10 @@ fn moment(entries: &[Entry], i: usize, hit: bool, q: &Action<'_>, now: u64, floo
 // The same proof covers volatile, standalone and quorum execution. Returning
 // the chosen index and hit lets callers use the exact lookup witness.
 #[total]
-pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
+pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8,
     q: &Action<'_>, now: u64, three: bool, out: &mut Vec<u8>) -> (usize, bool)
     requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.fingerprint q.now.key.now }
     requires request { specs.Suitable q.now now }
     ensures space {
         specs.charge log.new now ≤ specs.charge log.old now + 28 + length q.now.key.now + length q.now.value.now
@@ -108,21 +110,22 @@ pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
         (length entries.new ≤ 16) × specs.Unique entries.new 0
     }
 {
-    let (i, hit) = policy::probe(entries, q.key, now);
+    let mask = entries.mask(tag, now);
+    let (i, hit) = policy::probe(entries.rows(), q.key, now, mask);
     let set = q.deadline != 0;
     if set && i == WAYS {
         out.extend_from_slice(b"-OOM bucket full\r\n");
         return (i, hit);
     }
     if let Some(j) = log {
-        let when = moment(entries, i, hit, q, now, j.floor);
+        let when = moment(entries.rows(), i, hit, q, now, j.floor);
         if !save(log, when, set || (q.delete && hit), b, i, q.key, q.value, q.deadline) {
             out.extend_from_slice(b"-OOM journal full\r\n");
             return (i, hit);
         }
     }
     if set {
-        policy::install(entries, i, q.key, q.value, q.deadline);
+        policy::install(entries, i, q.key, q.value, q.deadline, tag, hit);
         out.extend_from_slice(b"+OK\r\n");
     } else if q.delete {
         if hit {
@@ -132,7 +135,7 @@ pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
             out.extend_from_slice(b":0\r\n");
         }
     } else if hit {
-        resp::bulk(out, &entries[i].value);
+        resp::bulk(out, &entries.rows()[i].value);
     } else if three {
         out.extend_from_slice(b"_\r\n");
     } else {
@@ -156,6 +159,6 @@ pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
             out.old out.new result.0 result.1
     }
 {
-    let b = cache::bucket(q.key);
-    access(&mut table.buckets[b], log, b, q, now, three, out)
+    let loc = cache::locate(q.key);
+    access(&mut table.buckets[loc.0], log, loc.0, loc.1, q, now, three, out)
 }

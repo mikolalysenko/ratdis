@@ -8,6 +8,7 @@ mod command;
 mod consensus;
 mod delivery;
 mod discovery;
+mod filter;
 mod frontier;
 mod journal;
 mod kv;

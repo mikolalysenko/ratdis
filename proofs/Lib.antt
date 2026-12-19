@@ -79,6 +79,11 @@ from native.List use set, take, set-eq-take-append-cons-drop, length-take, lengt
     drop_left, drop-drop, drop-append_of_le, drop-append, drop_of_length-le, length, drop
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
+from Rattle.ratdis.specs.Filter use skipped, remove_indexed
+from Rattle.ratdis.specs.Mask use first, advanced, every
+from Rattle.ratdis.crate.needs use filter-first-returns-goal, filter-advance-returns-clause-progress-goal
+from Prim.Native.Nat use min
+
 pub beyond : (n : ℕ) (xs ys : List ℕ) → length xs ≤ n →
     drop n (xs ++ ys) ≡ drop (n - length xs) ys
 beyond n xs ys below = grind only (drop-append n xs ys, drop_of_length-le xs below)
@@ -96,6 +101,22 @@ pub ruleset storage-component-default_tactic = (default_tactic, c_name)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
+
+pub ruleset filter-impl-Bucket-remove-default_tactic = (default_tactic, remove_indexed)
+pub ruleset filter-candidate-default_tactic = (default_tactic, skipped)
+pub filter-first-returns {𝓁} : filter-first-returns-goal {𝓁}
+filter-first-returns known =
+    let n = known.trailing_zeros.result in
+    let same : known.min.result ≡ min n known.args.limit = grind in
+    grind only (same, first known.args.bits known.args.limit n known.requires known.trailing_zeros.ensures.value)
+
+pub filter-advance-returns-clause-progress {𝓁} : filter-advance-returns-clause-progress-goal {𝓁}
+filter-advance-returns-clause-progress known =
+    advanced known.args.bits known.args.limit known.args.i known.rest.result known.first.result
+        known.requires.1 known.requires.2 known.rest.is known.first.ensures.value
+
+pub ruleset filter-impl-Bucket-mask-default_tactic = (default_tactic, every)
+pub ruleset policy-valid_bucket-default_tactic = (default_tactic, every)
 
 pub ruleset command-word-default_tactic = (default_tactic, ascii)
 
@@ -312,7 +333,7 @@ cluster-impl-Topology-redirect-returns-clause-append known = grind (default_tact
 pub kv-apply-returns-clause-valid {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     kv-apply-returns-clause-valid-goal {𝓁}
 kv-apply-returns-clause-valid _ known valid j es at =
-    let b = known.bucket-b.result in
+    let b = known.locate-loc.result.0 in
     let old = known.element-value.value in
     let table = known.args.table.old.buckets in
     let start = valid b old (grind) in
@@ -333,7 +354,7 @@ kv-apply-returns-clause-effect _ known =
     let key = known.args.q.now.key.now in
     let result = known.access.result in
     let bound : bucket key < length table = grind in
-    let address = known.bucket-b.ensures.value in
+    let address = known.locate-loc.ensures.value in
     let same : get_or table (bucket key) [] ≡ known.element-value.value =
         grind only (known.deref_mut.ensures.before, known.element-value.is, address, get_elem?-eq-get_or table [] bound) in
     (grind only (same, facts.selection), grind only (same, address, facts.log_delta),
@@ -561,14 +582,14 @@ pub journal-impl-Journal-snapshot-pack-requires-clause-ready {𝓁} : ⦃the-str
     journal-impl-Journal-snapshot-pack-requires-clause-ready-goal {𝓁}
 journal-impl-Journal-snapshot-pack-requires-clause-ready _ known =
     let t = known.requires.table in
-    ready known.args.cache.now.buckets known.loop-b.b known.deref-2.result.now known.args.now t.1 t.2 t.0
+    ready known.args.cache.now.buckets known.loop-b.b known.rows.result.now known.args.now t.1 t.2 t.0
         (grind (default_tactic))
 
 pub journal-impl-Journal-snapshot-io-pack-requires-clause-ready {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     journal-impl-Journal-snapshot-io-pack-requires-clause-ready-goal {𝓁}
 journal-impl-Journal-snapshot-io-pack-requires-clause-ready _ known =
     let t = known.requires.plain.table in
-    ready known.args.cache.now.buckets known.loop-b.b known.deref-2.result.now known.args.now t.1 t.2 t.0
+    ready known.args.cache.now.buckets known.loop-b.b known.rows.result.now known.args.now t.1 t.2 t.0
         (grind (default_tactic))
 
 pub journal-impl-Journal-snapshot-io-loop-b-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
@@ -594,7 +615,7 @@ journal-impl-Journal-snapshot-io-loop-b-preserved _ known =
     let cur = known.loop-b in
     let k = known.borrow-pack.new in
     let branch = known.not-then-len-ge65536 in
-    let full = packed a.fd a.self.old.tag t cur.b cur.self k known.io.old cur.io known.deref-2.result.now
+    let full = packed a.fd a.self.old.tag t cur.b cur.self k known.io.old cur.io known.rows.result.now
         known.requires.plain.table.0 (grind (default_tactic)) cur.invariant.7 known.pack.ensures.packed in
     (grind, grind, grind, grind, grind, grind, grind,
         elim branch.branch [

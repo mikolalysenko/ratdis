@@ -1,7 +1,8 @@
 -- Interpret case-insensitive command words as byte strings. The comparison
 -- routine need not allocate a normalized copy on the hot path.
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌
-from Rattle.ratdis.types use resp-Frame, kv-Action, command-Store
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.types use resp-Frame, kv-Action
 from Rattle.ratdis.specs.Store use Served
 from Rattle.ratdis.specs.Routing use Local, Moved
 from Rattle.ratdis.specs.Request use Positive, decimal

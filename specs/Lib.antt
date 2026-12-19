@@ -52,6 +52,10 @@ pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map
 pub from Map use Unique, OnlyAt
+pub mod Mask
+pub from Mask use First
+pub mod Filter
+pub from Filter use Indexed, control_tag, fingerprint
 pub mod Hash
 pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, crc32c
 
