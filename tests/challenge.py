@@ -8,6 +8,15 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("journal-impl-Journal-open", "end = verified.end();", "end = length;"),
+    ("journal-impl-Journal-open", "floor = verified.floor();", "floor = 0;"),
+    ("startup-open-io", "let end = frontier::inspect(fd, size)?;",
+     "if size < 16 || size > 1073741824 { return None; } let end = size;"),
+    ("startup-open-io", "frontier::inspect(fd, size)", "frontier::inspect(fd ^ 1, size)"),
+    ("startup-scan-io", "journal::replay(fd, cache, scratch, base, end,",
+     "journal::replay(fd, cache, scratch, base, 16,"),
+    ("startup-scan-io", "if !tag(fd, base, count, owner) { return None; }", ""),
+    ("startup-tag-io", "linux::pread64(fd, &mut bytes, base)", "linux::pread64(fd, &mut bytes, 0)"),
     ("voter-impl-Voter-append-io", "vote::record(peer, file, self.id, next, body)", "vote::SENT"),
     ("voter-impl-Voter-append-io", "rpc::pull(peer, body)", "rpc::pull(peer ^ 1, body)"),
     ("voter-impl-Voter-append-io", "journal::crc(body) != request.checksum", "false"),

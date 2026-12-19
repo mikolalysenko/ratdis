@@ -2,6 +2,12 @@
 
 Use a private 0700 directory on a local filesystem that supports user extended attributes, advisory locks, atomic rename, crash-atomic xattr updates and durable file and directory sync. Keep its ancestors stable and reserve enough space for two generations per process. The maximum logical journal length is 1 GiB. A voter adds a 60-byte header. Network and userspace mounts with known incompatible filesystem types are refused. The type check alone cannot establish persistence. A memory-backed mount is useful only for testing.
 
+## Selecting the recovery prefix
+
+[The restart reader](../src/startup.rt) requests the committed boundary for the recorded file size. It reads the 16-byte signature with `pread64` at offset zero for a standalone owner or 60 for a voter. It then replays through that exact boundary. The private `Origin` value carries the end and reconstructed time floor together. A non-initializing `Journal::open` must return the corresponding end and floor. The size from file metadata bounds the boundary and detects an uncommitted tail.
+
+[The IO specification](../specs/Startup.antt) ties a successful reopen to those reads. The replay argument assumes stable positional reads on an exclusively held descriptor. If media damage prevents a read, the process may refuse startup. A voter also checks that the boundary includes its installed snapshot.
+
 ## Commit order
 
 The standalone log and each voter's accepted log have a mandatory inode attribute named `user.ratdis.frontier`. Its 16 bytes contain `RDEND001`, a little-endian u32 **exclusive** journal end including the 16-byte signature, and a little-endian CRC32C of the first 12 bytes. The voter's 60-byte header is outside this offset. Read barriers leave it unchanged. Metadata follows the inode when a fresh snapshot replaces an old generation.

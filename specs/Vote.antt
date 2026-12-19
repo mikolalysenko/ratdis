@@ -98,4 +98,4 @@ pub append_step : (v w : voter-Voter) (m : replication-Message) (leader : ℕ) �
     Permitted v m → w.promise ≡ v.promise → w.point ≡ destination v m →
     step (state v leader) (state w leader)
 append_step v w m leader allowed same advanced =
-    inr (inl (grind only same, refl, grind only (same, advanced), grind only (allowed, advanced)))
+    inr (inl (grind only same, refl, grind only (allowed, same, advanced), grind only (allowed, advanced)))

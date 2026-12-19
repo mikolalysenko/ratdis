@@ -98,10 +98,11 @@ impl Voter {
             return Err(rpc::invalid());
         }
         let length = len - rpc::HEADER;
-        let end = frontier::read(&file, length)?;
-        if end < point.bytes || (end < length && offline && !recover) { return Err(rpc::invalid()); }
         let mut cache = Cache::new();
-        let floor = journal::validate(&mut file, &mut cache, rpc::HEADER, end, id.count, id.owner)?;
+        let origin = journal::recover_file(&file, &mut cache, rpc::HEADER, length, id.count, id.owner)?;
+        let end = origin.end();
+        let floor = origin.floor();
+        if end < point.bytes || (end < length && offline && !recover) { return Err(rpc::invalid()); }
         point.bytes = end;
         if !offline || recover {
             dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;

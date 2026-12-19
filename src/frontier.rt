@@ -80,7 +80,7 @@ pub fn stamp(file: &File, end: usize) -> io::Result<()> {
 
 #[never_panics]
 #[unconfined]
-fn inspect(fd: u32, size: usize) -> Option<usize>
+pub(crate) fn inspect(fd: u32, size: usize) -> Option<usize>
     ensures length_bound {
         elim result [
             Some end ↦ (16 ≤ end) × (end ≤ size) × (size ≤ 1073741824)
@@ -93,18 +93,6 @@ fn inspect(fd: u32, size: usize) -> Option<usize>
     let mut data = [0u8; SIZE];
     if linux::fgetxattr(fd, NAME, &mut data) != SIZE as isize { return None; }
     decode(&data, size)
-}
-
-#[unconfined]
-pub fn read(file: &File, size: usize) -> io::Result<usize>
-    ensures length_bound {
-        elim result [
-            Ok end ↦ (16 ≤ end) × (end ≤ size) × (size ≤ 1073741824)
-          | Err _ ↦ ⊤
-        ]
-    }
-{
-    inspect(file.as_raw_fd() as u32, size).ok_or(invalid())
 }
 
 #[never_panics]

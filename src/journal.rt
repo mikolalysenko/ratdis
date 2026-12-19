@@ -6,7 +6,8 @@ use crate::policy::{self, Extent};
 use crate::storage::Directory;
 use std::fs::File;
 use std::os::fd::AsRawFd;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
+use crate::startup::{self, Origin};
 use crate::frontier;
 
 pub const LIMIT: usize = 1 << 30;
@@ -189,12 +190,17 @@ fn vacuum(cache: &mut Cache, now: u64)
 
 impl Journal {
     #[unconfined]
-    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self>
+    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<(Self, Option<Origin>)>
         requires empty { specs.Empty cache.old.buckets }
         ensures valid {
             elim result [
-                Ok log ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
-                    × (log.pending ≡ []) × (init ≡ true → log.synced ≡ 16)
+                Ok pair ↦ let log = pair.0 in (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+                    × (log.pending ≡ []) × (log.leader ≡ None)
+                    × elim pair.1 [
+                        None ↦ (init ≡ true) × (log.synced ≡ 16) × (log.floor ≡ 0)
+                      | Some origin ↦ (init ≡ false) × (log.synced ≡ origin.end)
+                            × (log.floor ≡ origin.floor) × (16 ≤ origin.end) × (origin.end ≤ 1073741824)
+                    ]
               | Err _ ↦ ⊤
             ]
         }
@@ -208,18 +214,22 @@ impl Journal {
         let tag = signature(count, owner);
         let end;
         let floor;
+        let origin;
         // Creation is explicit and exclusive. A restart must never turn a
         // missing volume or a truncated signature into a new empty cache.
         if init {
             file.write_all(&tag)?;
             end = HEADER;
             floor = 0;
+            origin = None;
             frontier::stamp(&file, end)?;
             file.sync_all()?;
             dir.sync()?;
         } else {
-            end = frontier::read(&file, length)?;
-            floor = validate(&mut file, cache, 0, end, count, owner)?;
+            let verified = recover_file(&file, cache, 0, length, count, owner)?;
+            end = verified.end();
+            floor = verified.floor();
+            origin = Some(verified);
             if end < length {
                 if offline && !recover { return Err(io::Error::new(ErrorKind::InvalidData, "uncommitted journal tail")); }
                 let _ = writeln!(io::stderr(), "ratdis: discarding uncommitted journal tail at byte {end}");
@@ -231,8 +241,8 @@ impl Journal {
             file = frontier::renew(&dir, &mut file, 0, end, "ratdis.wal.next", "ratdis.wal")?;
             if recover { dir.clear_failure()?; }
         }
-        Ok(Self { fd: file.as_raw_fd() as u32, file, floor, synced: end, pending: Vec::new(), dir, tag,
-            compact, threshold: compact, compactions: 0, leader: None })
+        Ok((Self { fd: file.as_raw_fd() as u32, file, floor, synced: end, pending: Vec::new(), dir, tag,
+            compact, threshold: compact, compactions: 0, leader: None }, origin))
     }
 
     // Offset, physical position, expiry (zero for DEL), two lengths, payload
@@ -620,6 +630,30 @@ impl Journal {
     }
 }
 
+// A sealed origin binds the recovered clock and length to the same
+// successful boundary read. The table must also pass the global check.
+#[unconfined]
+pub fn recover_file(file: &File, cache: &mut Cache, base: usize, size: usize, count: u8, owner: u8)
+    -> io::Result<Origin>
+    requires empty { specs.Empty cache.old.buckets }
+    ensures valid {
+        elim result [
+            Ok src ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+                × (16 ≤ src.end) × (src.end ≤ size) × (size ≤ 1073741824)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if base > 60 { return Err(invalid()); }
+    let mut scratch = vec![0u8; 65536];
+    let origin = startup::open(file.as_raw_fd() as u32, cache, &mut scratch, base, size, count, owner)
+        .ok_or(invalid())?;
+    if !cache.valid() {
+        return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
+    }
+    Ok(origin)
+}
+
 #[unconfined]
 pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, count: u8, owner: u8) -> io::Result<u64>
     requires empty { specs.Empty cache.old.buckets }
@@ -631,11 +665,8 @@ pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, cou
     }
 {
     if base > 60 || end < HEADER || end > LIMIT { return Err(invalid()); }
-    let mut actual = [0u8; HEADER];
-    file.read_exact(&mut actual)?;
-    if actual != signature(count, owner) { return Err(invalid()); }
     let mut scratch = vec![0u8; 65536];
-    let floor = replay(file.as_raw_fd() as u32, cache, &mut scratch, base, end, count, owner)
+    let floor = startup::scan(file.as_raw_fd() as u32, cache, &mut scratch, base, end, count, owner)
         .ok_or(invalid())?;
     if !cache.valid() {
         return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
@@ -645,7 +676,7 @@ pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, cou
 
 #[never_panics]
 #[unconfined]
-fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
+pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
     end: usize, count: u8, owner: u8) -> Option<u64>
     requires { (base ≤ 60) × (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
     always io { specs.Own (specs.Asked fd base end) io.log }
