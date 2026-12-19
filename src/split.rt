@@ -48,7 +48,7 @@ fn owner(p: &Plan, k: usize, j: usize) -> u16
 #[total]
 fn route(p: &Plan, e: &Entry) -> Option<u16>
     requires valid { (specs.valid p.now.input ≡ true) × (specs.valid p.now.count ≡ true) }
-    ensures accepted { specs.Eligible p.now e.now → result ≢ None }
+    ensures accepted { specs.SplitEligible p.now e.now → result ≢ None }
     ensures target {
         elim result [
             Some id ↦ specs.Routed p.now e.now id
