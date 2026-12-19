@@ -15,6 +15,7 @@ import time
 
 from fleet import SLOTS, emit, image, prefixes, require
 from test_cluster import free_range, moved
+from test_journal import FRONTIER, boundary
 from test_wide import slot_map
 from wire import Client, Error, frame, running
 
@@ -183,6 +184,34 @@ class Owners:
              stop_to_ready_ms=round(elapsed, 3), preexisting_bytes=before[0],
              appended_bytes=after[0] - before[0])
 
+    def restart_again(self, i, cpu):
+        proc = self.process[i]
+        proc.kill()
+        require(proc.wait(timeout=10) == -signal.SIGKILL, "replacement owner failed to exit")
+        self.cleanup[i].close()
+        path = self.paths[i]
+        wal = path / "ratdis.wal"
+        # Model an incomplete next append after all survivor commits.
+        # Restrict fault injection to this stopped owner's temporary WAL.
+        with ExitStack() as stack:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = image(path)
+            tail = b"\0\xfftorn"
+            with wal.open("ab") as file:
+                file.write(tail)
+                file.flush()
+                os.fsync(file.fileno())
+        reject(self.args(i))
+        raw = wal.read_bytes()
+        require(sha256(raw[:before[0]]).hexdigest() == before[1] and raw[before[0]:] == tail
+                and os.getxattr(wal, FRONTIER) == boundary(before[0]), "offline check altered the WAL")
+        self.launch(i, cpu, False)
+        require(image(path) == before, "restart did not isolate the committed prefix")
+        self.check(i)
+        emit("restart", owner=i, stop="SIGKILL", committed_bytes=before[0], discarded_bytes=len(tail))
+
     def report(self):
         cpus = [next(iter(os.sched_getaffinity(self.process[i].pid))) for i in range(self.n)]
         for i in range(self.n):
@@ -219,6 +248,7 @@ def main():
                 sig = signal.SIGTERM if changes % 2 == 0 else signal.SIGKILL
                 owners.relocate(i, cpu, sig)
                 changes += 1
+        owners.restart_again(0, options.cpus[1])
         owners.report()
 
 
