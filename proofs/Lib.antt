@@ -1,6 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use collections-cmp_bytes-returns-then-a-b-goal, collections-cmp_bytes-returns-then-a-b-2-goal
 from Rattle.ratdis.specs.Handles use handles, retain_fd, stable as handles_stable, rearmed
 from Rattle.ratdis.crate.needs use net-serve-loop-j-3-init-goal, net-serve-loop-j-3-preserved-goal,
     net-visit-returns-else-peers-clause-sockets-goal, net-resolve-returns-else-peers-clause-sockets-goal,
@@ -2860,3 +2861,34 @@ auth-round-io-returns known =
           subst (λ cmd. AuthOffered s.c ch.c (address s.id 2) cmd known.args.batch.now known.submit-y.io known.submit-z.io known.submit-z.result)
               known.header-command.ensures.value known.submit-z.ensures.io,
           ca, cb, cc)) }
+
+pub ruleset collections-write_u16-default_tactic = (default_tactic, append_assoc)
+pub ruleset collections-write_u64-default_tactic = (default_tactic, append_assoc)
+pub ruleset collections-write_header-default_tactic = (default_tactic, append_assoc)
+pub ruleset collections-write_blob-default_tactic = (default_tactic, append_assoc, length-append, with_exact_clones)
+pub ruleset collections-encode_hash-default_tactic = (default_tactic, append_assoc, length-append)
+pub ruleset collections-encode_list-default_tactic = (default_tactic, append_assoc, length-append)
+pub ruleset collections-encode_set-default_tactic = (default_tactic, append_assoc, length-append)
+pub ruleset collections-encode_zset-default_tactic = (default_tactic, append_assoc, length-append)
+pub ruleset collections-cmp_bytes-default_tactic = (default_tactic, get_elem?-eq-get_or)
+pub ruleset collections-positive_dec-default_tactic = (default_tactic, prefix_value, grows)
+
+pub collections-cmp_bytes-returns-then-a-b {𝓁} : collections-cmp_bytes-returns-then-a-b-goal {𝓁}
+collections-cmp_bytes-returns-then-a-b known =
+    let k = known.loop-i.i in
+    let la = known.check_bound.ensures.value in
+    let lb = known.check_bound-2.ensures.value in
+    let ga = get_elem?-eq-get_or known.args.a.now 0 {n = k} la in
+    let gb = get_elem?-eq-get_or known.args.b.now 0 {n = k} lb in
+    inl (refl, inl (k, la, lb, known.loop-i.invariant.1,
+        grind only (known.element-a.is, known.element-b.is, known.if-a-b.is, ga, gb)))
+
+pub collections-cmp_bytes-returns-then-a-b-2 {𝓁} : collections-cmp_bytes-returns-then-a-b-2-goal {𝓁}
+collections-cmp_bytes-returns-then-a-b-2 known =
+    let k = known.loop-i.i in
+    let la = known.check_bound.ensures.value in
+    let lb = known.check_bound-2.ensures.value in
+    let ga = get_elem?-eq-get_or known.args.a.now 0 {n = k} la in
+    let gb = get_elem?-eq-get_or known.args.b.now 0 {n = k} lb in
+    inr (inr (refl, inl (k, la, lb, known.loop-i.invariant.1,
+        grind only (known.element-a.is, known.element-b.is, known.if-a-b-2.is, ga, gb))))

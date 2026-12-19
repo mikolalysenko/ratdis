@@ -22,6 +22,16 @@ from Rattle.ratdis.crate.given use options-given
 from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
     siphash-siphash24-given, siphash-check_vectors-given, parse_hex_u64-given, parse_hex_bytes-given,
+    collections-cmp_bytes-given, collections-positive_dec-given, collections-format_score-given,
+    collections-encode_hash-given, collections-decode_hash-given, collections-find_field-given,
+    collections-hset-given, collections-hdel-given, collections-hmget-given,
+    collections-encode_list-given, collections-decode_list-given, collections-lpush-given,
+    collections-rpush-given, collections-lrange-given,
+    collections-encode_set-given, collections-decode_set-given, collections-find_member-given,
+    collections-sadd-given, collections-srem-given,
+    collections-has_zmember-given, collections-encode_zset-given, collections-decode_zset-given,
+    collections-zset_insert_pos-given, collections-zadd-given, collections-zrem-given,
+    collections-zrange-given,
     cluster-impl-Topology-new-given, cluster-impl-Topology-append_nodes-given, cluster-impl-Topology-append_shards-given, command-live_count-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
     setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-format_int-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
@@ -32,7 +42,7 @@ from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.crate.given use filter-refresh-given
 from Rattle.ratdis.specs.Filter use Tracked
-from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init
+from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init, BytesEqPrefix
 from Prim.Native.Nat use ◌^◌, ◌/◌, ◌%◌
 from std.List use ◌++◌
 from std.Bool use cond
@@ -699,4 +709,181 @@ abbrev pub parse_hex_bytes {𝓁} : parse_hex_bytes-given {𝓁, _}
 parse_hex_bytes = record {
   loop-i = λ now. (now.i ≤ length now.bytes.now) × (now.i % 2 ≡ 0);
   loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub collections-cmp_bytes {𝓁} : collections-cmp_bytes-given {𝓁, _}
+collections-cmp_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ now.limit) × BytesEqPrefix now.a.now now.b.now now.i;
+  loop-i-measure = λ now. now.limit - now.i;
+}
+
+abbrev pub collections-positive_dec {𝓁} : collections-positive_dec-given {𝓁, _}
+collections-positive_dec = record {
+  loop-i = λ now.
+    (now.i ≤ length now.text.now) × (length now.text.now ≤ 19)
+    × Digits now.text.now 0 now.i now.val;
+  loop-i-measure = λ now. 19 - now.i;
+}
+
+abbrev pub collections-format_score {𝓁} : collections-format_score-given {𝓁, _}
+collections-format_score = record {
+  loop-v = λ now. (now.count ≤ 20) × (length now.digits ≡ 20) × (length now.out ≤ 1);
+  loop-v-measure = λ now. 20 - now.count;
+  loop-j = λ now. (now.j ≤ 20) × (length now.digits ≡ 20) × (length now.out + now.j ≤ 21);
+  loop-j-measure = λ now. now.j;
+}
+
+abbrev pub collections-encode_hash {𝓁} : collections-encode_hash-given {𝓁, _}
+collections-encode_hash = record {
+  loop-i = λ now.
+    (now.i ≤ length now.entries.now)
+    × (4 ≤ length now.out) × (length now.out ≤ 4096)
+    × (get_elem? now.out 0 ≡ Some 1) × (get_elem? now.out 1 ≡ Some 1);
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub collections-decode_hash {𝓁} : collections-decode_hash-given {𝓁, _}
+collections-decode_hash = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (now.pos ≤ length now.bytes.now) × (length now.entries ≡ now.i);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub collections-find_field {𝓁} : collections-find_field-given {𝓁, _}
+collections-find_field = record {
+  loop-i = λ now. now.i ≤ length now.entries.now;
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub collections-hset {𝓁} : collections-hset-given {𝓁, _}
+collections-hset = record {
+  loop-i = λ now. (now.i ≤ length now.pairs.now) × (now.added ≤ now.i);
+  loop-i-measure = λ now. length now.pairs - now.i;
+}
+
+abbrev pub collections-hdel {𝓁} : collections-hdel-given {𝓁, _}
+collections-hdel = record {
+  loop-i = λ now. (now.i ≤ length now.fields.now) × (now.removed ≤ now.i);
+  loop-i-measure = λ now. length now.fields - now.i;
+}
+
+abbrev pub collections-hmget {𝓁} : collections-hmget-given {𝓁, _}
+collections-hmget = record {
+  loop-i = λ now. now.i ≤ length now.fields.now;
+  loop-i-measure = λ now. length now.fields - now.i;
+}
+
+abbrev pub collections-encode_list {𝓁} : collections-encode_list-given {𝓁, _}
+collections-encode_list = record {
+  loop-i = λ now.
+    (now.i ≤ length now.items.now)
+    × (4 ≤ length now.out) × (length now.out ≤ 4096)
+    × (get_elem? now.out 0 ≡ Some 2) × (get_elem? now.out 1 ≡ Some 1);
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub collections-decode_list {𝓁} : collections-decode_list-given {𝓁, _}
+collections-decode_list = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (now.pos ≤ length now.bytes.now) × (length now.items ≡ now.i);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub collections-lpush {𝓁} : collections-lpush-given {𝓁, _}
+collections-lpush = record {
+  loop-i = λ now. now.i ≤ length now.items.now;
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub collections-rpush {𝓁} : collections-rpush-given {𝓁, _}
+collections-rpush = record {
+  loop-i = λ now. now.i ≤ length now.items.now;
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub collections-lrange {𝓁} : collections-lrange-given {𝓁, _}
+collections-lrange = record {
+  loop-i = λ now. (now.i ≤ now.hi) × (now.hi ≤ length now.list);
+  loop-i-measure = λ now. now.hi - now.i;
+}
+
+abbrev pub collections-encode_set {𝓁} : collections-encode_set-given {𝓁, _}
+collections-encode_set = record {
+  loop-i = λ now.
+    (now.i ≤ length now.members.now)
+    × (4 ≤ length now.out) × (length now.out ≤ 4096)
+    × (get_elem? now.out 0 ≡ Some 3) × (get_elem? now.out 1 ≡ Some 1);
+  loop-i-measure = λ now. length now.members - now.i;
+}
+
+abbrev pub collections-decode_set {𝓁} : collections-decode_set-given {𝓁, _}
+collections-decode_set = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (now.pos ≤ length now.bytes.now) × (length now.members ≡ now.i);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub collections-find_member {𝓁} : collections-find_member-given {𝓁, _}
+collections-find_member = record {
+  loop-i = λ now. now.i ≤ length now.members.now;
+  loop-i-measure = λ now. length now.members - now.i;
+}
+
+abbrev pub collections-sadd {𝓁} : collections-sadd-given {𝓁, _}
+collections-sadd = record {
+  loop-i = λ now. (now.i ≤ length now.items.now) × (now.added ≤ now.i);
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub collections-srem {𝓁} : collections-srem-given {𝓁, _}
+collections-srem = record {
+  loop-i = λ now. (now.i ≤ length now.items.now) × (now.removed ≤ now.i);
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub collections-has_zmember {𝓁} : collections-has_zmember-given {𝓁, _}
+collections-has_zmember = record {
+  loop-i = λ now. now.i ≤ length now.entries.now;
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub collections-encode_zset {𝓁} : collections-encode_zset-given {𝓁, _}
+collections-encode_zset = record {
+  loop-i = λ now.
+    (now.i ≤ length now.entries.now)
+    × (4 ≤ length now.out) × (length now.out ≤ 4096)
+    × (get_elem? now.out 0 ≡ Some 4) × (get_elem? now.out 1 ≡ Some 1);
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub collections-decode_zset {𝓁} : collections-decode_zset-given {𝓁, _}
+collections-decode_zset = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (now.pos ≤ length now.bytes.now) × (length now.entries ≡ now.i);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub collections-zset_insert_pos {𝓁} : collections-zset_insert_pos-given {𝓁, _}
+collections-zset_insert_pos = record {
+  loop-i = λ now. now.i ≤ length now.entries.now;
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub collections-zadd {𝓁} : collections-zadd-given {𝓁, _}
+collections-zadd = record {
+  loop-i = λ now. (now.i ≤ length now.items.now) × (now.added ≤ now.i);
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub collections-zrem {𝓁} : collections-zrem-given {𝓁, _}
+collections-zrem = record {
+  loop-i = λ now. (now.i ≤ length now.items.now) × (now.removed ≤ now.i);
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub collections-zrange {𝓁} : collections-zrange-given {𝓁, _}
+collections-zrange = record {
+  loop-i = λ now. (now.i ≤ now.hi) × (now.hi ≤ length now.entries);
+  loop-i-measure = λ now. now.hi - now.i;
 }

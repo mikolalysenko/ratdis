@@ -1,0 +1,337 @@
+-- Pure specification for the bounded, canonical tagged Redis collection codecs
+-- and total operations (`src/collections.rt`).
+-- Format: byte 0 = tag (1=Hash, 2=List, 3=Set, 4=ZSet), byte 1 = version (1),
+-- bytes 2..4 = element count (u16 LE). Total encoded size is bounded by 4096.
+-- Sorted Set scores are exact signed 64-bit integers mapped bijectively and
+-- order-preservingly onto u64 (sign_bias - mag for negative, sign_bias + mag
+-- for non-negative), NOT IEEE-754 f64.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use collections-Error, collections-Score, collections-Field, collections-ZEntry
+from Rattle.ratdis.specs.View use valid_int, add_int, parse_signed, of_signed, is_positive
+from Rattle.ratdis.specs.Request use decimal
+from RattleGenerated.Prelude use Some, None, Option, Ok, Err, Result, ⊤
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or, get_elem?, drop, take, length-append
+from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌↔◌, ◌⊎◌
+from std.Path use ◌≡◌, refl
+
+abbrev pub max_value : ℕ
+max_value = 4096
+
+abbrev pub header_len : ℕ
+header_len = 4
+
+abbrev pub tag_hash : ℕ
+tag_hash = 1
+
+abbrev pub tag_list : ℕ
+tag_list = 2
+
+abbrev pub tag_set : ℕ
+tag_set = 3
+
+abbrev pub tag_zset : ℕ
+tag_zset = 4
+
+abbrev pub coll_version : ℕ
+coll_version = 1
+
+abbrev pub sign_bias : ℕ
+sign_bias = 9223372036854775808
+
+abbrev pub i64_max : ℕ
+i64_max = 9223372036854775807
+
+abbrev pub u64_limit : ℕ
+u64_limit = 18446744073709551616
+
+abbrev pub valid_tag : ℕ → Bool
+valid_tag t = leb 1 t && leb t 4
+
+abbrev pub u16_le : ℕ → List ℕ
+u16_le n = [ n % 256, (n / 256) % 256 ]
+
+abbrev pub read_u16 : List ℕ → ℕ → ℕ
+read_u16 bs at = get_or bs at 0 + get_or bs (at + 1) 0 * 256
+
+abbrev pub u64_le : ℕ → List ℕ
+u64_le n = [
+    n % 256,
+    (n / 256) % 256,
+    (n / 65536) % 256,
+    (n / 16777216) % 256,
+    (n / 4294967296) % 256,
+    (n / 1099511627776) % 256,
+    (n / 281474976710656) % 256,
+    (n / 72057594037927936) % 256
+]
+
+abbrev pub read_u64 : List ℕ → ℕ → ℕ
+read_u64 bs at =
+    get_or bs at 0
+    + get_or bs (at + 1) 0 * 256
+    + get_or bs (at + 2) 0 * 65536
+    + get_or bs (at + 3) 0 * 16777216
+    + get_or bs (at + 4) 0 * 4294967296
+    + get_or bs (at + 5) 0 * 1099511627776
+    + get_or bs (at + 6) 0 * 281474976710656
+    + get_or bs (at + 7) 0 * 72057594037927936
+
+pub u16_roundtrip : (n : ℕ) → n < 65536 → read_u16 (u16_le n) 0 ≡ n
+u16_roundtrip n small = grind only small
+
+pub u64_roundtrip : (n : ℕ) → n < u64_limit → read_u64 (u64_le n) 0 ≡ n
+u64_roundtrip n small = grind only small
+
+abbrev pub value_tag : List ℕ → Option ℕ
+value_tag bs =
+    cond (leb 2 (length bs) && valid_tag (get_or bs 0 0) && eqb (get_or bs 1 0) coll_version)
+        (Some (get_or bs 0 0))
+        None
+
+abbrev pub header : ℕ → ℕ → List ℕ
+header tag count = [ tag, coll_version ] ++ u16_le count
+
+abbrev pub HeaderOk : List ℕ → ℕ → ℕ → Type 0
+HeaderOk bs tag count =
+    (header_len ≤ length bs)
+    × (length bs ≤ max_value)
+    × (get_elem? bs 0 ≡ Some tag)
+    × (get_elem? bs 1 ≡ Some coll_version)
+    × (valid_tag tag ≡ true)
+    × (count ≡ read_u16 bs 2)
+    × (count ≤ (length bs - header_len) / 2)
+
+abbrev pub check_header : List ℕ → ℕ → Result ℕ collections-Error
+check_header bs tag =
+    cond (ltb max_value (length bs))
+        (Err collections-Error.TooLarge)
+        (cond (ltb (length bs) header_len)
+            (Err collections-Error.Malformed)
+            (cond (not (valid_tag (get_or bs 0 0)))
+                (Err collections-Error.Malformed)
+                (cond (not (eqb (get_or bs 1 0) coll_version))
+                    (Err collections-Error.Malformed)
+                    (cond (not (eqb (get_or bs 0 0) tag))
+                        (Err collections-Error.WrongType)
+                        (let count = read_u16 bs 2 in
+                         cond (ltb ((length bs - header_len) / 2) count)
+                             (Err collections-Error.Malformed)
+                             (Ok count))))))
+
+abbrev pub blob : List ℕ → List ℕ
+blob xs = u16_le (length xs) ++ xs
+
+abbrev pub score_key : Bool → ℕ → ℕ
+score_key neg mag = cond neg (sign_bias - mag) (sign_bias + mag)
+
+abbrev pub score_from_key : ℕ → Bool × ℕ
+score_from_key k = cond (ltb k sign_bias) (true, sign_bias - k) (false, k - sign_bias)
+
+abbrev pub valid_score : collections-Score → Type 0
+valid_score s = valid_int s.neg s.mag
+
+abbrev pub score_lt : collections-Score → collections-Score → Bool
+score_lt a b = ltb (score_key a.neg a.mag) (score_key b.neg b.mag)
+
+pub score_roundtrip : (neg : Bool) (mag : ℕ) →
+    valid_int neg mag → score_from_key (score_key neg mag) ≡ (neg, mag)
+score_roundtrip neg mag ok = grind only ok
+
+pub score_key_roundtrip : (k : ℕ) →
+    k < u64_limit →
+    let p = score_from_key k in
+    score_key p.0 p.1 ≡ k
+score_key_roundtrip k small = grind only small
+
+pub score_key_valid : (k : ℕ) →
+    k < u64_limit →
+    let p = score_from_key k in
+    valid_int p.0 p.1
+score_key_valid k small = grind only small
+
+pub score_lt_irrefl : (s : collections-Score) → score_lt s s ≡ false
+score_lt_irrefl s = grind
+
+pub score_lt_trans : (a b c : collections-Score) →
+    score_lt a b ≡ true → score_lt b c ≡ true → score_lt a c ≡ true
+score_lt_trans a b c h1 h2 = grind only (h1, h2)
+
+-- Lexicographic byte comparison: 0 = lt, 1 = eq, 2 = gt.
+abbrev pub bytes_cmp : List ℕ → List ℕ → ℕ
+bytes_cmp [] [] = 1
+bytes_cmp [] (_ ∷ _) = 0
+bytes_cmp (_ ∷ _) [] = 2
+bytes_cmp (a ∷ rest_a) (b ∷ rest_b) = cond (ltb a b) 0 (cond (ltb b a) 2 (bytes_cmp rest_a rest_b))
+
+abbrev pub BytesEqPrefix : List ℕ → List ℕ → ℕ → Type 0
+BytesEqPrefix a b k = (i : ℕ) → i < k → get_elem? a i ≡ get_elem? b i
+
+abbrev pub BytesCmpSpec : List ℕ → List ℕ → ℕ → Type 0
+BytesCmpSpec a b r =
+    ((r ≡ 0) × (((k : ℕ) × (k < length a) × (k < length b) × BytesEqPrefix a b k × (get_or a k 0 < get_or b k 0))
+                ⊎ ((length a < length b) × BytesEqPrefix a b (length a))))
+    ⊎ ((r ≡ 1) × (length a ≡ length b) × BytesEqPrefix a b (length a))
+    ⊎ ((r ≡ 2) × (((k : ℕ) × (k < length a) × (k < length b) × BytesEqPrefix a b k × (get_or b k 0 < get_or a k 0))
+                ⊎ ((length b < length a) × BytesEqPrefix a b (length b))))
+
+pub bytes_cmp_refl : (a : List ℕ) → bytes_cmp a a ≡ 1
+bytes_cmp_refl [] = refl
+bytes_cmp_refl (x ∷ xs) = grind only (bytes_cmp_refl xs)
+
+pub bytes_cmp_eq_iff : (a b : List ℕ) → (bytes_cmp a b ≡ 1) ↔ (a ≡ b)
+bytes_cmp_eq_iff [] [] = (λ _. refl, λ _. refl)
+bytes_cmp_eq_iff [] (_ ∷ _) = (λ h. absurd (grind only h), λ h. absurd (grind only h))
+bytes_cmp_eq_iff (_ ∷ _) [] = (λ h. absurd (grind only h), λ h. absurd (grind only h))
+bytes_cmp_eq_iff (x ∷ xs) (y ∷ ys) =
+    let ih = bytes_cmp_eq_iff xs ys in
+    (λ h. grind only (h, ih.0), λ h. grind only (h, ih.1))
+
+pub bytes_cmp_spec_eq_len : (a b : List ℕ) → BytesCmpSpec a b 1 → length a ≡ length b
+bytes_cmp_spec_eq_len a b h = grind only h
+
+pub bytes_cmp_spec_lt_ne : (a b : List ℕ) → BytesCmpSpec a b 0 → (a ≡ b → ⊥)
+bytes_cmp_spec_lt_ne a b h eq = grind only (h, eq)
+
+-- Strict ascending order on byte lists (guarantees both sortedness and uniqueness).
+abbrev pub StrictSortedBytes : List (List ℕ) → Type 0
+StrictSortedBytes [] = ⊤
+StrictSortedBytes [ _ ] = ⊤
+StrictSortedBytes (a ∷ b ∷ rest) = (bytes_cmp a b ≡ 0) × StrictSortedBytes (b ∷ rest)
+
+abbrev pub StrictSortedFields : List collections-Field → Type 0
+StrictSortedFields [] = ⊤
+StrictSortedFields [ _ ] = ⊤
+StrictSortedFields (a ∷ b ∷ rest) = (bytes_cmp a.key b.key ≡ 0) × StrictSortedFields (b ∷ rest)
+
+abbrev pub zentry_lt : collections-ZEntry → collections-ZEntry → Bool
+zentry_lt a b =
+    let ka = score_key a.score.neg a.score.mag in
+    let kb = score_key b.score.neg b.score.mag in
+    ltb ka kb || (eqb ka kb && eqb (bytes_cmp a.member b.member) 0)
+
+abbrev pub StrictSortedZ : List collections-ZEntry → Type 0
+StrictSortedZ [] = ⊤
+StrictSortedZ [ _ ] = ⊤
+StrictSortedZ (a ∷ b ∷ rest) = (zentry_lt a b ≡ true) × StrictSortedZ (b ∷ rest)
+
+abbrev pub member_absent : List ℕ → List collections-ZEntry → Bool
+member_absent _ [] = true
+member_absent m (e ∷ es) = not (eqb (bytes_cmp m e.member) 1) && member_absent m es
+
+abbrev pub UniqueZMembers : List collections-ZEntry → Type 0
+UniqueZMembers [] = ⊤
+UniqueZMembers (e ∷ es) = (member_absent e.member es ≡ true) × UniqueZMembers es
+
+-- Pure mathematical encoders for all 4 collection types.
+abbrev pub enc_list_body : List (List ℕ) → List ℕ
+enc_list_body [] = []
+enc_list_body (x ∷ xs) = blob x ++ enc_list_body xs
+
+abbrev pub enc_list : List (List ℕ) → List ℕ
+enc_list xs = header tag_list (length xs) ++ enc_list_body xs
+
+abbrev pub enc_set_body : List (List ℕ) → List ℕ
+enc_set_body [] = []
+enc_set_body (x ∷ xs) = blob x ++ enc_set_body xs
+
+abbrev pub enc_set : List (List ℕ) → List ℕ
+enc_set xs = header tag_set (length xs) ++ enc_set_body xs
+
+abbrev pub enc_hash_body : List collections-Field → List ℕ
+enc_hash_body [] = []
+enc_hash_body (f ∷ fs) = blob f.key ++ blob f.value ++ enc_hash_body fs
+
+abbrev pub enc_hash : List collections-Field → List ℕ
+enc_hash fs = header tag_hash (length fs) ++ enc_hash_body fs
+
+abbrev pub enc_zset_body : List collections-ZEntry → List ℕ
+enc_zset_body [] = []
+enc_zset_body (e ∷ es) = u64_le (score_key e.score.neg e.score.mag) ++ blob e.member ++ enc_zset_body es
+
+abbrev pub enc_zset : List collections-ZEntry → List ℕ
+enc_zset es = header tag_zset (length es) ++ enc_zset_body es
+
+-- Pure mathematical decoders (used for round-trip proofs in AnTT).
+abbrev pub dec_blob : List ℕ → Option (List ℕ × List ℕ)
+dec_blob bs =
+    cond (ltb (length bs) 2) None
+        (let n = read_u16 bs 0 in
+         let rest = drop 2 bs in
+         cond (ltb (length rest) n) None (Some (take n rest, drop n rest)))
+
+-- Exact Redis 8.12.2 range clamping for LRANGE and ZRANGE.
+-- Unlike GETRANGE, a negative stop below -len always yields an empty range.
+abbrev pub coll_range_bounds : ℕ → Bool → ℕ → Bool → ℕ → ℕ × ℕ
+coll_range_bounds len sn sm en em =
+    cond (eqb len 0 || (en && ltb len em) || (not sn && leb len sm))
+        (0, 0)
+        (let start = cond sn (cond (leb len sm) 0 (len - sm)) sm in
+         let stop = cond en (cond (eqb em 0) (len - 1) (len - em)) (cond (leb len em) (len - 1) em) in
+         cond (ltb stop start) (0, 0) (start, stop + 1))
+
+pub coll_range_safe : (len : ℕ) (sn : Bool) (sm : ℕ) (en : Bool) (em : ℕ) →
+    let r = coll_range_bounds len sn sm en em in
+    (r.0 ≤ r.1) × (r.1 ≤ len)
+coll_range_safe len sn sm en em = grind
+
+-- Exact Redis LINDEX position resolution (negative indices count from tail).
+abbrev pub coll_index_pos : ℕ → Bool → ℕ → Option ℕ
+coll_index_pos len neg mag =
+    cond neg
+        (cond (ltb 0 mag && leb mag len) (Some (len - mag)) None)
+        (cond (ltb mag len) (Some mag) None)
+
+pub coll_index_safe : (len : ℕ) (neg : Bool) (mag : ℕ) (i : ℕ) →
+    coll_index_pos len neg mag ≡ Some i → i < len
+coll_index_safe len neg mag i eq = grind only eq
+
+-- Signed integer score parsing (accepts optional '+' / '-' and treats '-0' as 0).
+-- Non-integer floats, NaN, Inf, leading zeros (beyond single '0'), and out-of-range
+-- values are rejected by `collections::parse_score` with Error::InvalidFloat.
+abbrev pub parse_score_spec : List ℕ → Option collections-Score
+parse_score_spec xs =
+    let n = length xs in
+    cond (eqb n 0) None
+        (cond (eqb (get_or xs 0 0) 45)
+            (let tail = drop 1 xs in
+             cond (eqb (length tail) 1 && eqb (get_or tail 0 0) 48)
+                 (Some (record { neg = false; mag = 0 }))
+                 (cond (is_positive tail)
+                     (Some (record { neg = true; mag = decimal tail 0 (length tail) }))
+                     None))
+            (cond (eqb (get_or xs 0 0) 43)
+                (let tail = drop 1 xs in
+                 cond (eqb (length tail) 1 && eqb (get_or tail 0 0) 48)
+                     (Some (record { neg = false; mag = 0 }))
+                     (cond (is_positive tail && leb (decimal tail 0 (length tail)) i64_max)
+                         (Some (record { neg = false; mag = decimal tail 0 (length tail) }))
+                         None))
+                (cond (eqb n 1 && eqb (get_or xs 0 0) 48)
+                    (Some (record { neg = false; mag = 0 }))
+                    (cond (is_positive xs && leb (decimal xs 0 n) i64_max)
+                        (Some (record { neg = false; mag = decimal xs 0 n }))
+                        None))))
+
+-- Non-vacuous header validity lemma for every encoder.
+pub enc_list_header : (xs : List (List ℕ)) →
+    length xs < 65536 →
+    take 2 (enc_list xs) ≡ [ tag_list, coll_version ] × read_u16 (enc_list xs) 2 ≡ length xs
+enc_list_header xs small = grind only small
+
+pub enc_hash_header : (fs : List collections-Field) →
+    length fs < 65536 →
+    take 2 (enc_hash fs) ≡ [ tag_hash, coll_version ] × read_u16 (enc_hash fs) 2 ≡ length fs
+enc_hash_header fs small = grind only small
+
+pub enc_set_header : (xs : List (List ℕ)) →
+    length xs < 65536 →
+    take 2 (enc_set xs) ≡ [ tag_set, coll_version ] × read_u16 (enc_set xs) 2 ≡ length xs
+enc_set_header xs small = grind only small
+
+pub enc_zset_header : (es : List collections-ZEntry) →
+    length es < 65536 →
+    take 2 (enc_zset es) ≡ [ tag_zset, coll_version ] × read_u16 (enc_zset es) 2 ≡ length es
+enc_zset_header es small = grind only small
