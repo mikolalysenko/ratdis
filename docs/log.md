@@ -193,3 +193,9 @@ A freshly initialized empty voter with an existing ID would violate quorum inter
 ## 2026-12-19 · Observed expiration across elections
 
 The event loop now samples suspend-aware elapsed time once per group. Durable TTL creation, an expired miss and reuse of an expired entry can advance a monotone clock floor in the same log as the data. The command cannot publish its result if that record fails. Recovery and compaction carry the floor forward. The checked observation routine advances it with an exact 28-byte encoding. Recovery checks uniqueness of all allocated keys at time zero, so acceptance no longer varies with wall time. The 64 development tests passed, including a five-minute backward jump simulated in a committed prefix, a newly elected majority after a miss, and rejection of non-increasing time records. Absolute time while a shard is down remains a clock assumption.
+
+## 2026-12-19 · History checking during failure
+
+Added [faults.py](../tests/faults.py). Four clients share three registers while real TCP links are delayed, partitioned or cut within an append. Other rounds lose replies, kill one voter or the owner, race both failures or pause the old owner across an election. Every round elects from a random pair of restarted voters. An independent search checks each register against the recorded real-time intervals and final value. An interrupted call can be absent or take effect once after invocation. A durable canary connects successive epochs. Repeated overwrites force periodic snapshot replacement.
+
+The first 64 rounds of the final harness with seed 8173 passed on the optimized development build. This covered 192 register histories, 1,088 timed commands of which 192 lost contact, and 2,500 extra snapshot-driving writes. This exercises real processes and sockets on one kernel. It cannot simulate host-wide power loss. The proof workflow now runs all eight scenarios twice and accepts a longer optional soak.

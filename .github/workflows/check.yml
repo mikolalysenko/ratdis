@@ -2,6 +2,10 @@ name: Check Rattle proofs
 on:
   workflow_dispatch:
     inputs:
+      soak:
+        description: Run 4096 additional process and network failure rounds
+        type: boolean
+        default: false
       measure_shards:
         description: Measure one owner and two fixed owners with reply checks
         type: boolean
@@ -69,6 +73,9 @@ jobs:
       - name: Test checked executable against Redis
         working-directory: ratdis
         run: make test REDIS_CLI="$PWD/../redis/src/redis-cli" REDIS_SERVER="$PWD/../redis/src/redis-server"
+      - name: Check register histories under process and network faults
+        working-directory: ratdis
+        run: python3 -B tests/faults.py --rounds 16
       - name: Exercise every owner and slot at all six cluster sizes
         working-directory: ratdis
         run: python3 -B tests/all_slots.py
@@ -79,3 +86,29 @@ jobs:
       - name: Check that deliberately broken contracts are rejected
         working-directory: ratdis
         run: RATDIS_BAZEL_CACHE="$RUNNER_TEMP/rattle-cache" python3 tests/challenge.py
+  soak:
+    if: inputs.soak
+    needs: prove
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ratdis-checked
+          path: build
+      - name: Run a long fault history on the checked executable
+        run: |
+          cd build
+          tar xzf ratdis-linux-x86_64.tar.gz ratdis SHA256SUMS
+          sha256sum -c SHA256SUMS
+          RATDIS="$PWD/ratdis" python3 -B ../tests/faults.py --rounds 4096 --seed 147793 | tee history.jsonl
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fault-history
+          path: build/history.jsonl
+          retention-days: 14
