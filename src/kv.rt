@@ -27,6 +27,10 @@ fn save(log: &mut Option<Journal>, when: u64, write: bool, b: usize, i: usize,
         × ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615))
         × (deadline ≡ 0 → length value.now ≡ 0)
     }
+    ensures size {
+        (now : ℕ) → ((when ≡ 0) ⊎ (when ≡ now)) →
+        specs.charge log.new now ≤ specs.charge log.old now + 28 + length key.now + length value.now
+    }
     ensures effect {
         specs.Saved log.old log.new when write
             record { cell = b * 16 + i; key = key.now; value = value.now; deadline = deadline } result
@@ -45,6 +49,7 @@ fn save(log: &mut Option<Journal>, when: u64, write: bool, b: usize, i: usize,
 fn moment(entries: &[Entry], i: usize, hit: bool, q: &Action<'_>, now: u64, floor: u64) -> u64
     ensures { result ≡ specs.moment entries.now i hit q.now now floor }
     ensures bound { result ≤ now }
+    ensures clock { (result ≡ 0) ⊎ (result ≡ now) }
 {
     if q.deadline != 0 && q.deadline != u64::MAX { return now; }
     if !hit && i < entries.len() && entries[i].deadline > floor
@@ -61,6 +66,9 @@ pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
     q: &Action<'_>, now: u64, out: &mut Vec<u8>) -> (usize, bool)
     requires address { b < 4096 }
     requires request { specs.Suitable q.now now }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + 28 + length q.now.key.now + length q.now.value.now
+    }
     ensures selection { specs.Choice entries.old q.now.key.now now result.0 result.1 }
     ensures log_delta { specs.ActionLog entries.old b result.0 result.1 q.now now log.old log.new }
     ensures state { entries.new ≡ specs.changed entries.old b result.0 result.1 q.now now log.old }
@@ -133,6 +141,9 @@ pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
     now: u64, out: &mut Vec<u8>) -> (usize, bool)
     requires shape { length table.old.buckets ≡ 4096 }
     requires request { specs.Suitable q.now now }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + 28 + length q.now.key.now + length q.now.value.now
+    }
     ensures shape { length table.new.buckets ≡ 4096 }
     ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
     ensures effect {

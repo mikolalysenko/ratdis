@@ -126,6 +126,9 @@ impl Peer {
         requires unique { specs.Sound store.old.cache.buckets }
         requires configured { specs.Configured store.old.topology }
         ensures topology { specs.Configured store.new.topology }
+        ensures budget {
+            specs.charge store.new.journal now ≤ specs.charge store.old.journal now + 12072
+        }
         ensures shape { length store.new.cache.buckets ≡ 4096 }
         ensures unique { specs.Sound store.new.cache.buckets }
     {
@@ -141,27 +144,52 @@ impl Peer {
 
         // A batch runs without interleaving and shares a logical clock sample.
         self.active = now;
-        let mut pos = 0;
-        while pos < self.used && self.output.len() < OUTPUT {
-            match resp::parse(&self.input[pos..self.used]) {
-                Ok(request) => {
-                    store.execute(&request, now, &mut self.output);
-                    pos += request.used;
-                }
-                Err(Fault::Partial) if self.used - pos < INPUT => break,
-                Err(_) => {
-                    self.output.extend_from_slice(b"-ERR Protocol error\r\n");
-                    self.closing = true;
-                    break;
-                }
-            }
-        }
+        if self.used > INPUT || self.used > self.input.len() { return CLOSE; }
+        let (pos, close) = consume(store, &self.input[..self.used], now, &mut self.output);
+        self.closing = close;
         if pos != 0 && pos < self.used {
             self.input.copy_within(pos..self.used, 0);
         }
         self.used -= pos;
         if self.output.is_empty() { READ } else { FLUSH }
     }
+}
+
+#[total]
+fn consume(store: &mut Store, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    requires time { now ≤ 9223372036854775807 }
+    requires bound { length bytes.now ≤ 8192 }
+    requires shape { length store.old.cache.buckets ≡ 4096 }
+    requires unique { specs.Sound store.old.cache.buckets }
+    requires topology { specs.Configured store.old.topology }
+    ensures shape { length store.new.cache.buckets ≡ 4096 }
+    ensures unique { specs.Sound store.new.cache.buckets }
+    ensures topology { store.new.topology ≡ store.old.topology }
+    ensures consumed { result.0 ≤ length bytes.now }
+    ensures budget {
+        19 * specs.charge store.new.journal now ≤
+            19 * specs.charge store.old.journal now + 28 * result.0
+    }
+    ensures serial {
+        specs.BatchResult bytes.now now store.old out.old result.0 store.new out.new result.1
+    }
+    ensures stopped { specs.Stopped bytes.now result.0 out.new }
+{
+    let mut pos = 0;
+    while pos < bytes.len() && out.len() < OUTPUT {
+        match resp::parse(&bytes[pos..]) {
+            Ok(request) => {
+                store.execute(&request, now, out);
+                pos += request.used;
+            }
+            Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false),
+            Err(_) => {
+                out.extend_from_slice(b"-ERR Protocol error\r\n");
+                return (pos, true);
+            }
+        }
+    }
+    (pos, false)
 }
 
 fn transient(e: &io::Error) -> bool {
@@ -228,6 +256,7 @@ fn merge(events: &mut [u8; 12 * EVENTS], mut n: usize, extra: &[u8; 12 * EVENTS]
 #[unconfined]
 pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()>
     requires configured { specs.Configured store.old.topology }
+    requires boundary { specs.Settled store.old.journal }
     requires valid { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
 {
     let stop = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;

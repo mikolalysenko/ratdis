@@ -317,7 +317,9 @@ impl Journal {
         true
     }
 
-    pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u8, owner: u8, compact: usize, floor: u64) -> Self {
+    pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u8, owner: u8, compact: usize, floor: u64) -> Self
+        ensures boundary { length result.pending ≡ 0 }
+    {
         Self { file, floor, dir, tag: signature(count, owner), synced: leader.position().bytes,
             pending: Vec::new(), compact, threshold: compact, compactions: 0, leader: Some(leader) }
     }
@@ -351,6 +353,7 @@ impl Journal {
     // stops this owner. Reopen will see either the old or the new generation.
     #[unconfined]
     pub fn compact(&mut self, cache: &mut Cache, now: u64) -> io::Result<()>
+        ensures boundary { elim result [ Ok _ ↦ length self.new.pending ≡ 0 | Err _ ↦ ⊤ ] }
         ensures valid {
             elim result [
                 Ok _ ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
@@ -407,7 +410,15 @@ impl Journal {
     }
 
     #[unconfined]
-    fn drain_to(&mut self, file: &mut File) -> io::Result<()> {
+    fn drain_to(&mut self, file: &mut File) -> io::Result<()>
+        ensures written {
+            elim result [
+                Ok _ ↦ (length self.new.pending ≡ 0)
+                    × (self.new.synced ≡ self.old.synced + length self.old.pending)
+              | Err _ ↦ self.new ≡ self.old
+            ]
+        }
+    {
         file.write_all(&self.pending)?;
         self.synced += self.pending.len();
         self.pending.clear();
@@ -417,6 +428,7 @@ impl Journal {
     #[unconfined]
     pub fn commit(&mut self, replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
         requires { length replies.now ≤ length results.old }
+        requires space { length self.old.pending ≤ 772636 }
         ensures settled {
             elim result [
                 Ok _ ↦ (length self.new.pending ≡ 0)

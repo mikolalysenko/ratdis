@@ -247,3 +247,9 @@ Added a native generator using the same trace and a verified byte stream on ever
 Observed one write for every eight pipelines on a 16-client workload with the native driver. Up to three additional nonblocking epoll probes before commit brought that to one per 16 in a local development run. Both storage flushes remain mandatory. Timing numbers will use the checked artifact.
 
 [The event merger](../src/net.rt) proves prefix preservation, membership, client type, no duplicates, completeness when space remains and the 64-event cap. Skipping the final event and accepting duplicates both fail their intended proof obligations. The 70-test run included 96 simultaneously ready clients crossing both buffer thresholds, each with a split final PING. All replies and the recovered values matched.
+
+## 2026-12-19 · Pipeline and group limits
+
+The complete application proof includes the pipeline, its exit condition, serial composition of frame effects and the 772,636-byte upper bound at the commit call. The clock allowance is counted once per group. Returning early on a 44-byte buffer and preparing an extra peer turn failed the stopping and group budget proofs respectively. The optimized development build passed all 70 tests.
+
+The prior checked aee4c24 artifact averaged one write per 16 pipelines in two of three longer synchronous trials. The [published results](performance.md) include a slower p99 than Redis in one pair and a 1.25× ratio of median throughput on the shared disk.

@@ -4,12 +4,12 @@ from Rattle.ratdis.types use journal-Journal, cache-Entry, kv-Action
 from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
 from Rattle.core.specs.Numbers.Decimal use of_natural
 from Rattle.ratdis.specs.Recovery use Mutation, encoded, width
-from Rattle.ratdis.specs.Codec use Legal
+from Rattle.ratdis.specs.Codec use Legal, exact_width
 from Rattle.ratdis.specs.Map use Unique, OnlyAt
 from Rattle.ratdis.specs.Transition use clear, put, Table
 from Rattle.ratdis.specs.Hash use bucket
 from native.Bool use ltb, leb, eqb
-from native.List use set, length, get_or, get_elem?
+from native.List use set, length-append, length, get_or, get_elem?
 from RattleGenerated.Prelude use Some, None, Option
 from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
 from std.Logic use ◌⊎◌, ◌≢◌
@@ -47,6 +47,22 @@ Saved before after when write r ok =
               × (k.pending ≡ cond (ok && write) (staged ++ encoded (j.synced + length staged) r) staged)
         ]
     ]
+
+-- Charge the first advance of the shared group clock in advance. Once the
+-- floor reaches now, a later command cannot append another clock at now.
+abbrev pub charge : Option journal-Journal → ℕ → ℕ
+charge log now = elim log [
+    None ↦ 0
+  | Some j ↦ length j.pending + cond (ltb j.floor now) 28 0
+]
+
+pub save_bound : (before after : Option journal-Journal) (now when : ℕ)
+    (write : Bool) (r : Mutation) (ok : Bool) → ((when ≡ 0) ⊎ (when ≡ now)) →
+    Saved before after when write r ok → charge after now ≤ charge before now + width r
+save_bound None _ _ _ _ _ _ _ saved = grind only saved
+save_bound (Some _) None _ _ _ _ _ _ saved = absurd (grind only saved)
+save_bound (Some b) (Some a) now when write r ok tick saved =
+    grind only (saved, tick, length-append, exact_width)
 
 abbrev pub bulk : List ℕ → List ℕ
 bulk payload = [ 36 ] ++ of_natural (length payload) ++ [ 13, 10 ] ++ payload ++ [ 13, 10 ]

@@ -1,5 +1,19 @@
 # Ratdis performance
 
+## Durable groups after readiness coalescing
+
+The [aee4c24 checked executable](https://github.com/mikolalysenko/ratdis/actions/runs/50428816354) can add ready sockets to a group with up to three zero-timeout polls. A second readiness report for the same peer cannot grant it a second turn. Data and metadata still get separate flushes.
+
+With the [native driver](../bench/native.py) and `--durable --repeats 16 --trials 3`, each side ran 2,621,440 commands per timed trial, 16 clients, 128 commands per pipeline. The request mix and machine are the same as the next section. The driver processes sockets as they become readable. The ratdis WAL grew by 26 MiB per trial.
+
+| Pair | ratdis ops/s | Redis ops/s | ratdis p99, ms | Redis p99, ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 667,006 | 210,649 | 4.98 | 39.70 |
+| 2 | 642,350 | 537,376 | 6.14 | 6.79 |
+| 3 | 637,288 | 512,160 | 8.67 | 6.63 |
+
+[Raw native trials](../bench/results/aee4c24-durable-native.jsonl) give a median throughput ratio of **1.25×**. Each p99 spans a full pipeline from send to verified reply. Redis had lower p99 latency in the third pair. The shared virtual disk had substantial variability. Comparing this directly with the older Python experiment would conflate the driver, duration, disk conditions and code changes.
+
 ## After the durability and command changes
 
 The [checked artifact at bef79fb](https://github.com/mikolalysenko/ratdis/actions/runs/50426318333) ran the original comparison with both the table invariants and the two-flush commit protocol. The primary workload met the 2× target in all seven pairs. The shallow-pipeline and durable results make the scope important. These are end-to-end loopback rates, including the Python client. Ratios divide the two medians. Ranges show the slowest and fastest paired ratios.

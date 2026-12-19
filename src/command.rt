@@ -76,6 +76,7 @@ fn signed(text: &[u8]) -> bool
 #[total]
 #[inline]
 fn word(input: &[u8], keyword: &[u8]) -> bool
+    ensures length_eq { result ≡ true → length input.now ≡ length keyword.now }
     ensures yes { result ≡ true → specs.fold input.now ≡ specs.fold keyword.now }
     ensures no { specs.fold input.now ≡ specs.fold keyword.now → result ≡ true }
 {
@@ -93,6 +94,13 @@ enum Plan<'a> {
 #[total]
 fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     requires time { now ≤ 9223372036854775807 }
+    ensures space {
+        specs.Sizes request.now.args request.now.count request.now.used →
+        elim result [
+            types.command-Plan.Data q ↦ 19 + length q.key.now + length q.value.now ≤ request.now.used
+          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Echo _ ↦ ⊤ | types.command-Plan.Slots ↦ ⊤
+        ]
+    }
     ensures sound {
         elim result [
             types.command-Plan.Data q ↦ specs.Command request.now now q × specs.Suitable q now
@@ -158,10 +166,16 @@ impl Store {
     pub fn execute(&mut self, request: &Frame<'_>, now: u64, out: &mut Vec<u8>)
         requires time { now ≤ 9223372036854775807 }
         requires configured { specs.Configured self.old.topology }
+        requires lengths { specs.Sizes request.now.args request.now.count request.now.used }
+        ensures budget {
+            19 * specs.charge self.new.journal now ≤
+                19 * specs.charge self.old.journal now + 28 * request.now.used
+        }
         ensures topology { self.new.topology ≡ self.old.topology }
         requires shape { length self.old.cache.buckets ≡ 4096 }
         ensures shape { length self.new.cache.buckets ≡ 4096 }
         ensures valid { specs.Sound self.old.cache.buckets → specs.Sound self.new.cache.buckets }
+        ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) }
         ensures effect {
             (q : types.kv-Action) → specs.Command request.now now q →
             specs.Handled self.old self.new q now out.old out.new

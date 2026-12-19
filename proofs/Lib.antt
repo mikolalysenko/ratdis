@@ -2,10 +2,16 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.specs.Dispatch use ascii
+from Rattle.ratdis.specs.Pipeline use Parsed, dispatch
+from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
+    net-consume-returns-then-sub-lt8192-clause-stopped-goal,
+    net-consume-returns-then-len-lt65536-clause-stopped-goal
+from Rattle.ratdis.specs.Store use save_bound
 from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-effect-goal
 from Rattle.std.contracts use string-String-read-Hidden
 from std.Logic use inr
-from Rattle.ratdis.crate.needs use cluster-padding-returns-clause-exact-goal,
+from Rattle.ratdis.crate.needs use cluster-impl-Topology-redirect-returns-clause-append-goal,
+    cluster-padding-returns-clause-exact-goal,
     cluster-append_id-returns-clause-exact-goal, cluster-append_row-returns-clause-exact-goal
 from native.List use replicate
 from Rattle.ratdis.specs.Recovery use seal_form, Mutation
@@ -44,6 +50,8 @@ pub ruleset default_tactic = (
     drop_left, drop-drop, drop-append_of_le, beyond)
 
 pub ruleset command-word-default_tactic = (default_tactic, ascii)
+
+pub ruleset kv-save-default_tactic = (default_tactic, save_bound)
 
 pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
 
@@ -176,7 +184,7 @@ resp-parse-returns-in_err-count-clause-complete known tail x frame =
 pub resp-parse-returns-in_err-len-clause-complete {𝓁} : resp-parse-returns-in_err-len-clause-complete-goal {𝓁}
 resp-parse-returns-in_err-len-clause-complete known tail x frame =
     let cur = known.loop-i in
-    let matches = cur.invariant.7 tail x frame in
+    let matches = cur.invariant.8 tail x frame in
     let inside : cur.i < x.count = omega only (matches.0, known.loop-i-test.is) in
     let part = frame.5 cur.i inside in
     let fits = frame.4 (cur.i + 1) (omega only inside) in
@@ -187,7 +195,7 @@ resp-parse-returns-in_err-len-clause-complete known tail x frame =
 pub resp-parse-prove {𝓁} : resp-parse-prove-goal {𝓁}
 resp-parse-prove known tail x frame =
     let cur = known.loop-i in
-    let matches = cur.invariant.7 tail x frame in
+    let matches = cur.invariant.8 tail x frame in
     let inside : cur.i < x.count = omega only (matches.0, known.loop-i-test.is) in
     let part = frame.5 cur.i inside in
     let fits = frame.4 (cur.i + 1) (omega only inside) in
@@ -212,3 +220,41 @@ command-impl-Store-execute-returns-clause-effect _ known q valid =
     let local = known.redirect.ensures.local known.if-redirect.is in
     inr (grind only (local, eq), known.apply.result.0, known.apply.result.1,
          grind only (eq, local, known.end-self, known.apply.ensures.effect))
+
+pub net-consume-loop-pos-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-consume-loop-pos-preserved-goal {𝓁}
+net-consume-loop-pos-preserved _ known =
+    let cur = known.loop-pos in
+    let args = known.args in
+    let step = known.execute.ensures in
+    let f = known.in-Ok.field-0 in
+    let parsed : Parsed (drop cur.pos args.bytes.now) f =
+        grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
+    let trace = dispatch args.bytes.now args.now args.store.old args.out.old cur.pos cur.store cur.out
+        f known.borrow-execute-in-Ok.new known.borrow-execute.new cur.invariant.5 parsed
+        (grind only step.topology, step.effect, step.safe, step.output) in
+    (step.shape, step.valid cur.invariant.1, grind only (step.topology, cur.invariant.2),
+        omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
+        omega only (cur.invariant.4, known.pos.is, step.budget), grind only (trace, known.pos.is))
+
+pub net-consume-returns-then-sub-lt8192-clause-stopped {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-consume-returns-then-sub-lt8192-clause-stopped-goal {𝓁}
+net-consume-returns-then-sub-lt8192-clause-stopped _ known _ _ x frame =
+    let bytes = known.checked_subslice.result.now in
+    let slice = known.checked_subslice.ensures.picks in
+    let complete = known.parse.ensures.complete [] x (grind only (frame, slice, append-nil bytes)) in
+    let last = frame.5 (x.count - 1) (omega only frame.0) in
+    grind only (frame.0, last.2, slice, complete, known.in-Err.is)
+
+pub net-consume-returns-then-len-lt65536-clause-stopped {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-consume-returns-then-len-lt65536-clause-stopped-goal {𝓁}
+net-consume-returns-then-len-lt65536-clause-stopped _ known _ _ x frame =
+    let bytes = known.checked_subslice.result.now in
+    let slice = known.checked_subslice.ensures.picks in
+    let complete = known.parse.ensures.complete [] x (grind only (frame, slice, append-nil bytes)) in
+    let last = frame.5 (x.count - 1) (omega only frame.0) in
+    grind only (frame.0, last.2, slice, complete, known.in-Err.is)
+
+pub cluster-impl-Topology-redirect-returns-clause-append {𝓁} :
+    cluster-impl-Topology-redirect-returns-clause-append-goal {𝓁}
+cluster-impl-Topology-redirect-returns-clause-append known = grind (default_tactic, append_assoc)

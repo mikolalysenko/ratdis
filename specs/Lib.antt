@@ -1,4 +1,6 @@
 pub from native.List use replicate
+pub mod Pipeline
+pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult
 pub mod Batch
 pub from Batch use Seen, Extended, Admitted, Exhausted
 pub mod Routing
@@ -6,9 +8,9 @@ pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint
 pub mod Dispatch
 pub from Dispatch use name, fold, arg, Lease, Command, Handled
 pub mod Store
-pub from Store use Served, Empty, Sound, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
+pub from Store use charge, Served, Empty, Sound, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod Request
-pub from Request use Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
+pub from Request use Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
 pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible

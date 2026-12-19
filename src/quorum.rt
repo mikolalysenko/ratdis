@@ -238,6 +238,7 @@ impl Owner {
     // are tied to one stream, voter's identity, promise and exact position.
     #[unconfined]
     pub fn barrier(&mut self, file: &mut File, offset: usize, batch: &[u8]) -> io::Result<[bool; 3]>
+        requires space { length batch.now ≤ 1048576 }
         ensures majority {
             elim result [
                 Ok votes ↦ specs.two (get_or votes 0 false) (get_or votes 1 false) (get_or votes 2 false) ≡ true

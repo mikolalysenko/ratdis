@@ -85,6 +85,7 @@ impl Topology {
     #[total]
     pub fn redirect(&self, key: &[u8], out: &mut Vec<u8>) -> bool
         requires configured { specs.Configured self.now }
+        ensures append { result ≡ true → (suffix : List ℕ) × (out.new ≡ out.old ++ suffix) }
         ensures remote { result ≡ true → specs.Moved self.now key.now out.old out.new }
         ensures local { result ≡ false → specs.Local self.now key.now × (out.new ≡ out.old) }
     {

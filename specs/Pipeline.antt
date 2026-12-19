@@ -1,0 +1,73 @@
+-- A pipeline is an ordered composition of complete frame transitions.
+-- Straddling frames remain in the connection buffer for the next turn.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use resp-Frame, command-Store, kv-Action, journal-Journal
+from Rattle.ratdis.specs.Dispatch use Command, Handled
+from Rattle.ratdis.specs.Request use Header, Prefix, Frame, Layout
+from Rattle.ratdis.specs.Routing use Local
+from RattleGenerated.Prelude use Option, Some, None, ⊤
+from native.List use length, take, drop
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌, refl
+
+abbrev pub Settled : Option journal-Journal → Type 0
+Settled log = elim log [ None ↦ ⊤ | Some j ↦ length j.pending ≡ 0 ]
+
+abbrev pub Parsed : List ℕ → resp-Frame → Type 0
+Parsed bytes f =
+    (1 ≤ f.count) × (f.count ≤ 5) × (4 + 6 * f.count ≤ f.used)
+    × (f.used ≤ length bytes) × (f.used ≤ 8192)
+    × Prefix bytes f.count (take f.count f.args) f.count f.used
+
+abbrev pub Effect : resp-Frame → ℕ → command-Store → command-Store → List ℕ → List ℕ → Type 0
+Effect f now before after prefix output =
+    (before.topology ≡ after.topology)
+    × ((q : kv-Action) → Command f now q → Handled before after q now prefix output)
+    × ((before ≡ after) ⊎ ((q : kv-Action) × Command f now q × Local before.topology q.key.now))
+    × ((reply : List ℕ) × (output ≡ prefix ++ reply))
+
+abbrev pub History : List ℕ → ℕ → command-Store → List ℕ → ℕ → command-Store → List ℕ → ℕ → Type 0
+History _ _ initial prefix at final output zero =
+    (at ≡ 0) × (initial ≡ final) × (prefix ≡ output)
+History bytes now initial prefix at final output (suc count) =
+    (prev : ℕ) × (store : command-Store) × (prior : List ℕ) × (f : resp-Frame)
+    × History bytes now initial prefix prev store prior count
+    × Parsed (drop prev bytes) f × (at ≡ prev + f.used)
+    × Effect f now store final prior output
+
+pub record Sequence (bytes : List ℕ) (now : ℕ) (initial : command-Store) (prefix : List ℕ)
+    (at : ℕ) (final : command-Store) (output : List ℕ) : Type 0 where
+    pub count : ℕ
+    pub work : 10 * count ≤ at
+    pub serial : History bytes now initial prefix at final output count
+
+pub begin : (bytes : List ℕ) (now : ℕ) (store : command-Store) (prefix : List ℕ) →
+    Sequence bytes now store prefix 0 store prefix
+begin bytes now store prefix = record { count = 0; work = omega; serial = (refl, refl, refl) }
+
+pub dispatch : (bytes : List ℕ) (now : ℕ) (initial : command-Store) (prefix : List ℕ)
+    (at : ℕ) (store : command-Store) (prior : List ℕ) (f : resp-Frame)
+    (final : command-Store) (output : List ℕ) →
+    Sequence bytes now initial prefix at store prior → Parsed (drop at bytes) f →
+    Effect f now store final prior output → Sequence bytes now initial prefix (at + f.used) final output
+dispatch bytes now initial prefix at store prior f final output trace parsed effect =
+    record {
+        count = suc trace.count;
+        work = omega only (trace.work, parsed.0, parsed.2);
+        serial = (at, store, prior, f, trace.serial, parsed, refl, effect)
+    }
+
+abbrev pub Stopped : List ℕ → ℕ → List ℕ → Type 0
+Stopped bytes pos output =
+    pos < length bytes → length output < 65536 →
+    (x : Layout) → Frame (drop pos bytes) x → ⊥
+
+abbrev pub BatchResult : List ℕ → ℕ → command-Store → List ℕ → ℕ → command-Store → List ℕ → Bool → Type 0
+BatchResult bytes now initial prefix pos final output reject =
+    elim reject [
+        false ↦ Sequence bytes now initial prefix pos final output
+      | true ↦ (prior : List ℕ) × Sequence bytes now initial prefix pos final prior
+          × (output ≡ prior ++ [ 45, 69, 82, 82, 32, 80, 114, 111, 116, 111, 99, 111, 108, 32, 101, 114, 114, 111, 114, 13, 10 ])
+    ]

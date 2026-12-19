@@ -68,6 +68,7 @@ pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
             Ok frame ↦ (1 ≤ frame.count) × (frame.count ≤ 5)
                 × (4 + 6 * frame.count ≤ frame.used)
                 × (frame.used ≤ length bytes.now) × (frame.used ≤ 8192)
+                × specs.Sizes frame.args frame.count frame.used
                 × specs.Prefix bytes.now frame.count (take frame.count frame.args) frame.count frame.used
           | Err _ ↦ ⊤
         ]

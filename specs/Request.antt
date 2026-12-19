@@ -112,6 +112,17 @@ Signed text =
     ⊎ ((get_elem? text 0 ≡ Some 45) × Positive (drop 1 text))
     ⊎ (Positive text × (decimal text 0 (length text) ≤ 9223372036854775807))
 
+-- Account for the first three payloads so a valid data frame must
+-- physically contain both the key and any value that will be staged.
+abbrev pub Sizes : List (RefValue (List ℕ)) → ℕ → ℕ → Type 0
+Sizes args i pos =
+    let a = length (get_or args 0 record { now = [] }).now in
+    let b = length (get_or args 1 record { now = [] }).now in
+    let c = length (get_or args 2 record { now = [] }).now in
+    (1 ≤ i → 4 + 6 * i + a ≤ pos)
+    × (2 ≤ i → 4 + 6 * i + a + b ≤ pos)
+    × (3 ≤ i → 4 + 6 * i + a + b + c ≤ pos)
+
 -- A concrete witness for the completeness statement, including the CRLFs.
 pub ping : Frame [ 42, 49, 13, 10, 36, 52, 13, 10, 80, 73, 78, 71, 13, 10 ]
     record { count = 1; pos = λ i. cond (eqb i 0) 4 14; body = λ _. 8; size = λ _. 4 }
