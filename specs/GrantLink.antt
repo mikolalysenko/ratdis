@@ -1,0 +1,167 @@
+-- A reliable link pairs a received OK with an actual complete grant at
+-- the addressed voter for this attempt. No point, term, trace cell,
+-- majority, source or order between different voters is supplied by it.
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position,
+    election-Votes, election-Choice
+from Rattle.ratdis.specs.VoterStep use Voted, History, recorded
+from Rattle.ratdis.specs.Origin use Site, cell, occurred, last, grant_bytes, decode, response, raised
+from Rattle.ratdis.specs.Promise use Granted
+from Rattle.ratdis.specs.Transfer use Pushed, Pull, Incoming
+from Rattle.ratdis.specs.Wire use packet, wire_fields, Representable
+from Rattle.ratdis.specs.Solicit use address, request, answer, AskedFor, Counted
+from Rattle.ratdis.specs.Election use at, position, Prior, SelectedParent, Observed, elect, tabulate, cast
+from Rattle.ratdis.specs.Consensus use Voter, first, second, third, Cell, initial, seen, has,
+    Election, Reports, single_leader
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use None, Some, Option
+from RattleIntegers.Integer use pos
+from native.List use get_or
+from std.Bool use true
+from std.List use List, []
+from std.Path use ◌≡◌, refl, subst, sym
+from std.Logic use ◌⊎◌, inl, inr
+
+pub record Grant (h : History) (id : replication-Identity) (attempt : ℕ) (bytes : List ℕ) : Type 0 where
+    pub source : Site h id 2
+    pub attempt_id : source.event.attempt ≡ attempt
+    pub socket : ℕ
+    pub dir : ℕ
+    pub file : ℕ
+    pub before : List Exchange
+    pub after : List Exchange
+    pub issued : Granted socket dir file source.voter source.event.request.promise before after 4
+    pub delivered : bytes ≡ last [] after
+    pub fits : Representable (response source.event.request.promise source.voter.point)
+
+abbrev pub Linked : History → replication-Identity → ℕ → ℕ → Option ℕ →
+    List Exchange → List Exchange → Type 0
+Linked h id attempt term socket before after =
+    (fd : ℕ) (sent : List Exchange) → socket ≡ Some fd →
+    Pushed fd (packet id (request term)) before sent true →
+    (r : Pull fd 60 sent after) → r.call.result ≡ pos 60 →
+    let bytes = get_or r.call.received 0 [] in
+    (wire_fields bytes).op ≡ 6 → Grant h id attempt bytes
+
+abbrev pub report : ℕ → ℕ → consensus-Position → Cell
+report attempt term p = record {
+    promise = term; candidate = attempt; latest = position p
+}
+
+pub from_grant : (h : Voter → History) (i : Voter) (id : replication-Identity)
+    (attempt term : ℕ) (bytes : List ℕ) (p : consensus-Position) →
+    Grant (h i) id attempt bytes → (wire_fields bytes).promise ≡ term → (wire_fields bytes).point ≡ p →
+    seen (report attempt term p) ((recorded h).history i)
+from_grant h i id attempt term bytes p grant promised same =
+    let s = grant.source in
+    let v = s.voter in
+    let e = s.event in
+    let m = e.request in
+    let hit = occurred h i id 2 s in
+    let transition = raised v e.after m s.kind
+        (subst (λ keep. Voted v e.after m keep) s.kept hit.0) in
+    let emitted = grant_bytes grant.socket grant.dir grant.file v m.promise
+        grant.before grant.after grant.issued in
+    let exact = decode v.id m.promise v.point bytes grant.fits (grind only (grant.delivered, emitted)) in
+    let matches : cell v s.prior e ≡ report attempt term p =
+        grind only (transition.1, transition.2, transition.4, grant.attempt_id, exact, promised, same) in
+    grind only (matches, hit.1)
+
+pub received : (h : Voter → History) (i : Voter) (id : replication-Identity)
+    (attempt term fd : ℕ) (before sent after : List Exchange) (p : consensus-Position)
+    (msg : Option replication-Message) →
+    Linked (h i) id attempt term (Some fd) before after →
+    Pushed fd (packet id (request term)) before sent true →
+    Incoming fd id sent after msg → answer term msg ≡ Some p →
+    seen (report attempt term p) ((recorded h).history i)
+received _ _ _ _ _ _ _ _ _ _ None _ _ _ never = grind only never
+received h i id attempt term fd before sent after p (Some m) origin pushed reply accepted =
+    let r = reply.0 in
+    let bytes = get_or r.call.received 0 [] in
+    let decoded : (m.op ≡ 6) × (m.promise ≡ term) × (m.point ≡ p) = grind only accepted in
+    let grant = origin fd sent refl pushed r reply.1.0 (grind only (decoded.0, reply.1.2)) in
+    from_grant h i id attempt term bytes p grant (grind only (decoded.1, reply.1.2))
+        (grind only (decoded.2, reply.1.2))
+
+pub matching : (h : Voter → History) (i : Voter) (id : replication-Identity)
+    (attempt term : ℕ) (socket : Option ℕ) (before after : List Exchange) (p : consensus-Position) →
+    Linked (h i) id attempt term socket before after → AskedFor socket id term before after (Some p) →
+    seen (report attempt term p) ((recorded h).history i)
+matching _ _ _ _ _ None _ _ _ _ impossible = grind only impossible.1
+matching _ _ _ _ _ (Some _) _ _ _ _ (inl failed) = grind only failed.1
+matching h i id attempt term (Some fd) before after p origin (inr ok) =
+    received h i id attempt term fd before ok.0 after p ok.1 origin ok.2 ok.3 (sym ok.4)
+
+-- All three receive witnesses refer to the exact sublogs from election::poll.
+-- Only an actual successful response requires a sender witness.
+pub record Round (h : Voter → History) (attempt term : ℕ) : Type 0 where
+    pub id : replication-Identity
+    pub a : Option ℕ
+    pub b : Option ℕ
+    pub c : Option ℕ
+    pub before : List Exchange
+    pub after : List Exchange
+    pub votes : election-Votes
+    pub choice : election-Choice
+    pub calls : Counted a b c id term before after votes
+    pub ordered : Prior term votes
+    pub selected : SelectedParent votes (Some choice)
+    pub one : Linked (h first) (address id 0) attempt term a before calls.0
+    pub two : Linked (h second) (address id 1) attempt term b calls.0 calls.1
+    pub three : Linked (h third) (address id 2) attempt term c calls.1 after
+
+pub found : (h : Voter → History) (attempt term : ℕ) (r : Round h attempt term)
+    (i : Voter) (p : consensus-Position) → at r.votes i ≡ Some p →
+    seen (report attempt term p) ((recorded h).history i)
+found h attempt term r first p ok =
+    matching h first (address r.id 0) attempt term r.a r.before r.calls.0 p r.one
+        (subst (AskedFor r.a (address r.id 0) term r.before r.calls.0) ok r.calls.2)
+found h attempt term r second p ok =
+    matching h second (address r.id 1) attempt term r.b r.calls.0 r.calls.1 p r.two
+        (subst (AskedFor r.b (address r.id 1) term r.calls.0 r.calls.1) ok r.calls.3)
+found h attempt term r third p ok =
+    matching h third (address r.id 2) attempt term r.c r.calls.1 r.after p r.three
+        (subst (AskedFor r.c (address r.id 2) term r.calls.1 r.after) ok r.calls.4)
+
+abbrev pub project : ℕ → ℕ → Option consensus-Position → Cell
+project _ _ None = initial
+project attempt term (Some p) = report attempt term p
+
+abbrev pub observed : (h : Voter → History) (attempt term : ℕ) (r : Round h attempt term) →
+    Observed (recorded h) term r.votes
+observed h attempt term r = record {
+    cells = λ i. project attempt term (at r.votes i);
+    matched = λ i p ok.
+        let equal : project attempt term (at r.votes i) ≡ report attempt term p = grind only ok in
+        (grind only (equal, found h attempt term r i p ok), grind only equal, grind only equal)
+}
+
+pub elected : (h : Voter → History) (attempt term : ℕ) (r : Round h attempt term) →
+    Election (recorded h) term (position r.choice.parent)
+elected h attempt term r =
+    elect (recorded h) term r.votes r.choice r.ordered r.selected (observed h attempt term r)
+
+abbrev pub supporters : (h : Voter → History) (attempt term : ℕ) (r : Round h attempt term) →
+    Reports (recorded h) term
+supporters h attempt term r =
+    let states = observed h attempt term r in
+    record {
+        set = tabulate r.votes; enough = r.selected.0; cells = states.cells;
+        occurred = λ i ok.
+            let p = cast r.votes i ok in (states.matched i p.0 p.1).0;
+        promised = λ i ok.
+            let p = cast r.votes i ok in (states.matched i p.0 p.1).1
+    }
+
+pub candidate : (h : Voter → History) (attempt term : ℕ) (r : Round h attempt term) →
+    (i : Voter) → has (tabulate r.votes) i →
+    ((supporters h attempt term r).cells i).candidate ≡ attempt
+candidate h attempt term r i ok =
+    let present = cast r.votes i ok in
+    grind only present.1
+
+pub unique : (h : Voter → History) (term x y : ℕ) →
+    Round h x term → Round h y term → x ≡ y
+unique h term x y left right =
+    single_leader (recorded h) term x y (supporters h x term left) (supporters h y term right)
+        (candidate h x term left) (candidate h y term right)

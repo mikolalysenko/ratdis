@@ -1,0 +1,201 @@
+-- Relate the sender's three offers and receipts to the three ordered
+-- voter histories. The same proof covers a read barrier (empty payload).
+from Prim.Native.Nat use ℕ
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position,
+    replicate-Sockets, replicate-Acks, journal-Journal, quorum-Owner
+from Rattle.ratdis.specs.Filter use voter-Voter
+from Rattle.ratdis.specs.VoterStep use Voted, History, recorded
+from Rattle.ratdis.specs.Origin use Site, cell, occurred, last, append_bytes, decode, response, appended
+from Rattle.ratdis.specs.Transfer use Pull, Incoming
+from Rattle.ratdis.specs.Wire use packet, wire_fields, Representable, inverse
+from Rattle.ratdis.specs.Solicit use address
+from Rattle.ratdis.specs.Election use position
+from Rattle.ratdis.specs.Vote use Accepted, destination, OnDisk
+from Rattle.ratdis.specs.Replica use Verified
+from Rattle.ratdis.specs.Transition use start
+from Rattle.ratdis.specs.Confirm use Offered, Confirmed, Exchanged, Attested, publish, tally,
+    proposal, advanced, accepted_at
+from Rattle.ratdis.specs.Phase use PublishedAt
+from Rattle.ratdis.specs.Consensus use Voter, first, second, third, Cell, initial, seen, has, Published
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use None, Some, Option
+from RattleIntegers.Integer use pos
+from native.List use get_or
+from std.Bool use Bool, true, false
+from std.List use List, []
+from std.Path use ◌≡◌, refl, subst
+from std.Logic use ◌⊎◌, inl, inr
+
+abbrev pub content : (peer file : ℕ) (v w : voter-Voter) (m : replication-Message)
+    (before after : List Exchange) → Accepted peer file v w m before after 4 → List ℕ
+content _ _ _ _ _ _ _ (inl _) = []
+content _ _ _ _ _ _ _ (inr success) = success.1
+
+-- The transport supplies a matching request header and body, an actual
+-- handler event, and a response byte stream equal to its final send.
+-- Neither the resulting voter point nor the fact of a majority is assumed.
+pub record Receipt (h : History) (id : replication-Identity) (point : consensus-Position)
+    (batch bytes : List ℕ) : Type 0 where
+    pub source : Site h id 5
+    pub socket : ℕ
+    pub file : ℕ
+    pub begin : List Exchange
+    pub before : List Exchange
+    pub after : List Exchange
+    pub request_read : Incoming socket id begin before (Some source.event.request)
+    pub header : get_or request_read.0.call.received 0 [] ≡ packet id (proposal point batch)
+    pub issued : Accepted socket file source.voter source.event.after source.event.request before after 4
+    pub body : content socket file source.voter source.event.after source.event.request before after issued ≡ batch
+    pub delivered : bytes ≡ last [] after
+    pub request_fits : Representable (proposal point batch)
+    pub fits : Representable (response (destination source.voter source.event.request).term
+        (destination source.voter source.event.request))
+
+pub request_ok : (h : History) (id : replication-Identity) (point : consensus-Position)
+    (batch bytes : List ℕ) (r : Receipt h id point batch bytes) →
+    r.source.event.request ≡ proposal point batch
+request_ok h id point batch bytes r =
+    grind only (r.request_read.1.2, r.header, (inverse id (proposal point batch) r.request_fits).1)
+
+pub from_accept : (peer file : ℕ) (v w : voter-Voter) (m : replication-Message)
+    (before after : List Exchange) (issued : Accepted peer file v w m before after 4)
+    (id : replication-Identity) (point : consensus-Position) (batch : List ℕ) →
+    v.id ≡ id → m ≡ proposal point batch → content peer file v w m before after issued ≡ batch →
+    Verified id.count id.owner point.bytes (start v.cache.buckets v.floor) batch (start w.cache.buckets w.floor)
+    × (ready stable : List Exchange) × OnDisk file (advanced point batch).bytes batch ready stable
+from_accept _ _ _ _ _ _ _ (inl fault) _ _ _ _ _ _ = absurd (grind only fault.0)
+from_accept peer file v w m before after (inr valid) id point batch member exact same =
+    let previous : v.point ≡ point = grind only (valid.0, exact) in
+    let size : (destination v m).bytes ≡ (advanced point batch).bytes =
+        grind only (exact, previous) in
+    elim valid.5 [
+        inl failed ↦ absurd (grind only failed.0)
+      | inr written ↦
+            (grind only (member, previous, same, valid.4),
+                valid.2, written.0, grind only (size, same, written.1))
+    ]
+
+-- The exact supplied batch was checked against this predecessor and
+-- required persistence before the acknowledgement, including the frontier.
+pub checked : (h : History) (id : replication-Identity) (point : consensus-Position)
+    (batch bytes : List ℕ) (r : Receipt h id point batch bytes) →
+    let v = r.source.voter in let w = r.source.event.after in
+        Verified id.count id.owner point.bytes (start v.cache.buckets v.floor) batch (start w.cache.buckets w.floor)
+        × (ready stable : List Exchange) × OnDisk r.file (advanced point batch).bytes batch ready stable
+checked h id point batch bytes r =
+    from_accept r.socket r.file r.source.voter r.source.event.after r.source.event.request
+        r.before r.after r.issued id point batch r.source.identity
+        (request_ok h id point batch bytes r) r.body
+
+abbrev pub Witness : (Voter → History) → Voter → consensus-Position → Bool → Type 0
+Witness h i p ok =
+    (c : Cell) × (ok ≡ true → seen c ((recorded h).history i)
+        × (c.promise ≡ p.term) × (c.latest ≡ position p))
+
+pub from_receipt : (h : Voter → History) (i : Voter) (id : replication-Identity)
+    (point : consensus-Position) (batch bytes : List ℕ) →
+    Receipt (h i) id point batch bytes → Witness h i (advanced point batch) true
+from_receipt h i id point batch bytes r =
+    let s = r.source in
+    let v = s.voter in
+    let e = s.event in
+    let hit = occurred h i id 5 s in
+    let accepted = appended v e.after e.request s.kind
+        (subst (λ keep. Voted v e.after e.request keep) s.kept hit.0) in
+    let exact = request_ok (h i) id point batch bytes r in
+    let previous : v.point ≡ point = grind only (accepted.2, exact) in
+    let next : destination v e.request ≡ advanced point batch = grind only (exact, previous) in
+    (cell v s.prior e, λ _. (hit.1, grind only (accepted.1, accepted.2, previous),
+        grind only (accepted.3, next)))
+
+pub reply_ok : (h : History) (id : replication-Identity) (point : consensus-Position)
+    (batch bytes : List ℕ) (r : Receipt h id point batch bytes) →
+    wire_fields bytes ≡ response (destination r.source.voter r.source.event.request).term
+        (destination r.source.voter r.source.event.request)
+reply_ok h id point batch bytes r =
+    let v = r.source.voter in
+    let e = r.source.event in
+    let d = destination v e.request in
+    let emitted = append_bytes r.socket r.file v e.after e.request r.before r.after r.issued in
+    decode v.id d.term d bytes r.fits (grind only (r.delivered, emitted))
+
+abbrev pub Linked : History → replication-Identity → consensus-Position → List ℕ →
+    Option ℕ → List Exchange → List Exchange → List Exchange → List Exchange → Type 0
+Linked h id point batch socket start sent before after =
+    (fd : ℕ) → socket ≡ Some fd →
+    Offered (Some fd) id (proposal point batch) batch start sent true →
+    (r : Pull fd 60 before after) → r.call.result ≡ pos 60 →
+        let bytes = get_or r.call.received 0 [] in
+        (wire_fields bytes).op ≡ 6 → Receipt h id point batch bytes
+
+pub received : (h : Voter → History) (i : Voter) (id : replication-Identity)
+    (p : consensus-Position) (batch : List ℕ) (fd : ℕ) (start sent before after : List Exchange)
+    (msg : Option replication-Message) →
+    Linked (h i) id p batch (Some fd) start sent before after →
+    Offered (Some fd) id (proposal p batch) batch start sent true →
+    Incoming fd id before after msg → true ≡ accepted_at (advanced p batch) msg →
+    Witness h i (advanced p batch) true
+received _ _ _ _ _ _ _ _ _ _ None _ _ _ impossible = absurd (grind only impossible)
+received h i id p batch fd start sent before after (Some m) link sent_ok answer good =
+    let pull = answer.0 in
+    let bytes = get_or pull.call.received 0 [] in
+    let accepted : (m.op ≡ 6) × (m.point ≡ advanced p batch) = grind only good in
+    let origin = link fd refl sent_ok pull answer.1.0 (grind only (accepted.0, answer.1.2)) in
+    from_receipt h i id p batch bytes origin
+
+pub match_ack : (h : Voter → History) (i : Voter) (id : replication-Identity)
+    (p : consensus-Position) (batch : List ℕ) (socket : Option ℕ) (issued : Bool)
+    (start sent before after : List Exchange) (ok : Bool) →
+    Linked (h i) id p batch socket start sent before after →
+    Offered socket id (proposal p batch) batch start sent issued →
+    Confirmed socket issued id (advanced p batch) before after ok →
+    Witness h i (advanced p batch) ok
+match_ack _ _ _ _ _ _ _ _ _ _ _ false _ _ _ = (initial, λ impossible. absurd (grind only impossible))
+match_ack _ _ _ _ _ None _ _ _ _ _ true _ _ bad = absurd (grind only bad.1)
+match_ack _ _ _ _ _ (Some _) false _ _ _ _ true _ _ bad = absurd (grind only bad.1)
+match_ack h i id p batch (Some fd) true start sent before after true link sent_ok confirmed =
+    received h i id p batch fd start sent before after confirmed.0 link sent_ok confirmed.1 confirmed.2
+
+abbrev pub Links : (Voter → History) → (s : replicate-Sockets) → (p : consensus-Position) →
+    (batch : List ℕ) → (before after : List Exchange) → (votes : replicate-Acks) →
+    Exchanged s p batch before after votes → Type 0
+Links h s p batch before after votes exchange =
+    Linked (h first) (address s.id 0) p batch s.a before exchange.0 exchange.2 exchange.3
+    × Linked (h second) (address s.id 1) p batch s.b exchange.0 exchange.1 exchange.3 exchange.4
+    × Linked (h third) (address s.id 2) p batch s.c exchange.1 exchange.2 exchange.4 after
+
+abbrev pub choose : Cell → Cell → Cell → Voter → Cell
+choose a _ _ first = a
+choose _ b _ second = b
+choose _ _ c third = c
+
+pub matching : (h : Voter → History) (p : consensus-Position) (votes : replicate-Acks)
+    (a : Witness h first p votes.a) (b : Witness h second p votes.b)
+    (c : Witness h third p votes.c) (i : Voter) → has (tally votes) i →
+    let point = choose a.0 b.0 c.0 i in
+        seen point ((recorded h).history i) × (point.promise ≡ p.term) × (point.latest ≡ position p)
+matching _ _ _ a _ _ first ok = a.1 ok
+matching _ _ _ _ b _ second ok = b.1 ok
+matching _ _ _ _ _ c third ok = c.1 ok
+
+pub attest : (h : Voter → History) (s : replicate-Sockets) (p : consensus-Position)
+    (batch : List ℕ) (before after : List Exchange) (votes : replicate-Acks)
+    (exchange : Exchanged s p batch before after votes) →
+    Links h s p batch before after votes exchange → Attested (recorded h) (advanced p batch) votes
+attest h s p batch before after votes x links =
+    let a = match_ack h first (address s.id 0) p batch s.a x.5 before x.0 x.2 x.3 votes.a links.0 x.8.0 x.8.3 in
+    let b = match_ack h second (address s.id 1) p batch s.b x.6 x.0 x.1 x.3 x.4 votes.b links.1 x.8.1 x.8.4 in
+    let c = match_ack h third (address s.id 2) p batch s.c x.7 x.1 x.2 x.4 after votes.c links.2 x.8.2 x.8.5 in
+    record {
+        cells = choose a.0 b.0 c.0;
+        matched = matching h (advanced p batch) votes a b c
+    }
+
+-- Use the same publication boundary that precedes the client's first send.
+pub committed : (h : Voter → History) (j : journal-Journal) (owner : quorum-Owner)
+    (before ready : List Exchange) (issued : PublishedAt j (Some owner) before ready) →
+    Links h owner.peers owner.point j.pending issued.0 ready issued.4 issued.5 →
+    Published (recorded h) (position (advanced owner.point j.pending))
+committed h j owner before ready issued links =
+    publish (recorded h) (advanced owner.point j.pending) issued.4 issued.6
+        (attest h owner.peers owner.point j.pending issued.0 ready issued.4 issued.5 links)
