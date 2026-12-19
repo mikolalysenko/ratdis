@@ -4,7 +4,8 @@ set -euo pipefail
 dest=${1:?pass a new directory for the Rattle checkout}
 "$(dirname "$0")/rattle-source.sh" "$dest"
 cd "$dest"
-curl -fsSL --retry 3 https://github.com/aarondcarr/rattle-automata/releases/download/build-3237c1496/rattle-3237c1496-x86_64-linux.tar.gz -o binary.tar.gz
+curl -fsSL --connect-timeout 15 --max-time 180 --retry 3 --retry-all-errors \
+  https://github.com/aarondcarr/rattle-automata/releases/download/build-3237c1496/rattle-3237c1496-x86_64-linux.tar.gz -o binary.tar.gz
 echo 'b789cff3596df023e9e2111917d9581af5771f19610c300db3619bec0fd88441  binary.tar.gz' | sha256sum -c -
 mkdir -p rattle/build
 tar xzf binary.tar.gz -C rattle/build rattle notices

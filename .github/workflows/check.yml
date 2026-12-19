@@ -22,7 +22,9 @@ jobs:
         run: |
           grep -qw avx2 /proc/cpuinfo
           ratdis/tools/preview-toolchain.sh rattle
-          cd ratdis && bazel --version
+      - name: Check Bazel version
+        working-directory: ratdis
+        run: timeout 120s bazel --version
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: library
         with:
@@ -53,7 +55,7 @@ jobs:
         with:
           name: ratdis-checked
           path: ratdis/ratdis-linux-x86_64.tar.gz
-          retention-days: 1
+          retention-days: 7
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: redis
         with:
