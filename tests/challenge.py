@@ -9,6 +9,8 @@ import tempfile
 BUGS = [
     ("cache-impl-Cache-new", "while i < BUCKETS {", "while i + 1 < BUCKETS {"),
     ("cache-bucket", "h ^ (h >> 32)", "h ^ (h >> 31)"),
+    ("cluster-index", "port < base || port > last", "port < base || port >= last"),
+    ("cluster-bounds", "(i + 1) * width - 1", "(i + 1) * width - 2"),
     ("cluster-hash_input", "&key[start..end]", "key"),
     ("cluster-key_slot", "crc ^= 0x1021;", "crc ^= 0x1020;"),
     ("journal-impl-Journal-stage", "b * WAYS + i", "b * WAYS + i + 1"),

@@ -1,0 +1,35 @@
+-- Slots form equal half-open intervals. The numbers are independent of
+-- endpoint configuration and of the bytes used to encode the slot map.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond, ◌||◌
+from native.Bool use eqb, leb, ltb
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+
+abbrev pub valid : ℕ → Bool
+valid n = eqb n 1 || eqb n 2 || eqb n 4 || eqb n 8 || eqb n 16 || eqb n 32 || eqb n 64
+
+abbrev pub span : ℕ → ℕ
+span n = cond (eqb n 64) 256 (cond (eqb n 32) 512 (cond (eqb n 16) 1024
+    (cond (eqb n 8) 2048 (cond (eqb n 4) 4096 (cond (eqb n 2) 8192 16384)))))
+
+abbrev pub covers : ℕ → ℕ → ℕ → Type 0
+covers n i slot = (i * span n ≤ slot) × (slot < (i + 1) * span n)
+
+pub disjoint : (n i j slot : ℕ) → valid n ≡ true →
+    covers n i slot → covers n j slot → i ≡ j
+disjoint n i j slot good a b = grind
+
+pub total : (n slot : ℕ) → valid n ≡ true → slot < 16384 →
+    (i : ℕ) × (i < n) × covers n i slot
+total n slot good small = (slot / span n, grind, grind)
+
+pub balanced : (n i : ℕ) → valid n ≡ true → i < n →
+    ((i + 1) * span n ≡ i * span n + span n) × ((i + 1) * span n ≤ 16384)
+balanced n i good small = grind
+
+-- For any subset of reachable owners, add the widths of those disjoint
+-- intervals. This counts available slots, independent of traffic skew.
+pub capacity : (n up down : ℕ) → valid n ≡ true → up + down ≡ n →
+    (up * span n + down * span n ≡ 16384) × (up * span n ≤ 16384)
+capacity n up down good split = grind

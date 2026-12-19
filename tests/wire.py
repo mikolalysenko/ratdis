@@ -46,8 +46,8 @@ def reply(f):
 
 
 class Client:
-    def __init__(self, port):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    def __init__(self, port, host="127.0.0.1"):
+        self.sock = socket.create_connection((host, port), timeout=5)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.file = self.sock.makefile("rb")
 
@@ -74,14 +74,14 @@ def port_number():
 
 
 @contextlib.contextmanager
-def running(argv, port, *, cwd=None, preexec_fn=None, startup_timeout=12):
+def running(argv, port, *, cwd=None, preexec_fn=None, startup_timeout=12, host="127.0.0.1"):
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=log, preexec_fn=preexec_fn)
         try:
             deadline = time.monotonic() + startup_timeout
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
-                    with Client(port) as client:
+                    with Client(port, host) as client:
                         if client.command("PING") == b"PONG":
                             break
                 except (OSError, EOFError):
@@ -97,9 +97,9 @@ def running(argv, port, *, cwd=None, preexec_fn=None, startup_timeout=12):
 
 
 @contextlib.contextmanager
-def server(*extra, port=None, startup_timeout=12):
+def server(*extra, port=None, startup_timeout=12, host="127.0.0.1"):
     port = port or port_number()
-    with running([SERVER, "--port", str(port), *extra], port, startup_timeout=startup_timeout) as proc:
+    with running([SERVER, "--port", str(port), *extra], port, startup_timeout=startup_timeout, host=host) as proc:
         yield port, proc
 
 

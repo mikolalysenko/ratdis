@@ -51,7 +51,7 @@ def slot_keys():
 class Cluster(unittest.TestCase):
     def test_every_slot_and_topology(self):
         keys = slot_keys()
-        for count in (2, 4, 8, 16):
+        for count in (2, 4, 8, 16, 32, 64):
             base = free_range(count)
             width = 16384 // count
             with server("--cluster", str(base), str(count), port=base), Client(base) as c:

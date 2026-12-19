@@ -163,3 +163,11 @@ The [consensus model](../specs/Consensus.antt) gives each voter a finite trace o
 The `preservation` and `agreement` proofs use one ordered stream per term. They induct over arbitrarily many elections. The transfer premise requires that each new term copy its selected parent before adding mutations. Compaction is represented by a generation change retaining the logical history. These are explicit model premises. The model does not prove TCP, file replacement or correct implementation of the transfer. The [decision functions](../src/consensus.rt) check majority, grant, position comparison, replacement and append admission. Read barriers use zero-length appends.
 
 The [checked hardening build](https://github.com/mikolalysenko/ratdis/actions/runs/50414713807) passed the full-journal exercise on tmpfs. Filling and checking the cap took 11.54 seconds. A full reopen with automatic compaction disabled took 8.75 seconds. The default restart then reduced the 1 GiB file to 4,096 bytes, preserved the final value and accepted a new write.
+
+## 2026-12-19 · Static routing across addresses
+
+Added explicit private IPv4 binding and an ordered list of advertised addresses. Both MOVED and CLUSTER SLOTS use those addresses. Loopback remains the default. Only deploy on an isolated trusted network or behind authenticated tunnels. Private IP addressing provides no authentication.
+
+[Partition proofs](../specs/Partition.antt) cover the disjointness, completeness and equal width of supported ranges, and the number of slots available given an owner count. The [owner](../src/policy.rt) and [endpoint index and interval](../src/cluster.rt) contracts link those ranges to routing. The [all-slots test](../tests/all_slots.py) checked 2,064,384 direct GETs against each active owner at widths 2, 4, 8, 16, 32 and 64. The loopback address test uses distinct IP addresses in one isolated network namespace. It does not measure a physical network.
+
+Redis 8.12.2 rejected `EX +1` and `EX 01` in the reference process. Keeping canonical TTL digits agrees on rejection, though the error text needs separate comparison.

@@ -13,6 +13,7 @@ mod storage;
 
 pub const VERSION: &str = "0.1.0";
 const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N]
+              [--bind IP] [--advertise IP,IP,...]
               [--dir DIRECTORY [--init | --init-only | --check] [--compact-at-mib N]]
        ratdis --version | --help
 
@@ -35,8 +36,21 @@ fn main() -> ExitCode {
     }
 }
 
+fn natural(arg: String) -> Option<String> {
+    if arg.is_empty() || !arg.as_bytes().iter().all(|c| *c >= b'0' && *c <= b'9') {
+        return None;
+    }
+    Some(arg)
+}
+
+fn address(text: &str) -> Option<Ipv4Addr> {
+    let ip = text.parse::<Ipv4Addr>().ok()?;
+    if ip.is_loopback() || ip.is_private() { Some(ip) } else { None }
+}
+
 struct Options {
     port: u16,
+    bind: Ipv4Addr,
     directory: Option<String>,
     init: bool,
     offline: bool,
@@ -48,6 +62,8 @@ struct Options {
 fn options() -> Option<Options> {
     let mut args = std::env::args().skip(1);
     let mut port = None;
+    let mut bind = None;
+    let mut advertise = None;
     let mut directory = None;
     let mut init = false;
     let mut cluster = None;
@@ -56,23 +72,27 @@ fn options() -> Option<Options> {
     let mut idle = None;
     while let Some(arg) = args.next() {
         if arg == "--port" && port.is_none() {
-            port = Some(args.next()?.parse::<u16>().ok()?);
+            port = Some(natural(args.next()?)?.parse::<u16>().ok()?);
+        } else if arg == "--bind" && bind.is_none() {
+            bind = Some(address(args.next()?.as_str())?);
+        } else if arg == "--advertise" && advertise.is_none() {
+            advertise = Some(args.next()?);
         } else if (arg == "--init" || arg == "--init-only" || arg == "--check") && !init && !offline {
             init = arg != "--check";
             offline = arg != "--init";
         } else if arg == "--compact-at-mib" && compact.is_none() {
-            let mib = args.next()?.parse::<usize>().ok()?;
+            let mib = natural(args.next()?)?.parse::<usize>().ok()?;
             if mib > 1023 { return None; }
             compact = Some(mib * (1 << 20));
         } else if arg == "--idle-seconds" && idle.is_none() {
-            idle = Some(args.next()?.parse::<u32>().ok()? as u64 * 1000);
+            idle = Some(natural(args.next()?)?.parse::<u32>().ok()? as u64 * 1000);
         } else if arg == "--dir" && directory.is_none() {
             let path = args.next()?;
             if path.is_empty() { return None; }
             directory = Some(path);
         } else if arg == "--cluster" && cluster.is_none() {
-            let base = args.next()?.parse::<u16>().ok()?;
-            let count = args.next()?.parse::<u8>().ok()?;
+            let base = natural(args.next()?)?.parse::<u16>().ok()?;
+            let count = natural(args.next()?)?.parse::<u8>().ok()?;
             if count < 2 { return None; }
             cluster = Some((base, count));
         } else {
@@ -82,8 +102,21 @@ fn options() -> Option<Options> {
     if (init || offline || compact.is_some()) && directory.is_none() { return None; }
     let port = port.unwrap_or(6380);
     let (base, count) = cluster.unwrap_or((port, 1));
-    let topology = cluster::Topology::new(port, base, count)?;
-    Some(Options { port, directory, init, topology, offline,
+    let bind = bind.unwrap_or(Ipv4Addr::LOCALHOST);
+    let mut hosts = Vec::new();
+    if let Some(list) = advertise {
+        if count == 1 { return None; }
+        for name in list.as_str().split(',') {
+            if hosts.len() >= count as usize { return None; }
+            let ip = address(name)?;
+            hosts.push(format!("{ip}"));
+        }
+    } else {
+        if count > 1 && bind != Ipv4Addr::LOCALHOST { return None; }
+        for _ in 0..count { hosts.push("127.0.0.1".to_string()); }
+    }
+    let topology = cluster::Topology::new(port, base, count, &hosts)?;
+    Some(Options { port, bind, directory, init, topology, offline,
         compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }
 
@@ -95,7 +128,7 @@ fn run() -> io::Result<()> {
             if first == "--help" { return writeln!(io::stdout(), "{USAGE}"); }
         }
     }
-    let Some(Options { port, directory, init, topology, offline, compact, idle }) = options() else {
+    let Some(Options { port, bind, directory, init, topology, offline, compact, idle }) = options() else {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -113,7 +146,7 @@ fn run() -> io::Result<()> {
         }
         None => None,
     };
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let listener = TcpListener::bind((bind, port))?;
     let mut store = command::Store { cache, journal, topology };
     net::serve(listener, &mut store, idle, clock)
 }
