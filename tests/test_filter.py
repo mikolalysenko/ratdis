@@ -17,6 +17,52 @@ def tag(key):
 
 
 class LookupFilter(unittest.TestCase):
+    def test_binary_key_boundaries_and_replay(self):
+        # Prefixes, embedded CRLF and zero bytes must survive both storage forms.
+        data = bytes(range(256)) * 2
+        keys = [data[:n] for n in (0, 1, 7, 8, 15, 16, 21, 22, 23, 24, 30, 31, 32, 63, 511, 512)]
+        values = [bytes([i]) * (64 if i % 2 else 4096) for i in range(len(keys))]
+        queries = [("GET", k) for k in keys]
+        with TemporaryDirectory() as directory:
+            args = ["--dir", directory, "--compact-at-mib", "0"]
+            with server(*args, "--init") as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("SET", k, v) for k, v in zip(keys, values)]),
+                                 [b"OK"] * len(keys))
+                self.assertEqual(c.pipeline(queries), values)
+                newer = list(reversed(values))
+                self.assertEqual(c.pipeline([("SET", k, v, "GET") for k, v in zip(keys, newer)]),
+                                 values)
+            with server(*args) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline(queries), newer)
+                self.assertEqual(c.pipeline([("DEL", k) for k in keys]), [1] * len(keys))
+            with server(*args) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline(queries), [None] * len(keys))
+
+    def test_reuse_one_expired_position_across_key_sizes(self):
+        guards = colliders(17)
+        short, extra = guards[15:]
+        guards = guards[:15]
+        first, second, last = [bytes(range(254)) * 2 + n.to_bytes(4, "little")
+                               for n in (7072, 8732, 8963)]
+        keys = [first, short, second, last]
+        self.assertEqual({bucket(k) for k in keys}, {0})
+        # Keep fifteen positions live. Reuse the same hole across both storage
+        # forms, then replace one 512-byte key with another sharing 508 bytes.
+        with TemporaryDirectory() as directory:
+            args = ["--dir", directory, "--compact-at-mib", "0"]
+            with server(*args, "--init") as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("SET", k, k) for k in guards]), [b"OK"] * 15)
+                for key in keys[:-1]:
+                    self.assertEqual(c.command("SET", key, bytes(4096), "PX", 10), b"OK")
+                    time.sleep(.035)
+                    self.assertIsNone(c.command("GET", key))
+                self.assertEqual(c.command("SET", last, bytes(64)), b"OK")
+                self.assertIsInstance(c.command("SET", extra, b"no space"), Error)
+            with server(*args) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("GET", k) for k in guards + keys]),
+                                 guards + [None, None, None, bytes(64)])
+                self.assertIsInstance(c.command("SET", extra, b"no space"), Error)
+
     def test_all_sixteen_candidates_require_exact_keys(self):
         # These keys all map to bucket zero. The two raw tags 0 and 1
         # share the normalized tag 1, so every lane needs full equality.
