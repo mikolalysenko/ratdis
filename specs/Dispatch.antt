@@ -1,0 +1,73 @@
+-- Interpret case-insensitive command words as byte strings. The comparison
+-- routine need not allocate a normalized copy on the hot path.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌
+from Rattle.ratdis.types use resp-Frame, kv-Action, command-Store
+from Rattle.ratdis.specs.Store use Served
+from Rattle.ratdis.specs.Routing use Local, Moved
+from Rattle.ratdis.specs.Request use Positive, decimal
+from Rattle.core.specs.Text.Str use SameButCase, in_lowercase
+from Rattle.core.specs.Text.Char use to_ascii_lowercase
+from native.List use get_or, get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌, ◌⊎◌
+from std.Path use refl, ◌≡◌
+from std.Bool use Bool, true, false
+from std.Option use some
+
+abbrev pub fold : List ℕ → List ℕ
+fold = in_lowercase
+
+pub at_lower : (xs ys : List ℕ) (i x y : ℕ) → fold xs ≡ fold ys →
+    get_elem? xs i ≡ some x → get_elem? ys i ≡ some y →
+    to_ascii_lowercase x ≡ to_ascii_lowercase y
+at_lower [] _ _ _ _ _ e _ = absurd (grind only e)
+at_lower (_ ∷ _) [] _ _ _ _ _ e = absurd (grind only e)
+at_lower (_ ∷ _) (_ ∷ _) zero _ _ eq a b = grind
+at_lower (_ ∷ xs) (_ ∷ ys) (suc i) x y eq a b = at_lower xs ys i x y (grind only eq) a b
+
+pub ascii : (xs ys : List ℕ) → SameButCase xs ys ↔ (fold xs ≡ fold ys)
+ascii [] [] = grind
+ascii [] (_ ∷ _) = grind
+ascii (_ ∷ _) [] = grind
+ascii (x ∷ xs) (y ∷ ys) =
+    let rest = ascii xs ys in
+    (λ same.
+        let tail : SameButCase xs ys = (grind only same,
+            λ i a b inside next other. same.1 (suc i) a b (omega only inside) next other) in
+        grind only (rest.0 tail, same.1 0 x y (omega) refl refl),
+     λ eq. (grind only (eq, rest), λ i a b _. at_lower (x ∷ xs) (y ∷ ys) i a b eq))
+
+abbrev pub arg : resp-Frame → ℕ → List ℕ
+arg f i = (get_or f.args i record { now = [] }).now
+
+abbrev pub name : resp-Frame → List ℕ
+name f = fold (arg f 0)
+
+abbrev pub Lease : resp-Frame → ℕ → ℕ → Type 0
+Lease f now end =
+    let ttl = arg f 4 in
+    let n = decimal ttl 0 (length ttl) in
+    (f.count ≡ 5) × Positive ttl × (end ≤ 9223372036854775807)
+    × (((fold (arg f 3) ≡ [ 101, 120 ]) × (end ≡ now + n * 1000))
+      ⊎ ((fold (arg f 3) ≡ [ 112, 120 ]) × (end ≡ now + n)))
+
+-- Complete language of data operations, independent of table capacity.
+abbrev pub Command : resp-Frame → ℕ → kv-Action → Type 0
+Command f now q =
+    let key = arg f 1 in
+    let value = arg f 2 in
+    (length key ≤ 512) × (
+      ((name f ≡ [ 103, 101, 116 ]) × (f.count ≡ 2)
+        × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = false }))
+    ⊎ ((name f ≡ [ 100, 101, 108 ]) × (f.count ≡ 2)
+        × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = true }))
+    ⊎ ((name f ≡ [ 115, 101, 116 ]) × (length value ≤ 4096)
+        × (((f.count ≡ 3) × (q.deadline ≡ 18446744073709551615)) ⊎ Lease f now q.deadline)
+        × (q.key.now ≡ key) × (q.value.now ≡ value) × (q.delete ≡ false)))
+
+abbrev pub Handled : command-Store → command-Store → kv-Action → ℕ → List ℕ → List ℕ → Type 0
+Handled before after q now prefix output =
+    ((before ≡ after) × Moved before.topology q.key.now prefix output) ⊎
+    (Local before.topology q.key.now × (i : ℕ) × (hit : Bool)
+        × Served before.cache.buckets after.cache.buckets before.journal after.journal
+            q now prefix output i hit)

@@ -62,7 +62,7 @@ class Cluster(unittest.TestCase):
                 for i, (lo, hi, node) in enumerate(rows):
                     self.assertEqual((lo, hi), (i * width, (i + 1) * width - 1))
                     self.assertEqual(node[:2], [b"127.0.0.1", base + i])
-                    self.assertEqual(len(node[2]), 40)
+                    self.assertEqual(node[2], f"{base + i:040x}".encode())
                 for start in range(0, 16384, 256):
                     queries = [("GET", keys[s]) for s in range(start, start + 256)]
                     results = c.pipeline(queries)

@@ -16,7 +16,7 @@ permissions:
 jobs:
   prove:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +85,7 @@ jobs:
         run: python3 -B bench/scale.py bazel-bin/ratdis --trials 6
       - name: Check that deliberately broken contracts are rejected
         working-directory: ratdis
-        run: RATDIS_BAZEL_CACHE="$RUNNER_TEMP/rattle-cache" python3 tests/challenge.py
+        run: RATDIS_BAZEL_CACHE="$RUNNER_TEMP/rattle-cache" python3 tests/challenge.py --focused
   soak:
     if: inputs.soak
     needs: prove

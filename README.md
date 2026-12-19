@@ -53,7 +53,7 @@ redis-cli -2 -c -p 7000 SET foo bar
 redis-cli -2 -c -p 7000 GET foo
 ```
 
-Clients use `CLUSTER SLOTS` and `MOVED`. Use 2, 4, 8, 16, 32 or 64 owners on consecutive ports. A failed shard leaves its own slots unavailable. Use \`--bind\` and the same ordered \`--advertise\` list on each owner for multiple hosts.
+Clients use `CLUSTER SLOTS` and `MOVED`. Use 2, 4, 8, 16, 32 or 64 owners on consecutive ports. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts.
 
 For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
 
@@ -61,7 +61,7 @@ For failover, follow [three-voter setup](docs/replication.md#starting-a-three-vo
 
 * The Rattle verdict gives the executable a memory-safety guarantee within the compiler's threat model. The entry point still permits unrestricted IO.
 * [Checked functions and theorems](docs/properties.md) cover request completeness, bounded lookup, single-key operations, expiry, exact journal staging, replay from positional reads, publication barriers and routing. The quorum theorem assumes legal voter transitions and state-preserving transfers. End-to-end service correctness is still open.
-* [4,096 fault rounds](https://github.com/mikolalysenko/ratdis/actions/runs/50419600124) at \`21d385f\` checked 12,288 register histories with process loss, delayed votes, partitions and uncertain writes.
+* [4,096 fault rounds](https://github.com/mikolalysenko/ratdis/actions/runs/50419600124) at `21d385f` checked 12,288 register histories with process loss, delayed votes, partitions and uncertain writes.
 * The [build diary](docs/log.md) records the design, benchmark target set before implementation, failures and fixes.
 * [Benchmark instructions](bench/README.md) describe the one-core Redis comparison and its controls.
 

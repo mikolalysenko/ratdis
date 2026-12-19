@@ -1,4 +1,5 @@
 """Negative controls for the contracts, run after a successful proof build."""
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +14,9 @@ BUGS = [
     ("cluster-index", "port < base || port > last", "port < base || port >= last"),
     ("cluster-bounds", "(i + 1) * width - 1", "(i + 1) * width - 2"),
     ("cluster-hash_input", "&key[start..end]", "key"),
+    ("cluster-impl-Topology-new", "let target = base as usize + i;", "let target = base as usize;"),
+    ("cluster-impl-Topology-redirect", "if target == self.owner", "if target <= self.owner"),
+    ("cluster-impl-Topology-redirect", 'out.extend_from_slice(b"-MOVED ");', 'out.extend_from_slice(b"-ASK ");'),
     ("cluster-key_slot", "crc ^= 0x1021;", "crc ^= 0x1020;"),
     ("delivery-local-io",
      "if !crate::frontier::publish(fd, batch, mark) { return false; }\n    send(replies, results);",
@@ -40,6 +44,12 @@ BUGS = [
     ("consensus-newer", "x.bytes > y.bytes", "x.bytes >= y.bytes"),
     ("consensus-follows", "promised == start.term", "promised >= start.term"),
     ("consensus-replace", "newer(next, old)", "true"),
+    ("command-word", "input.eq_ignore_ascii_case(keyword)", "input == keyword"),
+    ("command-plan", "delete: del,", "delete: !del,"),
+    ("command-plan", 'let seconds = word(args[3], b"EX");', 'let seconds = word(args[3], b"PX");'),
+    ("command-plan", "if key.len() > MAX_KEY", "if key.len() >= MAX_KEY"),
+    ("command-impl-Store-execute", "if self.topology.redirect(action.key, out)",
+     "if self.topology.redirect(action.value, out)"),
     ("command-expiration", "let ttl = positive(text)?;", "if seconds { return None; } let ttl = positive(text)?;"),
     ("command-positive", "ttl.checked_mul(10)", "ttl.checked_mul(11)"),
     ("resp-parse", "if count == 0 { return Err(Malformed); }", "if count <= 1 { return Err(Malformed); }"),
@@ -85,9 +95,9 @@ def challenge(run, source, scratch):
             if clean.count(old) != 1:
                 raise SystemExit(f"stale negative control: {old!r}")
             path.write_text(clean.replace(old, wrong))
-            result = run(package)
-            path.write_text(clean)
             expected = f"error: `{fn}` has goals"
+            result = run(package, fn)
+            path.write_text(clean)
             if result.returncode == 0 or expected not in result.stdout:
                 print(result.stdout[-3000:])
                 raise SystemExit(f"missing rejection for {fn}: {wrong!r}")
@@ -120,14 +130,29 @@ def challenge(run, source, scratch):
         print("rejected one-byte skip between encoded records", flush=True)
 
 
-def bazel(package):
+def bazel(package, function=None, *, focused=False):
     flags = []
     if cache := os.environ.get("RATDIS_BAZEL_CACHE"):
         flags.append(f"--disk_cache={cache}")
-    return subprocess.run(["bazel", "build", "--color=no", "--jobs=2", *flags,
-                           f"//{package.name}:ratdis"],
+    target = f"//{package.name}:ratdis"
+    if focused and function:
+        # The positive build always checks the full verdict first. For the
+        # mutant, ask the same solver to reject the specific changed item.
+        # Model mutations and any ambiguous diagnostic get a full rebuild.
+        prefix = function.removesuffix("-io")
+        result = subprocess.run(["bazel", "run", "--color=no", "--jobs=2", *flags,
+                                 target + ".dev", "--", "--only", prefix, "--no-callees"],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode and f"error: `{function}` has goals" in result.stdout:
+            return result
+        print(f"checking {function} again with a full build", flush=True)
+    return subprocess.run(["bazel", "build", "--color=no", "--jobs=2", *flags, target],
                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
 if __name__ == "__main__":
-    challenge(bazel, Path.cwd(), Path.cwd())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--focused", action="store_true",
+                        help="first try a focused theorem check on each code mutation")
+    args = parser.parse_args()
+    challenge(lambda *params: bazel(*params, focused=args.focused), Path.cwd(), Path.cwd())

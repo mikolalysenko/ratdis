@@ -229,3 +229,9 @@ Compared error responses directly with Redis 8.12.2. Both parsers reject EX +1 a
 A leased SET used to consume 28 bytes for a clock even when its data record would not fit. [The data path](../src/kv.rt) now reserves the entire command before appending anything. The [checked transition](../specs/Store.antt) includes the selected bucket, the pending log bytes, clock floor and exact reply. It also checks preservation of unrelated live entries in both directions. Deliberate omissions of the journal append or the actual installation fail separate obligations.
 
 The development capacity test passed in 29.94 seconds. With 4,080 bytes left, SET with EX was refused without changing the file or value. The same 4,080-byte record without a lease filled the file exactly and recovered across restart and compaction. A separate check now carries the 4,096-bucket shape and uniqueness invariant through every peer turn.
+
+## 2026-12-19 · Dispatch and discovery
+
+Connected the parser's frame type to the actual command planner and the table operation. The checked dispatcher now rules out rejecting a valid GET, SET or DEL without handling it, changing the action, changing the store on an invalid request or executing a remote operation locally. Discovery uses the same slot partition and byte encoders as the checked MOVED handler. A deliberate mutation that routes by value failed the redirect proof.
+
+The application theorem passed, then the optimized development binary passed 69 tests and 2,064,384 owner/slot checks. The hosted job now tries Rattle's focused trial on each deliberate code defect after building the positive verdict. It still requires a failure at the intended function and retries with a full build for any other result. Local make challenge continues to use full builds throughout.

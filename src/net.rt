@@ -124,6 +124,8 @@ impl Peer {
         requires { now ≤ 9223372036854775807 }
         requires shape { length store.old.cache.buckets ≡ 4096 }
         requires unique { specs.Sound store.old.cache.buckets }
+        requires configured { specs.Configured store.old.topology }
+        ensures topology { specs.Configured store.new.topology }
         ensures shape { length store.new.cache.buckets ≡ 4096 }
         ensures unique { specs.Sound store.new.cache.buckets }
     {
@@ -182,6 +184,7 @@ pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
 
 #[unconfined]
 pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()>
+    requires configured { specs.Configured store.old.topology }
     requires valid { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
 {
     let stop = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;

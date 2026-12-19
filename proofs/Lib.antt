@@ -1,6 +1,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.ratdis.specs.Dispatch use ascii
+from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-effect-goal
+from Rattle.std.contracts use string-String-read-Hidden
+from std.Logic use inr
+from Rattle.ratdis.crate.needs use cluster-padding-returns-clause-exact-goal,
+    cluster-append_id-returns-clause-exact-goal, cluster-append_row-returns-clause-exact-goal
+from native.List use replicate
 from Rattle.ratdis.specs.Recovery use seal_form, Mutation
 from Rattle.ratdis.crate.needs use resp-decimal-returns-clause-exact-goal
 from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive
@@ -35,6 +42,8 @@ pub ruleset default_tactic = (
     with_elements, with_exact_clones, at_bound, at_front, at_set_same, at_set_other,
     at_take, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, beyond)
+
+pub ruleset command-word-default_tactic = (default_tactic, ascii)
 
 pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
 
@@ -185,3 +194,21 @@ resp-parse-prove known tail x frame =
     let agree = known.number-len.ensures.complete tail (x.body cur.i) (x.size cur.i)
         (grind only (matches.1, part.0)) (omega only (part.1, fits, frame.2)) in
     grind only (agree, known.in_ok-len.is, known.end.is, part.1, fits, part.3, part.4)
+
+pub cluster-padding-returns-clause-exact {𝓁} : cluster-padding-returns-clause-exact-goal {𝓁}
+unfolding replicate
+cluster-padding-returns-clause-exact known = grind (default_tactic)
+
+pub cluster-append_id-returns-clause-exact {𝓁} : cluster-append_id-returns-clause-exact-goal {𝓁}
+cluster-append_id-returns-clause-exact known = grind (default_tactic, append_assoc)
+
+pub cluster-append_row-returns-clause-exact {𝓁} : cluster-append_row-returns-clause-exact-goal {𝓁}
+cluster-append_row-returns-clause-exact known = grind (default_tactic, append_assoc)
+
+pub command-impl-Store-execute-returns-clause-effect {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    command-impl-Store-execute-returns-clause-effect-goal {𝓁}
+command-impl-Store-execute-returns-clause-effect _ known q valid =
+    let eq : q ≡ known.in-Data.field-0 = grind only (known.in-Data.is, known.plan.ensures.complete q valid) in
+    let local = known.redirect.ensures.local known.if-redirect.is in
+    inr (grind only (local, eq), known.apply.result.0, known.apply.result.1,
+         grind only (eq, local, known.end-self, known.apply.ensures.effect))

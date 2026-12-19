@@ -2,6 +2,7 @@
 use crate::cache::{Cache, MAX_KEY, MAX_VALUE};
 use crate::cluster::Topology;
 use crate::journal::Journal;
+use crate::kv::Action;
 use crate::resp::{self, Frame};
 
 const BAD: &[u8] = b"-ERR syntax error\r\n";
@@ -72,6 +73,80 @@ fn signed(text: &[u8]) -> bool
     n <= i64::MAX as u64
 }
 
+#[total]
+#[inline]
+fn word(input: &[u8], keyword: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.fold input.now ≡ specs.fold keyword.now }
+    ensures no { specs.fold input.now ≡ specs.fold keyword.now → result ≡ true }
+{
+    input.eq_ignore_ascii_case(keyword)
+}
+
+#[derive(Clone, Copy)]
+enum Plan<'a> {
+    Reply(&'static [u8]),
+    Echo(&'a [u8]),
+    Slots,
+    Data(Action<'a>),
+}
+
+#[total]
+fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
+    requires time { now ≤ 9223372036854775807 }
+    ensures sound {
+        elim result [
+            types.command-Plan.Data q ↦ specs.Command request.now now q × specs.Suitable q now
+          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Echo _ ↦ ⊤ | types.command-Plan.Slots ↦ ⊤
+        ]
+    }
+    ensures complete {
+        (q : types.kv-Action) → specs.Command request.now now q → result ≡ types.command-Plan.Data q
+    }
+{
+    let args = &request.args;
+    let count = request.count;
+    let name = args[0];
+    let get = word(name, b"GET");
+    let set = !get && word(name, b"SET");
+    let del = !get && !set && word(name, b"DEL");
+    if !get && !set && !del {
+        if word(name, b"PING") {
+            if count == 1 { return Plan::Reply(b"+PONG\r\n"); }
+            if count == 2 { return Plan::Echo(args[1]); }
+            return Plan::Reply(b"-ERR wrong number of arguments for 'ping' command\r\n");
+        }
+        if count == 2 && word(name, b"CLUSTER") && word(args[1], b"SLOTS") {
+            return Plan::Slots;
+        }
+        return Plan::Reply(b"-ERR unknown command\r\n");
+    }
+    if (set && count != 3 && count != 5) || (!set && count != 2) {
+        if get { return Plan::Reply(b"-ERR wrong number of arguments for 'get' command\r\n"); }
+        if del { return Plan::Reply(b"-ERR wrong number of arguments for 'del' command\r\n"); }
+        if count < 3 { return Plan::Reply(b"-ERR wrong number of arguments for 'set' command\r\n"); }
+        return Plan::Reply(BAD);
+    }
+    let key = args[1];
+    if key.len() > MAX_KEY || (set && args[2].len() > MAX_VALUE) {
+        return Plan::Reply(SIZE);
+    }
+    let mut deadline = if set { u64::MAX } else { 0 };
+    if count == 5 {
+        let seconds = word(args[3], b"EX");
+        if !seconds && !word(args[3], b"PX") { return Plan::Reply(BAD); }
+        match expiration(now, args[4], seconds) {
+            Some(end) => deadline = end,
+            None => return Plan::Reply(if signed(args[4]) { INVALID_TTL } else { INTEGER }),
+        }
+    }
+    Plan::Data(Action {
+        key,
+        value: if set { args[2] } else { b"" },
+        deadline,
+        delete: del,
+    })
+}
+
 pub struct Store {
     pub cache: Cache,
     pub journal: Option<Journal>,
@@ -79,68 +154,34 @@ pub struct Store {
 }
 
 impl Store {
+    #[total]
     pub fn execute(&mut self, request: &Frame<'_>, now: u64, out: &mut Vec<u8>)
         requires time { now ≤ 9223372036854775807 }
+        requires configured { specs.Configured self.old.topology }
+        ensures topology { self.new.topology ≡ self.old.topology }
         requires shape { length self.old.cache.buckets ≡ 4096 }
         ensures shape { length self.new.cache.buckets ≡ 4096 }
         ensures valid { specs.Sound self.old.cache.buckets → specs.Sound self.new.cache.buckets }
+        ensures effect {
+            (q : types.kv-Action) → specs.Command request.now now q →
+            specs.Handled self.old self.new q now out.old out.new
+        }
+        ensures safe {
+            (self.old ≡ self.new) ⊎
+            ((q : types.kv-Action) × specs.Command request.now now q × specs.Local self.old.topology q.key.now)
+        }
     {
-        let args = &request.args;
-        let count = request.count;
-        let name = args[0];
-        if name.eq_ignore_ascii_case(b"PING") {
-            if count == 1 { out.extend_from_slice(b"+PONG\r\n"); }
-            else if count == 2 { resp::bulk(out, args[1]); }
-            else { out.extend_from_slice(b"-ERR wrong number of arguments for 'ping' command\r\n"); }
-            return;
-        }
-        if count == 2 && name.eq_ignore_ascii_case(b"CLUSTER") && args[1].eq_ignore_ascii_case(b"SLOTS") {
-            if self.topology.count == 1 { out.extend_from_slice(b"-ERR cluster support disabled\r\n"); }
-            else { out.extend_from_slice(&self.topology.slots); }
-            return;
-        }
-        let get = name.eq_ignore_ascii_case(b"GET");
-        let set = !get && name.eq_ignore_ascii_case(b"SET");
-        let del = !get && !set && name.eq_ignore_ascii_case(b"DEL");
-        if !get && !set && !del {
-            out.extend_from_slice(b"-ERR unknown command\r\n");
-            return;
-        }
-        if (set && count != 3 && count != 5) || (!set && count != 2) {
-            if get { out.extend_from_slice(b"-ERR wrong number of arguments for 'get' command\r\n"); }
-            else if del { out.extend_from_slice(b"-ERR wrong number of arguments for 'del' command\r\n"); }
-            else if count < 3 { out.extend_from_slice(b"-ERR wrong number of arguments for 'set' command\r\n"); }
-            else { out.extend_from_slice(BAD); }
-            return;
-        }
-        let key = args[1];
-        if key.len() > MAX_KEY || (set && args[2].len() > MAX_VALUE) {
-            out.extend_from_slice(SIZE);
-            return;
-        }
-        let mut deadline = if set { u64::MAX } else { 0 };
-        if count == 5 {
-            let seconds = args[3].eq_ignore_ascii_case(b"EX");
-            if !seconds && !args[3].eq_ignore_ascii_case(b"PX") {
-                out.extend_from_slice(BAD);
+        let action = match plan(request, now) {
+            Plan::Reply(bytes) => { out.extend_from_slice(bytes); return; }
+            Plan::Echo(bytes) => { resp::bulk(out, bytes); return; }
+            Plan::Slots => {
+                if self.topology.count == 1 { out.extend_from_slice(b"-ERR cluster support disabled\r\n"); }
+                else { out.extend_from_slice(&self.topology.slots); }
                 return;
             }
-            match expiration(now, args[4], seconds) {
-                Some(end) => deadline = end,
-                None => {
-                    out.extend_from_slice(if signed(args[4]) { INVALID_TTL } else { INTEGER });
-                    return;
-                }
-            }
-        }
-
-        if self.topology.redirect(key, out) { return; }
-        let action = crate::kv::Action {
-            key,
-            value: if set { args[2] } else { b"" },
-            deadline,
-            delete: del,
+            Plan::Data(q) => q,
         };
+        if self.topology.redirect(action.key, out) { return; }
         crate::kv::apply(&mut self.cache, &mut self.journal, &action, now, out);
     }
 }

@@ -41,20 +41,53 @@ pub struct Topology {
 }
 
 impl Topology {
-    pub fn new(port: u16, base: u16, count: u8, hosts: &[String]) -> Option<Self> {
+    #[total]
+    pub fn new(port: u16, base: u16, count: u8, hosts: &[Vec<u8>]) -> Option<Self>
+        ensures configured { elim result [ Some t ↦ specs.Configured t | None ↦ ⊤ ] }
+        ensures exact {
+            elim result [
+                Some t ↦ (t.count ≡ count) × (base + t.owner ≡ port)
+                    × specs.Destinations t.destinations hosts.now base count
+                    × (t.slots ≡ specs.rows base count hosts.now count)
+              | None ↦ ⊤
+            ]
+        }
+        ensures complete {
+            specs.valid count ≡ true → 0 < base → base ≤ port → port < base + count →
+            base + count ≤ 65536 → length hosts.now ≡ count → result ≢ None
+        }
+    {
         let owner = index(port, base, count)?;
         if hosts.len() != count as usize { return None; }
         let mut destinations = Vec::new();
-        for i in 0..hosts.len() {
-            let ip = hosts[i].as_str();
+        let mut slots = Vec::new();
+        slots.push(b'*');
+        resp::decimal(&mut slots, count as usize);
+        slots.extend_from_slice(b"\r\n");
+        let mut i = 0;
+        while i < hosts.len() {
+            let ip = hosts[i].as_slice();
             let target = base as usize + i;
-            destinations.push(format!(" {ip}:{target}\r\n").into_bytes());
+            let (lo, hi) = bounds(i, count)?;
+            let mut address = Vec::new();
+            address.push(b' ');
+            address.extend_from_slice(ip);
+            address.push(b':');
+            resp::decimal(&mut address, target);
+            address.extend_from_slice(b"\r\n");
+            destinations.push(address);
+            append_row(&mut slots, lo, hi, ip, target);
+            i += 1;
         }
-        let slots = if count == 1 { Vec::new() } else { slot_map(base, count, hosts)? };
         Some(Self { destinations, count, owner, slots })
     }
 
-    pub fn redirect(&self, key: &[u8], out: &mut Vec<u8>) -> bool {
+    #[total]
+    pub fn redirect(&self, key: &[u8], out: &mut Vec<u8>) -> bool
+        requires configured { specs.Configured self.now }
+        ensures remote { result ≡ true → specs.Moved self.now key.now out.old out.new }
+        ensures local { result ≡ false → specs.Local self.now key.now × (out.new ≡ out.old) }
+    {
         if self.count == 1 { return false; }
         let slot = key_slot(key);
         let target = policy::owner(slot, self.count);
@@ -105,15 +138,46 @@ pub fn key_slot(key: &[u8]) -> u16
     crc % 16384
 }
 
-fn slot_map(base: u16, count: u8, hosts: &[String]) -> Option<Vec<u8>> {
-    let mut data = format!("*{count}\r\n").into_bytes();
-    for i in 0..count as usize {
-        let (lo, hi) = bounds(i, count)?;
-        let ip = hosts[i].as_str();
-        let size = ip.len();
-        let port = base as usize + i;
-        let row = format!("*3\r\n:{lo}\r\n:{hi}\r\n*3\r\n${size}\r\n{ip}\r\n:{port}\r\n$40\r\n{port:040x}\r\n");
-        data.extend_from_slice(row.as_bytes());
-    }
-    Some(data)
+#[total]
+fn hex(n: usize) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex n }
+{
+    if n < 10 { b'0' + n as u8 } else { b'a' + (n - 10) as u8 }
+}
+
+// Stable node id, 40 lower-case hex digits with the port in the last four.
+#[total]
+fn append_row(data: &mut Vec<u8>, lo: usize, hi: usize, ip: &[u8], port: usize)
+    ensures exact { data.new ≡ data.old ++ specs.row lo hi ip.now port }
+{
+    data.extend_from_slice(b"*3\r\n:");
+    resp::decimal(data, lo);
+    data.extend_from_slice(b"\r\n:");
+    resp::decimal(data, hi);
+    data.extend_from_slice(b"\r\n*3\r\n");
+    resp::bulk(data, ip);
+    data.push(b':');
+    resp::decimal(data, port);
+    data.extend_from_slice(b"\r\n$40\r\n");
+    append_id(data, port);
+    data.extend_from_slice(b"\r\n");
+}
+
+#[total]
+fn append_id(data: &mut Vec<u8>, port: usize)
+    ensures exact { data.new ≡ data.old ++ specs.node port }
+{
+    padding(data);
+    data.push(hex(port / 4096 % 16));
+    data.push(hex(port / 256 % 16));
+    data.push(hex(port / 16 % 16));
+    data.push(hex(port % 16));
+}
+
+#[total]
+fn padding(data: &mut Vec<u8>)
+    ensures exact { data.new ≡ data.old ++ specs.replicate 36 48 }
+{
+    data.extend_from_slice(&[b'0'; 36]);
 }

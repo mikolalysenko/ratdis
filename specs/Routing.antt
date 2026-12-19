@@ -1,0 +1,71 @@
+-- Static discovery and redirects use the same complete partition.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use cluster-Topology
+from Rattle.ratdis.specs.Hash use Tag, xmodem
+from Rattle.ratdis.specs.Partition use covers, disjoint, valid, span
+from Rattle.ratdis.specs.Store use bulk, same_key
+from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from RattleGenerated.Prelude use Some
+from native.List use get_or, get_elem?, length, replicate
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub hex : ℕ → ℕ
+hex n = cond (ltb n 10) (48 + n) (87 + n)
+
+abbrev pub node : ℕ → List ℕ
+node p = replicate 36 48 ++ [ hex (p / 4096 % 16), hex (p / 256 % 16), hex (p / 16 % 16), hex (p % 16) ]
+
+abbrev pub endpoint : List ℕ → ℕ → List ℕ
+endpoint host port = [ 32 ] ++ host ++ [ 58 ] ++ of_natural port ++ [ 13, 10 ]
+
+abbrev pub Destinations : List (List ℕ) → List (List ℕ) → ℕ → ℕ → Type 0
+Destinations entries hosts base n =
+    (length entries ≡ n) × ((i : ℕ) → i < n →
+        get_elem? entries i ≡ Some (endpoint (get_or hosts i []) (base + i)))
+
+abbrev pub row : ℕ → ℕ → List ℕ → ℕ → List ℕ
+row lo hi host port =
+    [ 42, 51, 13, 10, 58 ] ++ of_natural lo ++ [ 13, 10, 58 ] ++ of_natural hi
+    ++ [ 13, 10, 42, 51, 13, 10 ] ++ bulk host ++ [ 58 ] ++ of_natural port
+    ++ [ 13, 10, 36, 52, 48, 13, 10 ] ++ node port ++ [ 13, 10 ]
+
+abbrev pub rows : ℕ → ℕ → List (List ℕ) → ℕ → List ℕ
+rows _ count _ zero = [ 42 ] ++ of_natural count ++ [ 13, 10 ]
+rows base count hosts (suc i) =
+    rows base count hosts i ++ row (i * span count)
+        ((i + 1) * span count - 1) (get_or hosts i []) (base + i)
+
+abbrev pub Configured : cluster-Topology → Type 0
+Configured t = (valid t.count ≡ true) × (t.owner < t.count) × (length t.destinations ≡ t.count)
+
+abbrev pub Target : ℕ → List ℕ → ℕ → ℕ → Type 0
+Target count key slot i =
+    (slot < 16384) × (i < count) × covers count i slot
+    × (tag : List ℕ) × Tag key tag × (slot ≡ xmodem tag (length tag) % 16384)
+
+pub same_tag : (key x y : List ℕ) → Tag key x → Tag key y → x ≡ y
+same_tag key x y a b =
+    let one : (x ≡ key) ⊎ (x ≢ key) = grind only (same_bytes x key) in
+    let two : (y ≡ key) ⊎ (y ≢ key) = grind only (same_bytes y key) in
+    grind only (one, two, a, b)
+
+pub unique : (count : ℕ) (key : List ℕ) (s t i j : ℕ) → valid count ≡ true →
+    Target count key s i → Target count key t j → (s ≡ t) × (i ≡ j)
+unique count key s t i j good a b = grind only (a, b, good, same_tag, disjoint)
+
+abbrev pub Local : cluster-Topology → List ℕ → Type 0
+Local t key = (t.count ≡ 1) ⊎ ((slot : ℕ) × Target t.count key slot t.owner)
+
+abbrev pub Moved : cluster-Topology → List ℕ → List ℕ → List ℕ → Type 0
+Moved t key prefix output =
+    (slot : ℕ) × (target : ℕ) × Target t.count key slot target × (target ≢ t.owner)
+    × (output ≡ prefix ++ [ 45, 77, 79, 86, 69, 68, 32 ] ++ of_natural slot ++ get_or t.destinations target [])
+
+pub exclusive : (t : cluster-Topology) (key prefix output : List ℕ) →
+    Configured t → Local t key → Moved t key prefix output → ⊥
+exclusive t key prefix output good local moved = grind only (good, local, moved, unique)

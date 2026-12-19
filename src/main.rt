@@ -77,7 +77,9 @@ struct Options {
 }
 
 #[unconfined]
-fn options() -> Option<Options> {
+fn options() -> Option<Options>
+    ensures topology { elim result [ Some o ↦ specs.Configured o.topology | None ↦ ⊤ ] }
+{
     let mut args = std::env::args().skip(1);
     let mut port = None;
     let mut bind = None;
@@ -151,11 +153,11 @@ fn options() -> Option<Options> {
         for name in list.as_str().split(',') {
             if hosts.len() >= count as usize { return None; }
             let ip = address(name)?;
-            hosts.push(format!("{ip}"));
+            hosts.push(format!("{ip}").into_bytes());
         }
     } else {
         if count > 1 && bind != Ipv4Addr::LOCALHOST { return None; }
-        for _ in 0..count { hosts.push("127.0.0.1".to_string()); }
+        for _ in 0..count { hosts.push(b"127.0.0.1".to_vec()); }
     }
     let topology = cluster::Topology::new(port, base, count, &hosts)?;
     Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, recover,
