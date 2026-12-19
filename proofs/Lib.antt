@@ -462,7 +462,7 @@ net-consume-loop-pos-preserved _ known =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
         f known.borrow-execute-in-Ok.new known.borrow-execute-in-Ok-2.new known.borrow-execute.new cur.invariant.5 parsed
-        (grind only step.topology, step.effect, step.safe, grind, step.protocol, step.output) in
+        (grind only step.topology, step.effect, step.safe, grind, step.protocol, step.output, step.valid) in
     (step.shape, step.valid cur.invariant.1, grind only (step.topology, cur.invariant.2),
         omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
         omega only (cur.invariant.4, known.pos.is, step.budget), grind only (trace, known.pos.is))
@@ -1338,8 +1338,7 @@ net-gather-io-loop-j-preserved _ known =
         (here, after, cur.invariant.8, visit, refl, refl, refl, ext.ensures.plain.visits, ext.ensures.io) in
     let saved : Recorded a.store.old after.store = elim called.ensures.plain.records [
         inl unchanged ↦ grind only (unchanged, cur.invariant.9)
-      | inr written ↦ trans a.store.old.cache.buckets cur.store.cache.buckets after.store.cache.buckets
-            a.store.old.journal cur.store.journal after.store.journal cur.invariant.9 written
+      | inr written ↦ trans a.store.old cur.store after.store cur.invariant.9 written
     ] in
     let step : suc cur.j ≡ known.j.result = omega only known.j.is in
     (omega only (cur.invariant.0, ext.ensures.plain.visits.0), ext.ensures.plain.visits.1,
