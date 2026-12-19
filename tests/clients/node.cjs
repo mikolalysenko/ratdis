@@ -33,6 +33,19 @@ async function exercise(client, io) {
     const lengths = await Promise.all(names.map(key => io ? client.strlen(key) : client.strLen(key)));
     assert.deepEqual(lengths, values.map(v => Buffer.byteLength(v)));
     assert.deepEqual(await Promise.all(names.map(key => client.exists(key))), names.map(() => 1));
+    const blocked = await Promise.all(names.map(key => io
+      ? client.set(key, 'ignored', 'NX', 'GET')
+      : client.set(key, 'ignored', { condition: 'NX', GET: true })));
+    assert.deepEqual(blocked, values);
+    const swapped = await Promise.all(names.map(key => io
+      ? client.set(key, 'next', 'KEEPTTL', 'XX', 'GET')
+      : client.set(key, 'next', { expiration: 'KEEPTTL', condition: 'XX', GET: true })));
+    assert.deepEqual(swapped, values);
+    for (const key of names) {
+      assert.equal(await client.get(key), 'next');
+      const ttl = io ? await client.pttl(key) : await client.pTTL(key);
+      assert.ok(ttl > 0 && ttl <= 60000);
+    }
     assert.deepEqual(await Promise.all(names.map(key => client.del(key))), names.map(() => 1));
     await Promise.all(names.map((key, i) => client.set(key, values[i])));
     const old = await Promise.all(names.map(key => io ? client.getdel(key) : client.getDel(key)));
