@@ -3,6 +3,7 @@
 set -euo pipefail
 dest=${1:?pass a new directory for the Rattle checkout}
 "$(dirname "$0")/rattle-source.sh" "$dest"
+"$(dirname "$0")/signal-effects.sh" "$dest"
 cd "$dest"
 curl -fsSL --connect-timeout 15 --max-time 180 --retry 3 --retry-all-errors \
   https://github.com/aarondcarr/rattle-automata/releases/download/build-3237c1496/rattle-3237c1496-x86_64-linux.tar.gz -o binary.tar.gz

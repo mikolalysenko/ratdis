@@ -33,7 +33,7 @@ jobs:
         id: library
         with:
           path: ${{ runner.temp }}/rattle-cache
-          key: rattle-3237c1496-f33002fb-linux-v1
+          key: rattle-3237c1496-f33002fb-signals-ff87123c-v1
       - name: Check Rattle's standard library
         working-directory: ratdis
         run: |
@@ -42,7 +42,7 @@ jobs:
         if: steps.library.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/rattle-cache
-          key: rattle-3237c1496-f33002fb-linux-v1
+          key: rattle-3237c1496-f33002fb-signals-ff87123c-v1
       - name: Verify and optimize ratdis
         working-directory: ratdis
         run: bazel build --jobs=2 --disk_cache="$RUNNER_TEMP/rattle-cache" //:ratdis

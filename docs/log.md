@@ -263,3 +263,9 @@ The application theorem passed. All 75 integration tests passed on the developme
 ## 2026-12-19 · Library discovery
 
 Added bounded command discovery with real arity and key positions for GET, SET and single-key DEL. INFO exposes storage and version metadata. CLUSTER INFO reports the local static assignment, never remote liveness. The application theorem and all 77 integration tests passed. The [client harness](../tests/clients/) completed standalone and cross-owner requests with redis-py 8.2.1, node-redis 6.4.0, ioredis 6.2.0 and go-redis 9.24.1 on the development build. Added a separate workflow job for the same checks against the checked artifact.
+
+## 2026-12-19 · Checking the signal dependency
+
+The first program-wide system call limit was rejected, including on startup, signal descriptor access, waiting and implicit close. The pinned standard library has a checked IO log for signal delivery but lacks the separate effect limit used at an unconfined entry point.
+
+Added [six restrictions](../tools/signal-effects.sh) to the pinned standard library's effect table in the disposable builder. The script checks the file digest before and after. It changes no Rattle source code, compiler, logic, axiom or bootstrap artifact. Each restriction adds obligations to the standard library build. The contract compilation passed locally. The next check is the hosted proof of the library bodies, with a separate cache key.
