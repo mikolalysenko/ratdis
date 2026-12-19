@@ -491,7 +491,24 @@ class AuthProtocolTests(unittest.TestCase):
             self.assertNotEqual(bad_res.returncode, 0)
 
             port = port_number()
-            with running([SERVER, "--port", str(port), *quorum_args], port) as owner:
+            owner_log = tempfile.TemporaryFile()
+            owner = subprocess.Popen(
+                [SERVER, "--port", str(port), *quorum_args],
+                stdout=owner_log, stderr=owner_log,
+            )
+            try:
+                start_deadline = time.monotonic() + 12.0
+                while owner.poll() is None and time.monotonic() < start_deadline:
+                    try:
+                        with Client(port) as probe:
+                            if probe.command("PING") == b"PONG":
+                                break
+                    except (OSError, EOFError):
+                        time.sleep(0.01)
+                else:
+                    owner_log.seek(0)
+                    raise RuntimeError(f"{SERVER} did not start: {owner_log.read(4096)!r}")
+
                 cmdline = Path(f"/proc/{owner.pid}/cmdline").read_bytes()
                 self.assertNotIn(self.key, cmdline)
                 self.assertNotIn(self.key.hex().encode(), cmdline)
@@ -523,7 +540,26 @@ class AuthProtocolTests(unittest.TestCase):
                             break
                         time.sleep(0.1)
                     else:
-                        self.fail("voter 2 did not rejoin and catch up with --auth-file")
+                        owner_status = owner.poll()
+                        owner_log.seek(0)
+                        owner_err = owner_log.read(4096)
+                        v2_proc, v2_log = procs[2]
+                        v2_status = v2_proc.poll()
+                        v2_log.seek(0)
+                        v2_err = v2_log.read(4096)
+                        v0_raw = (self.voters[0].path / "ratdis.replica").read_bytes()
+                        v2_raw = (self.voters[2].path / "ratdis.replica").read_bytes()
+                        v0_hdr = v0_raw[:60]
+                        v2_hdr = v2_raw[:60]
+                        self.fail(
+                            "voter 2 did not rejoin and catch up with --auth-file: "
+                            f"owner_status={owner_status!r} owner_stderr={owner_err!r} "
+                            f"v2_status={v2_status!r} v2_stderr={v2_err!r} "
+                            f"v0_len={len(v0_raw)} v2_len={len(v2_raw)} "
+                            f"v0_hdr={v0_hdr.hex()} v2_hdr={v2_hdr.hex()}"
+                        )
+            finally:
+                stop_proc(owner, owner_log)
 
             # Restart owner (wait out HOLD_MS via --standby; fresh election with FETCH/PROMOTE/INSTALL).
             port2 = port_number()
@@ -535,6 +571,49 @@ class AuthProtocolTests(unittest.TestCase):
         finally:
             for item in procs:
                 stop_proc(*item)
+
+    def test_unauthenticated_slowloris_do_not_lock_out_auth_client(self):
+        v = self.voters[0]
+        proc, log = start_auth_voter(v, self.key_file, self.key)
+        campers = []
+        try:
+            for _ in range(16):
+                campers.append(socket.create_connection(("127.0.0.1", v.port), timeout=2))
+            # Unhandshaked silent connections must be dropped after HANDSHAKE_MS (2s),
+            # well before IDLE_MS (5s), freeing slots for authenticated clients.
+            time.sleep(3.2)
+            with AuthClient(v, self.key, timeout=2.0) as client:
+                code, promised, point, _, _ = client.ask(INSPECT)
+                self.assertEqual(code, OK)
+                self.assertEqual(promised, 0)
+                self.assertEqual(point, (0, 0, 16))
+        finally:
+            for sock in campers:
+                sock.close()
+            stop_proc(proc, log)
+
+    def test_active_auth_client_not_evicted_while_idle_campers_reclaimed(self):
+        v = self.voters[0]
+        proc, log = start_auth_voter(v, self.key_file, self.key)
+        campers = []
+        try:
+            with AuthClient(v, self.key, timeout=2.0) as active:
+                self.assertEqual(active.ask(INSPECT)[0], OK)
+                for _ in range(15):
+                    campers.append(AuthClient(v, self.key, timeout=2.0))
+                # Keep active busy past IDLE_MS while 15 handshaked campers sit silent.
+                deadline = time.monotonic() + 6.5
+                while time.monotonic() < deadline:
+                    self.assertEqual(active.ask(INSPECT)[0], OK)
+                    time.sleep(0.5)
+                # New authenticated client must succeed by evicting an idle handshaked camper.
+                with AuthClient(v, self.key, timeout=3.0) as newcomer:
+                    self.assertEqual(newcomer.ask(INSPECT)[:3], (OK, 0, (0, 0, 16)))
+                self.assertEqual(active.ask(INSPECT)[:3], (OK, 0, (0, 0, 16)))
+        finally:
+            for client in campers:
+                client.close()
+            stop_proc(proc, log)
 
     def test_backward_compatible_unauthenticated_mode(self):
         plain_dirs = [self.root / f"p{i}" for i in range(3)]

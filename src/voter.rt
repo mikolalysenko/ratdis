@@ -25,6 +25,9 @@ const META_NEXT: &str = "ratdis.promise.next";
 const DATA: &str = "ratdis.replica";
 const DATA_NEXT: &str = "ratdis.replica.next";
 const CLIENTS: usize = 16;
+const POLL_MS: u32 = 1000;
+const HANDSHAKE_MS: u64 = 2000;
+const IDLE_MS: u64 = 5000;
 
 struct Connection {
     socket: TcpStream,
@@ -32,6 +35,7 @@ struct Connection {
     offer: Option<Message>,
     auth: Option<auth::Session>,
     handshaked: bool,
+    active: Instant,
 }
 
 impl Connection {
@@ -40,12 +44,67 @@ impl Connection {
         ensures spent {
             (result ≡ self.old.offer) × (self.new.offer ≡ None) × (self.new.socket ≡ self.old.socket)
             × (self.new.auth ≡ self.old.auth) × (self.new.handshaked ≡ self.old.handshaked)
+            × (self.new.active ≡ self.old.active)
         }
     {
         let prior = self.offer;
         self.offer = None;
         prior
     }
+}
+
+// When all client slots are occupied, evict the least-recently-active
+// connection whose idle time has reached IDLE_MS (> rpc::HOLD_MS).
+#[unconfined]
+fn evict_idle(clients: &mut [Option<Connection>]) -> bool {
+    let mut victim: Option<(usize, u128)> = None;
+    let mut i = 0usize;
+    while i < clients.len() {
+        if let Some(peer) = &clients[i] {
+            let idle = peer.active.elapsed().as_millis();
+            if idle >= IDLE_MS as u128 {
+                let older = match victim {
+                    Some((_, best)) => idle > best,
+                    None => true,
+                };
+                if older { victim = Some((i, idle)); }
+            }
+        }
+        i += 1;
+    }
+    if let Some((idx, _)) = victim {
+        clients[idx] = None;
+        return true;
+    }
+    false
+}
+
+// Drop unhandshaked connections silent for >= HANDSHAKE_MS when auth is
+// enabled; if every slot remains occupied, reclaim the oldest idle slot.
+#[unconfined]
+fn sweep_idle(clients: &mut [Option<Connection>], require_auth: bool) -> bool {
+    let mut freed = false;
+    let mut full = true;
+    let mut i = 0usize;
+    while i < clients.len() {
+        let drop_peer = match &clients[i] {
+            Some(peer) => require_auth && !peer.handshaked
+                && peer.active.elapsed().as_millis() >= HANDSHAKE_MS as u128,
+            None => false,
+        };
+        if drop_peer {
+            clients[i] = None;
+            freed = true;
+        }
+        if clients[i].is_none() {
+            full = false;
+        }
+        i += 1;
+    }
+    if full && evict_idle(clients) {
+        freed = true;
+    }
+    freed
 }
 
 struct Voter {
@@ -564,8 +623,10 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
         slot += 1;
     }
     let mut events = [0usize; net::EVENTS];
+    let mut listener_paused = false;
+    let mut last_sweep = Instant::now();
     loop {
-        let n = crate::mux::wait(epoll as u32, &mut events, u32::MAX);
+        let n = crate::mux::wait(epoll as u32, &mut events, POLL_MS);
         if n == -4 { continue; }
         if n < 0 || n as usize > net::EVENTS { return Err(ErrorKind::Other.into()); }
         for j in 0..n as usize {
@@ -577,7 +638,14 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
             if i == CLIENTS {
                 let mut accepted = 0usize;
                 while accepted < CLIENTS {
-                    if clients.iter().all(|item| item.is_some()) { break; }
+                    if clients.iter().all(|item| item.is_some())
+                        && !sweep_idle(&mut clients, key.is_some()) {
+                        if !listener_paused &&
+                            net::interest(epoll as u32, listener.as_raw_fd(), CLIENTS, 0, false) {
+                            listener_paused = true;
+                        }
+                        break;
+                    }
                     accepted += 1;
                     match listener.accept() {
                         Ok((stream, _)) => {
@@ -589,6 +657,7 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
                                         offer: None,
                                         auth: None,
                                         handshaked: key.is_none(),
+                                        active: Instant::now(),
                                     });
                                 }
                             }
@@ -608,6 +677,7 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
                                     peer.socket.as_raw_fd() as u32, voter.id, &k);
                                 if peer.auth.is_some() {
                                     peer.handshaked = true;
+                                    peer.active = Instant::now();
                                     true
                                 } else {
                                     false
@@ -619,13 +689,27 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
                         false
                     } else {
                         match auth::receive(peer.socket.as_raw_fd() as u32, &mut peer.auth, voter.id) {
-                            Some((req, raw)) => voter.handle(peer, req, &raw)?,
+                            Some((req, raw)) => {
+                                let ok = voter.handle(peer, req, &raw)?;
+                                if ok { peer.active = Instant::now(); }
+                                ok
+                            }
                             None => false,
                         }
                     };
                     if !keep { clients[i] = None; }
                 }
             }
+        }
+        if n == 0 || last_sweep.elapsed().as_millis() >= POLL_MS as u128 {
+            let _ = sweep_idle(&mut clients, key.is_some());
+            last_sweep = Instant::now();
+        }
+        if listener_paused && clients.iter().any(|item| item.is_none()) {
+            if !net::interest(epoll as u32, listener.as_raw_fd(), CLIENTS, 1, false) {
+                return Err(ErrorKind::Other.into());
+            }
+            listener_paused = false;
         }
     }
 }
