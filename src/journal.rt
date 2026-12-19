@@ -652,6 +652,7 @@ impl Journal {
             × (result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced))
         }
         ensures descriptor { self.new.fd ≡ self.old.fd }
+        ensures target { specs.JournalTarget self.old self.new }
         always io { specs.Own (specs.Deciding self.old replies.now io.old) io.log }
         ensures io { specs.Decided self.old replies.now results.new io.old io.new result }
     {

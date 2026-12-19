@@ -1,0 +1,149 @@
+-- From one fixed generation and term to another point on the same
+-- journal. Commands extend the logical stream. Successful commits move
+-- bytes from the pending buffer to its published prefix.
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.ratdis.types use journal-Journal, cluster-Topology
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Transition use Table, start, concat
+from Rattle.ratdis.specs.Identity use JournalTarget, role
+from Rattle.ratdis.specs.ValidatedTrace use Certified, quiet, join, replayable, replicable
+from Rattle.ratdis.specs.Append use Appendable
+from Rattle.ratdis.specs.Replay use Recoverable
+from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Bridge use Recorded, Suffix, unchanged, Stored, end
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use length, length-append
+from std.List use List, [], ◌++◌, append_assoc, append-nil
+from std.Path use ◌≡◌, refl, subst, sym, ap
+from std.Logic use ◌⊎◌, inl, inr
+
+pub record Extension (top : cluster-Topology) (a b : Table) (j k : journal-Journal) : Type 0 where
+    pub target : JournalTarget j k
+    pub generated : List ℕ
+    pub published : List ℕ
+    pub offset : k.synced ≡ j.synced + length published
+    pub bytes : published ++ k.pending ≡ j.pending ++ generated
+    pub trace : Certified top.count top.owner (end j) (start a j.floor) generated (start b k.floor)
+
+pub advance : (top : cluster-Topology) (a b : Table) (j k : journal-Journal) →
+    (e : Extension top a b j k) → end k ≡ end j + length e.generated
+advance top a b j k e =
+    omega only (e.offset, ap length e.bytes, length-append e.published k.pending,
+        length-append j.pending e.generated)
+
+pub append : (top : cluster-Topology) (a b c : Table) (j k m : journal-Journal) →
+    Extension top a b j k → Extension top b c k m → Extension top a c j m
+append top a b c j k m x y =
+    let at = advance top a b j k x in
+    record {
+        target = grind only (x.target, y.target);
+        generated = x.generated ++ y.generated;
+        published = x.published ++ y.published;
+        offset = omega only (x.offset, y.offset, length-append x.published y.published);
+        bytes = grind only (x.bytes, y.bytes, append_assoc x.published y.published m.pending,
+            append_assoc x.published k.pending y.generated, append_assoc j.pending x.generated y.generated);
+        trace = join top.count top.owner (end j) (start a j.floor) (start b k.floor) (start c m.floor)
+            x.generated y.generated x.trace (grind only (at, y.trace))
+    }
+
+abbrev pub Next : cluster-Topology → Table → Table → Option journal-Journal → Option journal-Journal → Type 0
+Next top a b old new = elim old [
+    None ↦ new ≡ None
+  | Some j ↦ (k : journal-Journal) × (new ≡ Some k) × Extension top a b j k
+]
+
+pub staged : (top : cluster-Topology) (a b : Table) (old new : Option journal-Journal) →
+    Suffix top a b old new → Next top a b old new
+staged top a b None new prior = prior
+staged top a b (Some j) new prior =
+    (prior.0, prior.1, record {
+        target = (prior.6.0, prior.6.1, prior.6.2, prior.6.3, ap role prior.6.4);
+        generated = prior.3; published = [];
+        offset = omega only prior.2;
+        bytes = prior.4; trace = prior.5
+    })
+
+pub combined : (top : cluster-Topology) (a b c : Table) (old mid new : Option journal-Journal) →
+    Next top a b old mid → Next top b c mid new → Next top a c old new
+combined top a b c None mid new x y = grind only (x, y)
+combined top a b c (Some j) mid new x y =
+    let rest : Next top b c (Some x.0) new = grind only (x.1, y) in
+    (rest.0, rest.1, append top a b c j x.0 rest.0 x.2 rest.2)
+
+abbrev pub Chain : command-Store → command-Store → Type 0
+Chain a b = (a.topology ≡ b.topology)
+    × Next a.topology a.cache.buckets b.cache.buckets a.journal b.journal
+
+pub pending : (a b : command-Store) → Recorded a b → Chain a b
+pending a b record_step =
+    (record_step.0, staged a.topology a.cache.buckets b.cache.buckets a.journal b.journal record_step.1)
+
+pub idle : (a : command-Store) → Chain a a
+idle a = pending a a (unchanged a)
+
+pub follow : (a b c : command-Store) → Chain a b → Chain b c → Chain a c
+follow a b c x y =
+    (grind only (x.0, y.0),
+     combined a.topology a.cache.buckets b.cache.buckets c.cache.buckets a.journal b.journal c.journal
+        x.1 (subst (λ top. Next top b.cache.buckets c.cache.buckets b.journal c.journal) (sym x.0) y.1))
+
+-- Leave the staged state alone or take an ordinary successful commit.
+-- A failed barrier, replacement file, takeover or compaction ends a trace.
+abbrev pub Commit : journal-Journal → journal-Journal → Type 0
+Commit j k = JournalTarget j k × (k.pending ≡ []) × (k.floor ≡ j.floor) × (k.synced ≡ end j)
+
+abbrev pub Boundary : command-Store → command-Store → Type 0
+Boundary a b = (a ≡ b) ⊎
+    ((j : journal-Journal) × (k : journal-Journal) × (a.cache ≡ b.cache) × (a.topology ≡ b.topology)
+        × (a.journal ≡ Some j) × (b.journal ≡ Some k) × Commit j k)
+
+pub boundary : (a b : command-Store) → Boundary a b → Chain a b
+boundary a b step =
+    elim step [
+        inl steady ↦ grind only (steady, idle a)
+      | inr done ↦
+            let j = done.0 in
+            let k = done.1 in
+            let e : Extension a.topology a.cache.buckets b.cache.buckets j k = record {
+                target = done.6.0;
+                generated = []; published = j.pending;
+                offset = done.6.3;
+                bytes = grind only done.6.1;
+                trace = grind only (done.2, done.6.2,
+                    quiet a.topology.count a.topology.owner (end j) (start a.cache.buckets j.floor))
+            } in
+            let witness : Next a.topology a.cache.buckets b.cache.buckets (Some j) b.journal =
+                (k, done.5, e) in
+            (done.3, grind only (witness, done.4))
+    ]
+
+-- One exact physical history covers any number of successful commits.
+pub stored : (initial : Table) (stable : List ℕ) (top : cluster-Topology) (a b : Table)
+    (j k : journal-Journal) → Stored initial stable a j → (e : Extension top a b j k) →
+    Stored initial (stable ++ e.published) b k
+stored initial stable top a b j k prior e =
+    let prefix = stable ++ j.pending in
+    let offset : end j ≡ 16 + length prefix = grind only (prior.offset, length-append stable j.pending) in
+    let run = concat 16 (start initial 0) (start a j.floor) (start b k.floor) prefix e.generated
+        prior.witness (grind only (e.trace.0, offset)) in
+    record {
+        offset = omega only (prior.offset, e.offset, length-append stable e.published);
+        witness = grind only (run, e.bytes, append_assoc stable e.published k.pending,
+            append_assoc stable j.pending e.generated)
+    }
+
+pub valid : (top : cluster-Topology) (a b : Table) (j k : journal-Journal) →
+    (e : Extension top a b j k) → Sound a →
+    Recoverable top.count top.owner (end j) (start a j.floor) e.generated
+    × Appendable top.count top.owner (end j) (start a j.floor) e.generated
+valid top a b j k e sound =
+    (replayable top.count top.owner (end j) (start a j.floor) e.generated (start b k.floor) e.trace,
+     replicable top.count top.owner (end j) (start a j.floor) e.generated (start b k.floor) e.trace sound)
+
+-- Between clean group boundaries the generated and published byte
+-- strings coincide. Even when a receive group has no data, reads and
+-- mutations cannot introduce a gap in this equality.
+pub clean : (top : cluster-Topology) (a b : Table) (j k : journal-Journal) →
+    (e : Extension top a b j k) → j.pending ≡ [] → k.pending ≡ [] → e.published ≡ e.generated
+clean top a b j k e left right =
+    grind only (e.bytes, left, right, append-nil e.published)
