@@ -101,6 +101,19 @@ each of which has sent PING. `first_prefix` times their next request,
 the prefixed map. Each phase visits the extra clients serially.
 Use `--peers 0` to skip these measurements.
 
+```sh
+python3 bench/discovery.py bazel-bin/ratdis --baseline /path/to/previous --counts 16384 --readers 1 4 --probes 512
+```
+
+With `--readers` each trial also measures small GET latency on slot zero,
+first alone, then alongside the requested numbers of map readers. Each
+reader keeps four discovery requests outstanding. The driver checks every
+received byte, including the remaining replies after timing. The `get`
+field reports latency percentiles and the number of discovery bytes
+received during the GET sample. The same driver schedules all reads and
+prioritizes ready GETs. Its own CPU time and scheduling delays can affect
+the result, especially when the driver and owner share physical resources.
+
 ### Durable expansion and partial outages
 
 To test many live owners with a single driver, use a local volume
