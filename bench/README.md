@@ -49,6 +49,75 @@ Use `--cpus` followed by one CPU per server and one per worker, servers first. T
 
 `--capacity` runs an additional untimed comparison with fresh processes. It attempts 65,536 distinct keys per owner on average, following the requested distribution. It reads every key back after all writes and checks each accepted value and each refusal. The ratio compares accepted keys in a spread cluster to those on one standalone owner. It depends on key distribution and bucket occupancy. A skewed workload can exhaust one owner's buckets while others remain mostly empty.
 
+### Durable expansion and partial outages
+
+To test many live owners with a single driver, use a local volume
+supporting [the journal operations](../docs/storage.md) for `TMPDIR`.
+Leave consecutive loopback ports below the ephemeral range free and allow
+enough processes, file descriptors and memory for the chosen size.
+The harness uses private temporary directories and stops the owners on
+exit. The default launches 97 owners. Start smaller on a constrained host.
+
+```sh
+python3 bench/fleet.py bazel-bin/ratdis --owners 3 --rounds 1
+python3 bench/fleet.py bazel-bin/ratdis --owners 97 --rounds 16
+```
+
+The driver enumerates every Redis slot in order. For each slot it tries
+`--rounds` distinct five-byte binary keys with a common tag and 64-byte
+values. It computes the exact expected assignments, bucket refusals and
+values independently. The standalone process is killed after checking all
+replies. An offline split must leave its file intact and produce a stamped
+image of the expected length for every destination. Slot order can leave
+some initial children empty. With all new owners running, the driver
+compares every projected hit and miss, retries the refused keys and checks
+all candidates again. The accepted count concerns this finite workload.
+
+The driver then sends SIGKILL to every fourth owner starting with owner 0.
+It changes one available value per occupied slot where the first candidate
+was accepted, reads every remaining candidate and brings the lost owners
+back on their original ports. It checks every WAL hash and frontier on
+restart and every key after rejoining. It compares complete slot maps and
+checks a neighboring redirect at each live owner before, during and after
+the outage. Each owner has a single local journal. The test exercises
+process loss with intact storage. Lost ranges are unavailable until restart.
+
+The last CPU in `--cpus` is for the client. Earlier CPUs host owners in
+round-robin order. The default uses the first two allowed CPUs, one for all
+servers and one for the driver. This is a capacity and restart test.
+The single driver visits owners sequentially. Launch samples run from
+before process creation to the first successful PING with 1 ms retry
+intervals. Memory samples sum the owners' [Linux smaps_rollup](https://www.kernel.org/doc/html/latest/filesystems/proc.html)
+counters. RSS can count shared pages more than once. PSS apportions them
+across mappings. Neither sample includes the driver or kernel socket memory
+and neither is a peak bound. [Child CPU times](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+include all owner lifetimes and the splitter. A warm page cache and shared
+CPUs or storage can affect every timing.
+
+#### A checked 97-owner run
+
+One [recorded run](results/fleet-2ad3fe7.jsonl) used the
+[checked executable for 2ad3fe7](https://github.com/mikolalysenko/ratdis/actions/runs/50507015593)
+on a shared Core i5-12600H Linux host with ext4. All owners shared
+logical CPU 13 and the driver ran on 14. The processes ran at reduced
+priority in a private network namespace. There were 16 candidate keys
+per slot and one local journal per process.
+
+| Phase | Observations |
+| --- | --- |
+| Fill one owner | 65,536 accepted and 196,608 full-bucket refusals |
+| Split into 97 directories | 6,357,008 source bytes and 6,361,260 total child bytes in 1.672 s |
+| Retry the refusals | 262,144 hits, 2,688 to 2,704 keys per owner, summed RSS 144,512 KiB and PSS 107,943 KiB |
+| Kill 25 owners | 72 survivors accepted 12,162 changes and served all 194,592 keys assigned to them |
+| Restart those 25 | Median 28.489 ms and maximum 59.417 ms from launch to PONG with a warm filesystem cache |
+| Check all owners | All 262,144 values matched, including the writes during the outage |
+
+The fourfold increase in accepted keys exhausted the candidate set.
+The run does not measure maximum capacity or parallel throughput. The
+full sequence took 134.719 s of wall time, 6.810 driver CPU seconds and
+2.090 child CPU seconds. Check the raw samples before comparing timings
+on other hosts.
+
 ## Native latency and saturation controls
 
 The [native driver](driver.c) runs in a separate process and shares the original Python trace generator. It builds with GCC on Linux. It sends the exact request bytes over loopback, checks every response fragment against the independent expected stream during timing and verifies a final PING on every connection. A missing, mismatched or extra reply fails the run. Startup, preloading, one warm trace and quantile sorting are excluded.
