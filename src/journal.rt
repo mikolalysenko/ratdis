@@ -779,8 +779,9 @@ impl Journal {
     #[unconfined]
     pub fn maintain(&mut self)
         ensures boundary { self.new.pending ≡ self.old.pending }
+        ensures stable { specs.Maintained self.old self.new }
     {
-        if let Some(leader) = &mut self.leader { leader.maintain(&mut self.file); }
+        if let Some(leader) = &mut self.leader { leader.maintain(&self.file); }
     }
 }
 

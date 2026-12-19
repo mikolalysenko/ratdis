@@ -1,6 +1,6 @@
 // Pure command execution. This layer can stage bytes but cannot perform IO.
 #![dialect(Rattle)]
-use crate::cache::{self, Cache, Entry, WAYS};
+use crate::cache::{Cache, Entry, WAYS};
 use crate::journal::{Journal, RECORD};
 use crate::filter::Bucket;
 use crate::{policy, view};
@@ -207,6 +207,6 @@ pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
             out.old out.new result.0 result.1
     }
 {
-    let loc = cache::locate(q.key);
+    let loc = table.locate(q.key);
     access(&mut table.buckets[loc.0], log, loc.0, loc.1, q, now, three, out)
 }

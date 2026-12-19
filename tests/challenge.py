@@ -9,6 +9,8 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("journal-impl-Journal-maintain", "leader.maintain(&self.file);", "leader.maintain(&self.file); self.floor = 0;"),
+    ("quorum-impl-Owner-maintain", "self.repair_at = Instant::now();", "self.repair_at = Instant::now(); self.point.bytes = 0;"),
     ("journal-impl-Journal-stage", "seal(&mut data[at..]);", "seal(&mut data[at..]); self.fd ^= 1;"),
     ("journal-impl-Journal-observe", "self.floor = now;\n        true", "self.floor = now; self.fd ^= 1;\n        true"),
     ("journal-impl-Journal-open", "end = verified.end();", "end = length;"),
@@ -191,8 +193,12 @@ BUGS = [
      "while i + 1 < BUCKETS {\n            buckets.push"),
     ("cache-placed", "else if bucket(&e.key) != b", "else if false"),
     ("cache-placed", "e.value.len() > MAX_VALUE", "e.value.len() >= MAX_VALUE"),
-    ("cache-locate", "h ^ (h >> 32)", "h ^ (h >> 31)"),
-    ("cache-locate", "(mixed >> 16) as u8", "(mixed >> 17) as u8"),
+    ("cache-position", "h ^ (h >> 32)", "h ^ (h >> 31)"),
+    ("cache-position", "(mixed >> 16) as u8", "(mixed >> 17) as u8"),
+    ("prefix-impl-Prefix-new", "seed: hash(&bytes)", "seed: 0"),
+    ("prefix-impl-Prefix-digest", "if self.bytes.as_slice() == prefix", "if true"),
+    ("prefix-impl-Prefix-digest", "self.bytes.copy_from_slice(prefix);", ""),
+    ("prefix-impl-Prefix-digest", "self.seed = h;", ""),
     ("cache-impl-Key-new", "Self::Inline(data, bytes.len() as u8)", "Self::Inline(data, 0)"),
     ("cache-impl-Key-replace", "old.extend_from_slice(bytes);", ""),
     ("cache-impl-Key-as_slice", "(*n as usize).min(INLINE)", "(*n as usize).min(INLINE - 1)"),

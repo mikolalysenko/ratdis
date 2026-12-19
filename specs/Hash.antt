@@ -3,9 +3,9 @@
 from Prim.Native.Nat use ℕ, zero, suc, bit_xor, bit_and, ◌≤◌, ◌-◌, ◌<◌, ◌+◌, ◌*◌, ◌%◌, ◌/◌
 from native.List use get_elem?, get_or, drop, take, length
 from native.Bool use ltb
-from native.List use take-append-drop, length-take
+from native.List use take-append-drop, length-take, get_or-append
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back
-from std.Path use ap, sym, ◌∙◌
+from std.Path use ap, sym, refl, ◌∙◌
 from RattleGenerated.Prelude use Some, ◌≡◌, ◌≢◌
 from std.List use List
 from std.Bool use cond
@@ -50,6 +50,16 @@ xmodem bytes (suc i) = bits16 (mix16 (xmodem bytes i) (get_or bytes i 0)) 8
 abbrev pub fnv : List ℕ → ℕ → ℕ
 fnv _ zero = 14695981039346656037
 fnv bytes (suc i) = bit_xor (fnv bytes i) (get_or bytes i 0) * 1099511628211 % 18446744073709551616
+
+-- A state computed from just the prefix may resume the full hash.
+pub state_at : (key : List ℕ) (n i : ℕ) → i ≤ n → n ≤ length key →
+    fnv (take n key) i ≡ fnv key i
+state_at key n zero _ _ = refl
+state_at key n (suc i) fit len =
+    let same : get_or (take n key) i 0 ≡ get_or key i 0 =
+        grind only (get_or-append (take n key) (drop n key) 0 i
+            (omega only (fit, len, length-take n key)), take-append-drop n key) in
+    grind only (same, state_at key n i (omega only fit) len)
 
 abbrev pub bucket : List ℕ → ℕ
 bucket key =

@@ -162,6 +162,7 @@ from Rattle.ratdis.crate.needs use resp-common-returns-then-count-eq2-goal, resp
 from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
     resp-parse-returns-in_err-len-clause-complete-goal
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
+from Rattle.ratdis.specs.Hash use state_at
 from Rattle.ratdis.specs.Read use piece, readable, extends_one
 from Rattle.ratdis.crate.needs use journal-replay-io-returns-in_err-used-goal,
     journal-replay-io-returns-then-got-truncating_cast-goal
@@ -307,6 +308,9 @@ kv-access-returns-clause-placement _ known at placed =
     ]
 
 pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
+
+pub ruleset prefix-impl-Prefix-digest-default_tactic = (default_tactic, same_bytes)
+pub ruleset prefix-impl-Prefix-hash-default_tactic = (default_tactic, length-take, state_at)
 
 pub ruleset policy-same-default_tactic = (default_tactic, same_bytes)
 
@@ -808,10 +812,11 @@ kv-apply-returns-clause-valid _ known valid j es at =
     let start = valid b old (grind) in
     let preserved = known.access.ensures.preserves start.0 start.1 in
     let stored = known.access.ensures.placement (grind) start.2 in
+    let before = known.locate-loc.ensures.unchanged in
     let same = at_set_same table b known.borrow-access.new (grind) in
     elim (same_or_not j b) [
-        inl equal ↦ grind only (equal, at, known.deref_mut.ensures, known.end-table, known.end-value, same, stored, preserved)
-      | inr other ↦ valid j es (grind only (other, at, known.deref_mut.ensures, known.end-table, known.end-value,
+        inl equal ↦ grind only (equal, at, before, known.deref_mut.ensures, known.end-table, known.end-value, same, stored, preserved)
+      | inr other ↦ valid j es (grind only (other, at, before, known.deref_mut.ensures, known.end-table, known.end-value,
             at_set_other table b j known.borrow-access.new other))
     ]
 
@@ -823,11 +828,12 @@ kv-apply-returns-clause-effect _ known =
     let key = known.args.q.now.key.now in
     let result = known.access.result in
     let bound : bucket key < length table = grind in
+    let before = known.locate-loc.ensures.unchanged in
     let address = known.locate-loc.ensures.value in
     let same : get_or table (bucket key) [] ≡ known.element-value.value =
-        grind only (known.deref_mut.ensures.before, known.element-value.is, address, get_elem?-eq-get_or table [] bound) in
+        grind only (before, known.deref_mut.ensures.before, known.element-value.is, address, get_elem?-eq-get_or table [] bound) in
     (grind only (same, facts.selection), grind only (same, address, facts.log_delta),
-     grind only (same, address, known.end-table, known.end-value, known.deref_mut.ensures, facts.state),
+     grind only (same, before, address, known.end-table, known.end-value, known.deref_mut.ensures, facts.state),
      grind only (same, address, facts.response), (λ valid.
         lookup table key known.args.now result.0 result.1 valid bound (grind only (same, facts.selection))),
      grind, bound, grind only (same, facts.adjusted))
@@ -1909,14 +1915,15 @@ pub ruleset split-same-default_tactic = (default_tactic, tables_equal)
 pub split-project-returns-clause-sound {𝓁} : split-project-returns-clause-sound-goal {𝓁}
 split-project-returns-clause-sound known =
     let a = known.args in
-    split_sound a.source.now.buckets a.ids.now a.child known.loop-b.buckets
-        (grind) known.loop-b.invariant.2 known.requires.input.1
+    split_sound a.source.now.buckets a.ids.now a.child known.from_buckets.result.buckets
+        (grind) (grind only (known.loop-b.invariant.2, known.from_buckets.ensures.value)) known.requires.input.1
 
 pub split-project-returns-clause-live {𝓁} : split-project-returns-clause-live-goal {𝓁}
 split-project-returns-clause-live known =
     let a = known.args in
-    split_selected a.p.now a.source.now.buckets a.ids.now a.child known.loop-b.buckets
-        known.requires.valid known.requires.routes.0 known.requires.routes.1 (grind) known.loop-b.invariant.2
+    split_selected a.p.now a.source.now.buckets a.ids.now a.child known.from_buckets.result.buckets
+        known.requires.valid known.requires.routes.0 known.requires.routes.1 (grind)
+        (grind only (known.loop-b.invariant.2, known.from_buckets.ensures.value))
 
 pub split-install-io-swap_with-always {𝓁} : split-install-io-swap_with-always-goal {𝓁}
 split-install-io-swap_with-always known =
