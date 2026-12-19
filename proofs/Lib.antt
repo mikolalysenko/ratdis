@@ -12,6 +12,9 @@ from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-tur
 from Rattle.ratdis.specs.Group use state
 from native.List use set-get_or
 from Rattle.ratdis.crate.needs use net-queue-loop-i-preserved-goal
+from Rattle.ratdis.crate.needs use net-resolve-returns-else-peers-clause-outcome-goal,
+    net-resolve-returns-clause-outcome-goal
+from Rattle.ratdis.specs.Finish use Finished
 from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing, TicketOrder
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Prim.Native.Nat use ◌*◌
@@ -1338,7 +1341,7 @@ net-queue-loop-i-preserved known =
         ] in
     let more : Queued a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i) output =
         (first, cur.invariant.2, reply, choice, exact) in
-    let index = known.slot_for.result in
+    let index = known.slot_for-positions.result in
     let placed = set cur.positions cur.i index in
     let inside = at_bound cur.positions cur.i known.element-positions.is in
     let prior = take cur.i cur.positions in
@@ -1347,8 +1350,8 @@ net-queue-loop-i-preserved known =
     let correct : index ≡ elim reply [ None ↦ 64 | Some _ ↦ length first ] =
         elim next.branch [
             inl present ↦ grind only (present.in-Some.is, present.count-is,
-                present.count.is, known.slot_for.ensures.value, len)
-          | inr absent ↦ grind only (absent.in-None.is, absent.count-is, known.slot_for.ensures.value)
+                present.count.is, known.slot_for-positions.ensures.value, len)
+          | inr absent ↦ grind only (absent.in-None.is, absent.count-is, known.slot_for-positions.ensures.value)
         ] in
     let mapped : TicketOrder a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i)
         output (take (suc cur.i) placed) =
@@ -1361,6 +1364,31 @@ net-queue-loop-i-preserved known =
             step more,
         subst (λ i. TicketOrder a.peers.now a.slots.now a.events.now a.actions.now i output (take i placed))
             step mapped)
+
+pub net-resolve-returns-else-peers-clause-outcome {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-resolve-returns-else-peers-clause-outcome-goal {𝓁}
+net-resolve-returns-else-peers-clause-outcome _ known =
+    let a = known.args in
+    let item = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old item.value (at_bound a.peers.old a.token item.is) in
+    inr (inl (known.if-action-ne2.is,
+        grind only (item.is, found, known.end-value, known.end-peers, set-get_or a.peers.old a.token item.value),
+        refl, inr (inr (grind only (item.is, known.in-None.is)))))
+
+pub net-resolve-returns-clause-outcome {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-resolve-returns-clause-outcome-goal {𝓁}
+net-resolve-returns-clause-outcome _ known =
+    let a = known.args in
+    let p = known.in-Some.field-0 in
+    let q = known.borrow-peer-in-Some.new in
+    let r = known.element-results in
+    let found = get_elem?-eq-get_or a.results.now (pos 0) (at_bound a.results.now a.slot r.is) in
+    let actual : r.value ≡ get_or a.results.now a.slot (pos 0) = grind only (found, r.is) in
+    inr (inr (p, q, known.if-action-ne2.is, known.if-slot-ge64.is,
+        grind only (known.in-Some.is, known.element-peers.is),
+        grind only (known.end-value, known.end-peers),
+        subst (λ result. Finished a.now a.topology.now.slots result p q known.finish.result)
+            actual known.finish.ensures.completed))
 
 pub net-visit-io-returns-else-peers {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-visit-io-returns-else-peers-goal {𝓁}

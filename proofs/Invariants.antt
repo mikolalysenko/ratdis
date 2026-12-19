@@ -256,8 +256,9 @@ net-merge = record {
   loop-j-measure = λ now. now.m - now.j;
 }
 
-abbrev pub net-settle {𝓁} : net-settle-given {𝓁, _}
-net-settle = record {
+abbrev pub net-settle {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → net-settle-given {𝓁, _} generics
+net-settle generics = record {
   loop-i = λ now. (now.i ≤ now.n)
     × Resolutions now.now now.topology.now.slots now.events.now now.positions.now now.results.now
         now.args.peers.old now.args.actions.old now.i now.peers.old now.actions.old;
