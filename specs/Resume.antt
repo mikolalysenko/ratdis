@@ -5,9 +5,8 @@ from Rattle.ratdis.specs.Read use Read, Consistent, sliced, previous
 from Rattle.ratdis.specs.Confirm use Offering, Offered, Waiting, Confirmed, proposal
 from Rattle.ratdis.specs.Transition use Run, Image, concat
 from Rattle.ratdis.specs.Replica use Verified
-from Rattle.ratdis.specs.Store use Sound
 from Rattle.std.specs.System.Io use Exchange
-from RattleGenerated.Prelude use Some, None, Option, ⊤
+from RattleGenerated.Prelude use Some
 from RattleIntegers.Integer use pos
 from native.List use length, get_or, drop, take, length-drop, length-take, take-length,
     length-append, take-add, drop-take, take-take, drop_of_length-le, length-eq-zero_iff
@@ -140,16 +139,6 @@ Candidate src dst old end id t u before log =
     × (16 ≤ old) × (end ≤ 1073741824) × (tail : List ℕ) × (old + length tail ≡ end)
     × Verified id.count id.owner old t tail u
     × (((length tail ≡ 0) × (ready ≡ log)) ⊎ CompleteRead dst (60 + old) tail ready log true)
-
-pub checked : (id : replication-Identity) (old : ℕ) (t u : Image) (bytes : List ℕ) (outcome : Option ⊤) →
-    (elim outcome [
-        Some _ ↦ Verified id.count id.owner old t bytes u × (length u.table ≡ length t.table)
-            × (Sound t.table → Sound u.table)
-      | None ↦ ⊤
-    ]) → (elim outcome [ Some _ ↦ true | None ↦ false ]) ≡ true →
-    Verified id.count id.owner old t bytes u
-checked _ _ _ _ _ (Some _) proof _ = proof.0
-checked _ _ _ _ _ None _ ok = absurd (grind only ok)
 
 -- An accepted fast-path candidate retains the entire old signature and
 -- reconstructs the same table and floor as a complete replay from disk.

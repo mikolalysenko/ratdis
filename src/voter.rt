@@ -48,6 +48,12 @@ fn read_metadata(file: &mut File, id: Identity, kind: u8) -> io::Result<Message>
 
 const RETIRED: &str = "ratdis.retired";
 
+#[unconfined]
+pub(crate) fn present(dir: &Directory) -> io::Result<bool> {
+    Ok(dir.exists(META)? || dir.exists(DATA)? || dir.exists(META_NEXT)? ||
+        dir.exists(DATA_NEXT)? || dir.exists(RETIRED)?)
+}
+
 // Only offline group creation can make a fresh promise. No CLI parameter can
 // select its incarnation. Thus a wiped voter cannot vote for a live group.
 #[unconfined]
@@ -80,7 +86,7 @@ fn create(dir: &Directory, id: Identity, source: Option<&mut Voter>) -> io::Resu
 impl Voter {
     #[unconfined]
     fn open(dir: Directory, id: Identity, offline: bool, recover: bool) -> io::Result<Self> {
-        if dir.exists("ratdis.wal")? || dir.exists("ratdis.mirror")? {
+        if frontier::standalone(&dir)? || crate::quorum::present(&dir)? {
             return Err(rpc::invalid());
         }
         dir.check_failure(recover)?;
@@ -401,9 +407,9 @@ pub fn bootstrap(rebuild: bool, args: &[String]) -> io::Result<u64> {
     let mut dest = Vec::new();
     for path in &args[args.len()-3..] {
         let dir = Directory::lock(path.as_str())?;
-        for name in [META, DATA, META_NEXT, DATA_NEXT, RETIRED, "ratdis.wal",
-            "ratdis.mirror", "ratdis.failed"] {
-            if dir.exists(name)? { return Err(ErrorKind::AlreadyExists.into()); }
+        if present(&dir)? || frontier::standalone(&dir)? || crate::quorum::present(&dir)? ||
+            dir.exists("ratdis.failed")? {
+            return Err(ErrorKind::AlreadyExists.into());
         }
         dest.push(dir);
     }

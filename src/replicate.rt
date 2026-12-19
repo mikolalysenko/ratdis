@@ -48,7 +48,8 @@ pub(crate) fn submit(socket: Option<u32>, id: Identity, command: Message, batch:
 {
     let Some(fd) = socket else { return false; };
     if !command.transmit(fd, id) { return false; }
-    batch.is_empty() || rpc::push(fd, batch)
+    if batch.is_empty() { return true; }
+    rpc::push(fd, batch)
 }
 
 #[never_panics]

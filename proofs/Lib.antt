@@ -32,7 +32,7 @@ from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checks
 from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced, word16, sliced16, wide32, wide16, eight32, eight16, read_table, offset as after_bytes, packed as pack_crc
 from Rattle.ratdis.specs.Hash use suffix_at
 
-from Rattle.ratdis.specs.Resume use matched, issued, checked
+from Rattle.ratdis.specs.Resume use matched, issued
 from RattleGenerated.Prelude use Some, true
 from Rattle.ratdis.crate.needs use resume-full-io-returns-goal,
     resume-compare-io-loop-at-preserved-goal,
@@ -150,6 +150,7 @@ pub ruleset journal-impl-Journal-snapshot-default_tactic = (default_tactic, read
 pub ruleset journal-impl-Journal-pack-default_tactic = (default_tactic, zero_cells, length-take)
 pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
 pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
+pub ruleset storage-recognized-default_tactic = (default_tactic, take_of_length-le)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
 pub ruleset net-impl-Peer-segment-default_tactic = (default_tactic, queue_length, length-append, length-drop)
 pub ruleset net-impl-Peer-queued-default_tactic = (default_tactic, queue_length)
@@ -1072,9 +1073,8 @@ resume-reuse-io-returns known =
             step.tail-keeps_length) in
     record { plain = grind only (known.intact.ensures.applied, known.is_some.ensures.value);
         io = λ ok. (known.compare.io, prefix, known.if-old-lt16.is, known.if-end-gt1073741824.is,
-            step.tail, size, checked a.id a.old (start a.cache.old.buckets a.floor.old)
-                (start a.cache.new.buckets a.floor.new) step.tail known.intact.result known.intact.ensures.applied
-                (grind only (ok, known.is_some.ensures.value)),
+            step.tail, size, (known.intact.ensures.applied
+                (grind only (ok, known.is_some.ensures.value))).0,
             elim step.branch [
                 inl empty ↦ inl (omega only (size, empty.if-end-old.is), grind only empty.io-is)
               | inr read ↦ inr (grind only (read.full.ensures.io, read.if-not-full.is, read.tail-is, read.io-is))

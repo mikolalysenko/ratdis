@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 pub const MIRROR: &str = "ratdis.mirror";
 pub const NEXT: &str = "ratdis.mirror.next";
 
+#[unconfined]
+pub(crate) fn present(dir: &Directory) -> io::Result<bool> {
+    Ok(dir.exists(MIRROR)? || dir.exists(NEXT)?)
+}
+
 pub struct Group {
     pub number: u64,
     pub addresses: [SocketAddr; 3],
@@ -243,7 +248,7 @@ impl Owner {
             ]
         }
     {
-        if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
+        if crate::frontier::standalone(dir)? || crate::voter::present(dir)? {
             return Err(rpc::invalid());
         }
         let (mut active, _, choice) = loop {
