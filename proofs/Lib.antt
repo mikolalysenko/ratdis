@@ -2090,8 +2090,11 @@ net-serve-loop-j-3-init _ known =
     let same : handles known.borrow-deref_mut-2.new ≡ handles old.peers =
         grind only (known.deref_mut-2.ensures, with_elements, known.turn-n.ensures.sockets) in
     let valid = handles_stable old.peers known.borrow-deref_mut-2.new old.free same old.invariant.4 in
-    (grind (default_tactic), known.turn-n.ensures.table.0, known.turn-n.ensures.table.1,
-        known.turn-n.ensures.topology, valid)
+    let ready = known.turn-n.ensures.ready known.if-not-ok.is in
+    (elim known.after-match-journal-2.branch [
+        inl some ↦ grind only (ready, some.in-Some-journal-2.is, some.maintain.ensures.boundary, some.end-value)
+      | inr none ↦ grind only (ready, none.end-value)
+    ], known.turn-n.ensures.table.0, known.turn-n.ensures.table.1, known.turn-n.ensures.topology, valid)
 
 pub net-serve-loop-j-3-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-serve-loop-j-3-preserved-goal {𝓁}

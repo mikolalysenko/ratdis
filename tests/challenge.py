@@ -259,7 +259,7 @@ BUGS = [
     ("net-rearm", "peer.interest = next;", "peer.interest = next; peer.sent = 0;"),
     ("net-impl-Peer-expired", "now.saturating_sub(self.active) >= idle", "now.saturating_sub(self.active) > idle"),
     ("net-visit", "    peer.prepare(store, now)\n}", "    peer.prepare(store, now); peer.prepare(store, now)\n}"),
-    ("net-serve", "if !ok {\n            if let Some(log)", "if false {\n            if let Some(log)"),
+    ("net-serve", "if !ok {\n            if let Some(log)", "let ok = true;\n        if !ok {\n            if let Some(log)"),
     ("net-turn-io", "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);",
      "let mut early = [Reply { fd: 0, bytes: b\"\" }; EVENTS]; "
      "let len = queue(peers, &store.topology.slots, events, actions, size, &mut early, positions); "
