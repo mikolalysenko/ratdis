@@ -137,7 +137,12 @@ BUGS = [
      "delivery::readonly(b\"\", &early[..len], results); "
      "let ok = flush(&mut store.journal, peers, events, actions, size, results);"),
     ("net-gather-io", "actions[j] = visit(peers, token,", "actions[j] = visit(peers, token ^ 1,"),
-    ("net-collect-io", "&mut extra, EVENTS as u32, 0", "&mut extra, EVENTS as u32, 1"),
+    ("net-collect-io", "mux::wait(ep, &mut extra, 0)", "mux::wait(ep, &mut extra, 1)"),
+    ("mux-event", "(token / 256) as u8", "0"),
+    ("mux-unpack", "256 * raw[offset + 1]", "255 * raw[offset + 1]"),
+    ("mux-wait-io", "unpack(&raw, n as usize, events)", "unpack(&raw, 0, events)"),
+    ("mux-register-io", "epoll_ctl_mod(ep, 3, fd,", "epoll_ctl_mod(ep, 3, fd ^ 1,"),
+    ("mux-capacity", "limit.saturating_sub(16)", "limit.saturating_sub(15)"),
     ("net-ticket", "fd: peer.fd, bytes:", "fd: 0, bytes:"),
     ("net-ticket", "&peer.output[peer.sent..]", "&peer.output[..]"),
     ("net-flush-io", "delivery::issue(journal, &replies[..count], results)",

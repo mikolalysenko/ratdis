@@ -14,6 +14,7 @@ mod filter;
 mod frontier;
 mod journal;
 mod kv;
+mod mux;
 mod net;
 mod policy;
 mod quorum;
@@ -26,7 +27,7 @@ mod vote;
 mod voter;
 
 pub const VERSION: &str = "0.1.0";
-const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N]
+const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N] [--max-clients N]
               [--bind IP] [--advertise IP,IP,...]
               [--dir DIRECTORY [--init | --init-only | --check | --recover] [--compact-at-mib N]]
               [--quorum GROUP IP:PORT IP:PORT IP:PORT [--standby]]
@@ -38,6 +39,7 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
 Use --cluster BASE COUNT for 2 through 255 owners on consecutive ports.
+Default 128 clients. Request 1 to 16384, with 16 file descriptors reserved.
 Use a private directory (0700). Initialize once. --check validates without repair.
 After resolving a storage error, --recover rewrites the validated prefix offline.
 Compact after 512 MiB by default. Set either limit to zero to disable it.";
@@ -83,6 +85,7 @@ struct Options {
     recover: bool,
     compact: usize,
     idle: u64,
+    clients: usize,
     topology: cluster::Topology,
 }
 
@@ -104,9 +107,14 @@ fn options() -> Option<Options>
     let mut recover = false;
     let mut compact = None;
     let mut idle = None;
+    let mut clients = None;
     while let Some(arg) = args.next() {
         if arg == "--port" && port.is_none() {
             port = Some(natural(args.next()?)?.parse::<u16>().ok()?);
+        } else if arg == "--max-clients" && clients.is_none() {
+            let limit = natural(args.next()?)?.parse::<usize>().ok()?;
+            if limit == 0 || limit > net::CLIENTS { return None; }
+            clients = Some(limit);
         } else if arg == "--bind" && bind.is_none() {
             bind = Some(address(args.next()?.as_str())?);
         } else if arg == "--advertise" && advertise.is_none() {
@@ -152,7 +160,7 @@ fn options() -> Option<Options>
     if (init || offline || compact.is_some()) && directory.is_none() { return None; }
     if standby && group.is_none() { return None; }
     if group.is_some() && (directory.is_none() || offline || init || voter.is_some()) { return None; }
-    if voter.is_some() && (init || cluster.is_some() || compact.is_some() || idle.is_some()
+    if voter.is_some() && (init || cluster.is_some() || compact.is_some() || idle.is_some() || clients.is_some()
         || port.is_none() || directory.is_none() || advertise.is_some()) { return None; }
     let port = port.unwrap_or(6380);
     let (base, count) = cluster.unwrap_or((port, 1));
@@ -171,7 +179,7 @@ fn options() -> Option<Options>
     }
     let topology = cluster::Topology::new(port, base, count, &hosts)?;
     Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, recover,
-        compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
+        clients: clients.unwrap_or(128), compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }
 
 #[unconfined]
@@ -192,7 +200,7 @@ fn run() -> io::Result<()> {
             if first == "--help" { return writeln!(io::stdout(), "{USAGE}"); }
         }
     }
-    let Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, recover, compact, idle }) = options() else {
+    let Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, recover, compact, idle, clients }) = options() else {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -226,5 +234,5 @@ fn run() -> io::Result<()> {
     let clock = net::Clock::start(floor)?;
     let listener = TcpListener::bind((bind, port))?;
     let mut store = command::Store { cache, journal, topology };
-    net::serve(listener, &mut store, idle, clock)
+    net::serve(listener, &mut store, idle, clock, clients)
 }

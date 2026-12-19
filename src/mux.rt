@@ -1,0 +1,68 @@
+#![dialect(Rattle)]
+// Keep packed epoll data at the kernel boundary. Treat client, listener
+// and shutdown identities as full indices in the scheduling code.
+use std::os::linux;
+use crate::net::EVENTS;
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.List use get_elem?, get_or };
+
+#[total]
+fn event(mask: u8, token: usize) -> [u8; 12]
+    requires { token < 65536 }
+    ensures bytes { result ≡ specs.event mask token }
+    ensures roundtrip { specs.token_at result 0 ≡ token }
+{
+    [mask, 0, 0, 0, (token % 256) as u8, (token / 256) as u8, 0, 0, 0, 0, 0, 0]
+}
+
+#[never_panics]
+#[unconfined]
+pub fn register(ep: u32, fd: u32, token: usize, mask: u8, add: bool) -> bool
+    requires { token < 65536 }
+    always io { specs.Own (specs.Register ep fd token mask add io.old) io.log }
+    ensures io { specs.Registered ep fd token mask add io.old io.new result }
+{
+    let bytes = event(mask, token);
+    if add {
+        linux::epoll_ctl_add(ep, 1, fd, Some(&bytes)) == 0
+    } else {
+        linux::epoll_ctl_mod(ep, 3, fd, Some(&bytes)) == 0
+    }
+}
+
+#[total]
+fn unpack(raw: &[u8; 12 * EVENTS], n: usize, events: &mut [usize; EVENTS])
+    requires { n ≤ 64 }
+    ensures { specs.Tokens raw.now n events.new }
+{
+    let mut i = 0;
+    while i < n {
+        let offset = i * 12 + 4;
+        events[i] = raw[offset] as usize + 256 * raw[offset + 1] as usize;
+        i += 1;
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub fn wait(ep: u32, events: &mut [usize; EVENTS], timeout: u32) -> isize
+    always io { specs.Own (specs.Poll ep timeout io.old) io.log }
+    ensures io { specs.Polled ep timeout events.new io.old io.new result }
+{
+    let mut raw = [0u8; 12 * EVENTS];
+    let n = linux::epoll_wait(ep, &mut raw, EVENTS as u32, timeout);
+    if n > 0 && n as usize <= EVENTS { unpack(&raw, n as usize, events); }
+    n
+}
+
+#[total]
+pub fn capacity(requested: usize, limit: u64) -> usize
+    requires { requested ≤ 16384 }
+    ensures bounded {
+        (result ≤ requested) × (0 < result → result + 16 ≤ limit)
+        × (requested + 16 ≤ limit → result ≡ requested)
+        × (limit < requested + 16 → result ≡ limit - 16)
+    }
+{
+    requested.min(limit.saturating_sub(16) as usize)
+}

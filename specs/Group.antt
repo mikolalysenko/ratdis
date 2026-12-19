@@ -58,7 +58,7 @@ abbrev pub One : ℕ → ℕ → State → State → Type 0
 One now i s t =
     (i < s.n) × (t.events ≡ s.events) × (t.n ≡ s.n) × (action : ℕ)
     × (t.actions ≡ set s.actions i action)
-    × Visited now (get_or s.events (i * 12 + 4) 0)
+    × Visited now (get_or s.events i 0)
         s.store t.store s.peers t.peers s.log t.log action
 
 abbrev pub GroupPrefix : ℕ → ℕ → State → ℕ → State → Type 0
@@ -73,7 +73,7 @@ GroupPrefix ep now initial (suc i) current =
 abbrev pub Gathering : ℕ → ℕ → State → Log → Type 0
 Gathering ep now initial log =
     (s : State) × (i : ℕ) × GroupPrefix ep now initial i s × (i < s.n)
-    × (Visiting s.peers (get_or s.events (i * 12 + 4) 0) s.log log
+    × (Visiting s.peers (get_or s.events i 0) s.log log
         ⊎ ((t : State) × One now i s t × Polling ep t.log log))
 
 abbrev pub Gathered : ℕ → ℕ → State → State → Type 0

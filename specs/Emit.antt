@@ -30,7 +30,7 @@ Queued _ _ _ zero out = out ≡ []
 Queued peers events actions (suc i) out =
     (first : List delivery-Reply) × Queued peers events actions i first
     × (r : Option delivery-Reply)
-    × Ticket peers (get_or events (i * 12 + 4) 0) (get_or actions i 0) r
+    × Ticket peers (get_or events i 0) (get_or actions i 0) r
     × (out ≡ elim r [ None ↦ first | Some reply ↦ first ++ [ reply ] ])
 
 abbrev pub Issuing : Option journal-Journal → List delivery-Reply →
