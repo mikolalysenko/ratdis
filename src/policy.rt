@@ -111,20 +111,20 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64, mask: u64) -> (usize, bool
 }
 
 // Recovery accepts exactly the buckets on which lookup has a unique answer.
-// The first-match contract detects an earlier occurrence of a live key.
+// Compare each live key only with the prefix, excluding the key itself.
 #[total]
-pub fn valid_bucket(entries: &[Entry], now: u64) -> bool
-    ensures valid { result ≡ true → (length entries.now ≤ 16) × specs.Unique entries.now now }
-    ensures complete { length entries.now ≤ 16 → specs.Unique entries.now now → result ≡ true }
+pub fn valid_bucket(bucket: &Bucket, now: u64) -> bool
+    ensures valid { result ≡ true → (length bucket.now ≤ 16) × specs.Unique bucket.now now }
+    ensures complete { length bucket.now ≤ 16 → specs.Unique bucket.now now → result ≡ true }
 {
+    let entries = bucket.rows();
     if entries.len() > WAYS { return false; }
     let mut i = 0usize;
     while i < entries.len() {
         let entry = &entries[i];
         if live(entry.deadline, now) {
-            // Revalidate every lane independently of the lookup filter.
-            let (index, hit) = probe(entries, &entry.key, now, 65535);
-            if !hit || index != i { return false; }
+            let (_, hit) = probe(&entries[..i], &entry.key, now, bucket.peers(i, now));
+            if hit { return false; }
         }
         i += 1;
     }

@@ -144,6 +144,8 @@ from native.List use set, take, set-eq-take-append-cons-drop, length-take, lengt
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
 from Rattle.ratdis.specs.Filter use skipped, remove_indexed
+from Rattle.ratdis.specs.Increment use ready as ready_to_replace
+from Rattle.ratdis.crate.needs use journal-accept-prove-goal
 from Rattle.ratdis.specs.Mask use first, advanced, every
 from Rattle.ratdis.crate.needs use filter-first-returns-goal, filter-advance-returns-clause-progress-goal
 from Prim.Native.Nat use min
@@ -187,7 +189,8 @@ filter-advance-returns-clause-progress known =
         known.requires.1 known.requires.2 known.rest.is known.first.ensures.value
 
 pub ruleset filter-impl-Bucket-mask-default_tactic = (default_tactic, every)
-pub ruleset policy-valid_bucket-default_tactic = (default_tactic, every)
+pub ruleset filter-impl-Bucket-peers-default_tactic = (default_tactic, every)
+pub ruleset policy-valid_bucket-default_tactic = (default_tactic, length-take)
 
 pub command-plan-returns-else-extra-clause-complete {𝓁} : command-plan-returns-else-extra-clause-complete-goal {𝓁}
 command-plan-returns-else-extra-clause-complete known q valid =
@@ -202,6 +205,13 @@ pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
 pub ruleset policy-same-default_tactic = (default_tactic, same_bytes)
 
 pub ruleset journal-belongs-default_tactic = (default_tactic, unique_owner, same_tag, disjoint_owners)
+
+pub journal-accept-prove {𝓁} : journal-accept-prove-goal {𝓁}
+journal-accept-prove known enabled protects valid =
+    let args = known.args in
+    let x = args.x.now in
+    let r : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
+    ready_to_replace (start args.cache.old.buckets args.floor.old) r (grind) (grind) enabled protects valid
 
 pub ruleset journal-inspect-default_tactic = (default_tactic, take-append-drop)
 

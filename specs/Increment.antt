@@ -1,0 +1,53 @@
+-- A replacement can be checked against the old row. If the logical
+-- result passes full validation, no other positive-deadline slot
+-- could already carry the new key, even when its lease has expired.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌/◌, ◌%◌
+from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Map use OnlyAt
+from Rattle.ratdis.specs.Store use Resident, Sound
+from Rattle.ratdis.specs.Replica use Protects
+from Rattle.ratdis.specs.Recovery use Mutation
+from Rattle.ratdis.specs.Transition use Enabled, apply, Image, put
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not, at_bound, at_set_same, at_set_other, at_front, at_end
+from RattleGenerated.Prelude use Some, ◌≡◌, ◌≢◌
+from native.List use get_elem?, get_or, get_elem?-eq-get_or, length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+
+abbrev pub Ready : Image → Mutation → Type 0
+Ready before r =
+    let b = r.cell / 16 in
+    let i = r.cell % 16 in
+    (r.cell < 65536) × (b < length before.table)
+    × Resident b (record { key = r.key; value = r.value; deadline = r.deadline })
+    × ((es : List cache-Entry) → get_elem? before.table b ≡ Some es →
+        (i ≤ length es)
+        × ((e : cache-Entry) → get_elem? es i ≡ Some e → before.floor < e.deadline → e.key ≡ r.key)
+        × OnlyAt es r.key 0 i)
+
+pub ready : (before : Image) (r : Mutation) →
+    r.cell ≢ 65536 → r.deadline ≢ 0 → Enabled before r →
+    Protects before r.cell r.key → Sound (apply before r).table → Ready before r
+ready before r ordinary write enabled protects valid =
+    let b = r.cell / 16 in
+    let i = r.cell % 16 in
+    let prior = get_or before.table b [] in
+    let row = put prior i r.key r.value r.deadline in
+    let entry : cache-Entry = record { key = r.key; value = r.value; deadline = r.deadline } in
+    let fits : (r.cell < 65536) × (b < length before.table) × (i ≤ length prior) =
+        grind only (ordinary, enabled) in
+    let updated : get_elem? (apply before r).table b ≡ Some row =
+        grind only (ordinary, write, at_set_same before.table b row fits.1) in
+    let placed = valid b row updated in
+    let saved : get_elem? row i ≡ Some entry =
+        grind only (fits.2, at_end prior entry, at_set_same prior i entry) in
+    let only : OnlyAt prior r.key 0 i =
+        λ j e at live key. elim (same_or_not j i) [
+            inl equal ↦ equal
+          | inr other ↦
+                let retained : get_elem? row j ≡ Some e = grind only (at,
+                    at_front prior [ entry ] j (at_bound prior j at), at_set_other prior i j entry other) in
+                placed.1 j i e entry retained saved live (omega only write) key
+        ] in
+    (fits.0, fits.1, placed.2 i entry saved,
+      λ es here. grind only (ordinary, protects, fits.2, only, here, get_elem?-eq-get_or before.table [] fits.1))

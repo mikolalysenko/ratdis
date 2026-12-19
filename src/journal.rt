@@ -782,6 +782,9 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
         × (cell ≡ 65536 → cache.new.buckets ≡ cache.old.buckets)
         × ((j : ℕ) → j ≢ cell / 16 → get_elem? cache.new.buckets j ≡ get_elem? cache.old.buckets j)
     }
+    ensures cleared {
+        deadline ≡ 0 → specs.Sound cache.old.buckets → specs.Sound cache.new.buckets
+    }
     ensures decision {
         let change : specs.Mutation = record {
             cell = cell; key = key.now; value = value.now; deadline = deadline
@@ -870,12 +873,52 @@ fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u1
     }
 }
 
+// A replica writes the exact WAL slot. Updating the same occupied slot
+// preserves uniqueness. On reuse or insertion, look for another copy at
+// time zero so that an expired key also reserves its identity.
+#[total]
+fn replacement(row: &crate::filter::Bucket, i: usize, key: &[u8], tag: u8, floor: u64)
+    -> Option<bool>
+    requires fingerprint { tag ≡ specs.fingerprint key.now }
+    ensures choice {
+        elim result [
+            Some reuse ↦ (i ≤ length row.now)
+                × ((e : types.cache-Entry) → get_elem? row.now i ≡ Some e →
+                    floor < e.deadline → e.key ≡ key.now)
+                × (specs.Unique row.now 0 → specs.OnlyAt row.now key.now 0 i)
+                × (reuse ≡ true → (e : types.cache-Entry) → get_elem? row.now i ≡ Some e → e.key ≡ key.now)
+          | None ↦ ⊤
+        ]
+    }
+    ensures complete {
+        i ≤ length row.now →
+        ((e : types.cache-Entry) → get_elem? row.now i ≡ Some e → floor < e.deadline → e.key ≡ key.now) →
+        specs.OnlyAt row.now key.now 0 i →
+        result ≢ None
+    }
+{
+    let entries = row.rows();
+    if i > entries.len() { return None; }
+    if i < entries.len() {
+        let current = &entries[i];
+        if current.deadline != 0 && policy::same(&current.key, key) {
+            return Some(true);
+        }
+        if current.deadline > floor { return None; }
+    }
+    let (_, hit) = policy::probe(entries, key, 0, row.mask(tag, 0));
+    if hit { return None; }
+    Some(false)
+}
+
 // A voter cannot let a structurally valid packet poison the next restart.
 // Require even the intermediate states of a batch to have one cell per key.
 // A rejected batch is rolled back from the unchanged durable prefix.
 #[total]
 fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
-    requires fingerprint { x.now.loc.1 ≡ specs.fingerprint x.now.key.now }
+    requires location {
+        (x.now.loc.0 ≡ specs.bucket x.now.key.now) × (x.now.loc.1 ≡ specs.fingerprint x.now.key.now)
+    }
     ensures step {
         let r : specs.Mutation = record {
             cell = x.now.cell; key = x.now.key.now; value = x.now.value.now; deadline = x.now.deadline
@@ -889,18 +932,37 @@ fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
         result ≡ true → (length cache.new.buckets ≡ length cache.old.buckets)
             × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
     }
+    ensures complete {
+        let r : specs.Mutation = record {
+            cell = x.now.cell; key = x.now.key.now; value = x.now.value.now; deadline = x.now.deadline
+        } in
+        let initial = specs.start cache.old.buckets floor.old in
+        specs.Enabled initial r → specs.Protects initial x.now.cell x.now.key.now →
+            specs.Sound (specs.apply initial r).table → result ≡ true
+    }
 {
+    if x.cell == TIME || x.deadline == 0 {
+        return restore(cache, floor, x.cell, x.key, x.value, x.deadline, x.loc.1);
+    }
+    // The full-validation predicate entails each local check below.
+    prove! {
+        let r : specs.Mutation = record {
+            cell = x.now.cell; key = x.now.key.now; value = x.now.value.now; deadline = x.now.deadline
+        } in
+        let initial = specs.start cache.old.buckets floor.old in
+        specs.Enabled initial r → specs.Protects initial x.now.cell x.now.key.now →
+            specs.Sound (specs.apply initial r).table → specs.ReplacementReady initial r
+    };
     let b = x.cell / WAYS;
     let i = x.cell % WAYS;
-    if x.cell != TIME {
-        if b >= cache.buckets.len() { return false; }
-        let entries = cache.buckets[b].rows();
-        if i < entries.len() && entries[i].deadline > *floor && !policy::same(&entries[i].key, x.key) {
-            return false;
-        }
-    }
-    if !restore(cache, floor, x.cell, x.key, x.value, x.deadline, x.loc.1) { return false; }
-    x.cell == TIME || cache.valid_at(b)
+    if x.cell > TIME || b >= cache.buckets.len() { return false; }
+    if x.loc.0 != b || x.key.len() > MAX_KEY || x.value.len() > MAX_VALUE ||
+        (x.deadline > i64::MAX as u64 && x.deadline != u64::MAX) { return false; }
+    let Some(reuse) = replacement(&cache.buckets[b], i, x.key, x.loc.1, *floor) else {
+        return false;
+    };
+    policy::install(&mut cache.buckets[b], i, x.key, x.value, x.deadline, x.loc.1, reuse);
+    true
 }
 
 #[total]
