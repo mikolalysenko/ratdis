@@ -1,0 +1,244 @@
+// A voter serves no client commands. It retains one accepted WAL and a
+// separately monotone promise. Only replies sent after durable storage count.
+use crate::cache::Cache;
+use crate::consensus::{self, Position};
+use crate::journal;
+use crate::net::{self, Clock};
+use crate::policy;
+use crate::replication::{self as rpc, Identity, Message};
+use crate::storage::Directory;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::signal::{Signal, Signals};
+use std::time::Instant;
+
+const META: &str = "ratdis.promise";
+const META_NEXT: &str = "ratdis.promise.next";
+const DATA: &str = "ratdis.replica";
+const DATA_NEXT: &str = "ratdis.replica.next";
+const CLIENTS: usize = 16;
+
+struct Voter {
+    id: Identity,
+    clock: Clock,
+    dir: Directory,
+    file: File,
+    promise: u64,
+    point: Position,
+    contact: Option<Instant>,
+    buffer: Vec<u8>,
+}
+
+fn read_metadata(file: &mut File, id: Identity, kind: u8) -> io::Result<Message> {
+    let mut data = [0u8; rpc::HEADER];
+    file.read_exact(&mut data)?;
+    let header = Message::decode(&data, id)?;
+    if header.op != kind || header.size != 0 || header.checksum != 0 {
+        return Err(rpc::invalid());
+    }
+    Ok(header)
+}
+
+fn create(dir: &Directory, id: Identity) -> io::Result<()> {
+    for name in [META, META_NEXT, DATA, DATA_NEXT] {
+        if dir.exists(name)? { return Err(ErrorKind::AlreadyExists.into()); }
+    }
+    let mut file = dir.open(DATA, true)?;
+    file.write_all(&Message::new(rpc::SNAPSHOT, 0, rpc::empty()).encode(id))?;
+    file.write_all(&journal::signature(id.count, id.owner))?;
+    file.sync_all()?;
+    dir.sync()?;
+    let mut meta = dir.open(META, true)?;
+    meta.write_all(&Message::new(rpc::PROMISE, 0, rpc::empty()).encode(id))?;
+    meta.sync_all()?;
+    dir.sync()
+}
+
+impl Voter {
+    fn open(dir: Directory, id: Identity, init: bool, offline: bool, clock: Clock) -> io::Result<Self> {
+        if dir.exists("ratdis.wal")? || dir.exists("ratdis.mirror")? {
+            return Err(rpc::invalid());
+        }
+        if init { create(&dir, id)?; }
+        let mut meta = dir.open(META, false)?;
+        if meta.metadata()?.len() != rpc::HEADER as u64 { return Err(rpc::invalid()); }
+        let saved = read_metadata(&mut meta, id, rpc::PROMISE)?;
+        let promise = saved.promise;
+        if !rpc::same(saved.point, rpc::empty()) { return Err(rpc::invalid()); }
+        let mut file = dir.open(DATA, false)?;
+        let base = read_metadata(&mut file, id, rpc::SNAPSHOT)?;
+        let mut point = base.point;
+        let len = file.metadata()?.len() as usize;
+        if point.term > promise || base.promise != point.term ||
+            len < rpc::HEADER + point.bytes || len > rpc::HEADER + journal::LIMIT {
+            return Err(rpc::invalid());
+        }
+        let length = len - rpc::HEADER;
+        let end = journal::validate(&mut file, &mut Cache::new(), length, id.count, id.owner, &clock)?;
+        // An incomplete append can be repaired only outside the installed
+        // snapshot. Never shorten a state acknowledged by the install step.
+        if end < point.bytes || (end < length && offline) { return Err(rpc::invalid()); }
+        if end < length { file.set_len((rpc::HEADER + end) as u64)?; }
+        point.bytes = end;
+        if !offline {
+            meta.sync_all()?;
+            file.sync_all()?;
+            dir.sync()?;
+            dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;
+            dir.discard(DATA_NEXT, &id.tag(rpc::SNAPSHOT))?;
+        }
+        Ok(Self { id, clock, dir, file, promise, point, contact: None,
+            buffer: vec![0u8; rpc::MAX_BATCH] })
+    }
+
+    fn busy(&self) -> bool {
+        if let Some(t) = &self.contact {
+            return t.elapsed().as_millis() < rpc::HOLD_MS as u128;
+        }
+        false
+    }
+
+    fn prepare(&mut self, next: u64) -> io::Result<bool> {
+        if !consensus::grant(self.promise, next, self.busy()) { return Ok(false); }
+        let mut meta = self.dir.open(META_NEXT, true)?;
+        meta.write_all(&Message::new(rpc::PROMISE, next, rpc::empty()).encode(self.id))?;
+        self.dir.replace(&meta, META_NEXT, META)?;
+        self.promise = next;
+        Ok(true)
+    }
+
+    fn send_file(&mut self, peer: &mut TcpStream) -> io::Result<bool> {
+        self.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
+        let mut left = self.point.bytes;
+        while left > 0 {
+            let n = left.min(rpc::CHUNK);
+            self.file.read_exact(&mut self.buffer[..n])?;
+            if peer.write_all(&self.buffer[..n]).is_err() { return Ok(false); }
+            left -= n;
+        }
+        Ok(true)
+    }
+
+    fn install(&mut self, peer: &mut TcpStream, next: Position) -> io::Result<bool> {
+        if !consensus::replace(self.promise, self.point, next) { return Ok(false); }
+        let mut file = self.dir.open(DATA_NEXT, true)?;
+        let header = Message::new(rpc::SNAPSHOT, self.promise, next);
+        file.write_all(&header.encode(self.id))?;
+        let mut left = next.bytes;
+        while left > 0 {
+            let n = left.min(rpc::CHUNK);
+            if peer.read_exact(&mut self.buffer[..n]).is_err() {
+                drop(file);
+                self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
+                return Ok(false);
+            }
+            file.write_all(&self.buffer[..n])?;
+            left -= n;
+        }
+        file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
+        let end = journal::validate(&mut file, &mut Cache::new(), next.bytes,
+            self.id.count, self.id.owner, &self.clock)?;
+        if end != next.bytes { return Err(rpc::invalid()); }
+        self.dir.replace(&file, DATA_NEXT, DATA)?;
+        self.file = file;
+        self.point = next;
+        Ok(true)
+    }
+
+    fn append(&mut self, peer: &mut TcpStream, request: Message) -> io::Result<bool> {
+        if !consensus::follows(self.promise, self.point, request.point, request.size) {
+            return Ok(false);
+        }
+        if request.size == 0 { return Ok(request.checksum == 0); }
+        let body = &mut self.buffer[..request.size];
+        if peer.read_exact(body).is_err() || journal::crc(body) != request.checksum ||
+            !journal::intact(self.point.bytes, body, self.id.count, self.id.owner) {
+            return Ok(false);
+        }
+        if !policy::persist(self.file.as_raw_fd() as u32, body) {
+            return Err(io::Error::new(ErrorKind::Other, "replica append or fdatasync failed"));
+        }
+        self.point.bytes += request.size;
+        Ok(true)
+    }
+
+    // A bad peer retires its connection. A storage error escapes the event
+    // loop and retires the voter before any dependent response can be sent.
+    fn handle(&mut self, peer: &mut TcpStream) -> io::Result<bool> {
+        let Ok(req) = Message::read(peer, self.id) else { return Ok(false); };
+        if req.op != rpc::APPEND && (req.size != 0 || req.checksum != 0) { return Ok(false); }
+        let transfer = req.op == rpc::FETCH || req.op == rpc::INSTALL;
+        if transfer && rpc::timeout(peer, true).is_err() { return Ok(false); }
+        let success = match req.op {
+            rpc::INSPECT => true,
+            rpc::PREPARE => self.prepare(req.promise)?,
+            rpc::FETCH => req.promise == self.promise && rpc::same(req.point, self.point),
+            rpc::INSTALL if req.promise == self.promise => self.install(peer, req.point)?,
+            rpc::APPEND if req.promise == self.promise => self.append(peer, req)?,
+            _ => false,
+        };
+        if success && req.op != rpc::INSPECT { self.contact = Some(Instant::now()); }
+        let code = if success { rpc::OK } else { rpc::REFUSED };
+        let mut reply = Message::new(code, self.promise, self.point);
+        if req.op == rpc::INSPECT && self.busy() { reply.size = 1; }
+        if reply.send(peer, self.id).is_err() || !success { return Ok(false); }
+        if req.op == rpc::FETCH && !self.send_file(peer)? { return Ok(false); }
+        if transfer && rpc::timeout(peer, false).is_err() { return Ok(false); }
+        Ok(true)
+    }
+}
+
+pub fn run(dir: Directory, id: Identity, init: bool, offline: bool, clock: Clock,
+    address: (std::net::Ipv4Addr, u16)) -> io::Result<()> {
+    let mut voter = Voter::open(dir, id, init, offline, clock)?;
+    if offline {
+        let term = voter.promise;
+        let bytes = voter.point.bytes;
+        return writeln!(io::stdout(), "ratdis: voter OK (promise {term}, {bytes} bytes)");
+    }
+    let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;
+    let listener = TcpListener::bind(address)?;
+    listener.set_nonblocking(true)?;
+    let epoll = linux::epoll_create1(0x80000);
+    if epoll < 0 || !net::interest(epoll as u32, listener.as_raw_fd(), CLIENTS, 1, true) ||
+        !net::interest(epoll as u32, signals.as_raw_fd(), CLIENTS + 1, 1, true) {
+        return Err(ErrorKind::Other.into());
+    }
+    let mut clients: Vec<Option<TcpStream>> = Vec::new();
+    for _ in 0..CLIENTS { clients.push(None); }
+    let mut events = [0u8; 12 * (CLIENTS + 2)];
+    loop {
+        let n = linux::epoll_wait(epoll as u32, &mut events, (CLIENTS + 2) as u32, u32::MAX);
+        if n == -4 { continue; }
+        if n < 0 { return Err(ErrorKind::Other.into()); }
+        for j in 0..n as usize {
+            let i = events[12 * j + 4] as usize;
+            if i == CLIENTS + 1 {
+                let _ = signals.wait()?;
+                return Ok(());
+            }
+            if i == CLIENTS {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        if let Some(slot) = clients.iter().position(|item| item.is_none()) {
+                            if rpc::configure(&stream).is_ok() &&
+                                net::interest(epoll as u32, stream.as_raw_fd(), slot, 1, true) {
+                                clients[slot] = Some(stream);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted
+                        || e.kind() == ErrorKind::ConnectionAborted => {}
+                    Err(e) => return Err(e),
+                }
+            } else if i < CLIENTS {
+                if let Some(peer) = &mut clients[i] {
+                    if !voter.handle(peer)? { clients[i] = None; }
+                }
+            }
+        }
+    }
+}

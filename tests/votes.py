@@ -1,0 +1,85 @@
+"""Independent client for the fixed three-member storage protocol."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+from test_journal import crc32c
+from wire import SERVER
+
+INSPECT, PREPARE, FETCH, INSTALL, APPEND, OK, REFUSED = range(1, 8)
+MAGIC = b"RDVOTE01"
+GROUP = 2026121901
+HEAD = struct.Struct("<8sQBBBBQQQIIII")
+
+
+@dataclass(frozen=True)
+class Voter:
+    path: Path
+    port: int
+    member: int = 0
+    owner: int = 0
+    count: int = 1
+    group: int = GROUP
+
+    def args(self):
+        return [SERVER, "--dir", self.path, "--port", str(self.port), "--voter",
+                str(self.group), str(self.member), str(self.owner), str(self.count)]
+
+    def address(self):
+        return f"127.0.0.1:{self.port}"
+
+    def identity(self):
+        return MAGIC, self.group, self.count, self.owner, self.member
+
+    def packet(self, op, promise=0, point=(0, 0, 16), body=b"", checksum=None):
+        if checksum is None:
+            checksum = crc32c(body) if op == APPEND else 0
+        size = len(body) if op == APPEND else 0
+        data = HEAD.pack(*self.identity(), op, promise, *point, size, checksum, 0)[:-4]
+        return data + struct.pack("<I", crc32c(data)) + body
+
+    def ask(self, op, *args, **kw):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
+            s.sendall(self.packet(op, *args, **kw))
+            with s.makefile("rb") as f:
+                header = f.read(HEAD.size)
+                if len(header) != HEAD.size:
+                    raise EOFError(header)
+                fields = HEAD.unpack(header)
+                if crc32c(header[:-4]) != fields[-1] or fields[:5] != self.identity():
+                    raise ValueError("mismatching status reply")
+                code, promised, term, gen, size, busy = fields[5:11]
+                data = f.read(size) if code == OK and op == FETCH else b""
+                return code, promised, (term, gen, size), busy, data
+
+    @contextmanager
+    def running(self, *args, preexec_fn=None):
+        with tempfile.TemporaryFile() as output:
+            proc = subprocess.Popen([*self.args(), *args], stdout=output, stderr=output,
+                                    preexec_fn=preexec_fn)
+            try:
+                deadline = time.monotonic() + 10
+                while proc.poll() is None and time.monotonic() < deadline:
+                    try:
+                        if self.ask(INSPECT)[0] == OK:
+                            break
+                    except (OSError, EOFError):
+                        time.sleep(.01)
+                else:
+                    output.seek(0)
+                    raise RuntimeError(f"voter failed to start: {output.read(1024)!r}")
+                yield proc
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+
+
+def wal(count=1, owner=0):
+    header = b"RATDIS01" + bytes([count, owner, 16, 12])
+    return header + struct.pack("<I", crc32c(header))

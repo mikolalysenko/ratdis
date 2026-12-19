@@ -1,0 +1,124 @@
+import ctypes
+from dataclasses import replace
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import unittest
+
+from test_journal import fail_sync
+from test_recovery import encode
+from test_release import fail_rename
+from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, wal
+from wire import port_number
+
+
+class StorageProtocol(unittest.TestCase):
+    def setUp(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.v = Voter(path, port_number())
+        self.replica = path / "ratdis.replica"
+        self.promise = path / "ratdis.promise"
+        self.base = (1, 0, 16)
+        self.value = encode(16, 0, b"k", b"persisted")
+        self.full = (1, 0, 16 + len(self.value))
+
+    def install(self):
+        self.assertEqual(self.v.ask(PREPARE, 1)[:3], (OK, 1, (0, 0, 16)))
+        self.assertEqual(self.v.ask(INSTALL, 1, self.base, wal())[:3], (OK, 1, self.base))
+
+    def check(self, good, voter=None):
+        result = subprocess.run([*(voter or self.v).args(), "--check"], capture_output=True, timeout=4)
+        self.assertEqual(result.returncode == 0, good, result)
+        self.assertGreaterEqual(result.returncode, 0, result)
+
+    def test_promises_survive_and_fence_reads_and_writes(self):
+        with self.v.running("--init"):
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[:3], (OK, 1, self.full))
+            self.assertEqual(self.v.ask(APPEND, 1, self.base)[0], REFUSED)
+            self.assertEqual(self.v.ask(APPEND, 1, self.full)[0], OK)
+            self.assertEqual(self.v.ask(PREPARE, 2)[0], REFUSED)  # active owner
+        with self.v.running():
+            self.assertEqual(self.v.ask(PREPARE, 1)[0], REFUSED)
+            self.assertEqual(self.v.ask(PREPARE, 2)[:3], (OK, 2, self.full))
+        with self.v.running():
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 2, self.full))
+            self.assertEqual(self.v.ask(APPEND, 1, self.full)[0], REFUSED)
+            self.assertEqual(self.v.ask(APPEND, 1, self.full, self.value)[0], REFUSED)
+            self.assertEqual(self.v.ask(APPEND, 2, self.full)[0], REFUSED)
+            self.assertEqual(self.v.ask(FETCH, 2, self.full)[-1], wal() + self.value)
+            current = (2, 0, self.full[-1])
+            self.assertEqual(self.v.ask(INSTALL, 2, current, wal()+self.value)[0], OK)
+            self.assertEqual(self.v.ask(INSTALL, 2, self.base, wal())[0], REFUSED)
+            self.assertEqual(self.v.ask(INSPECT)[2], current)
+        self.check(True)
+
+    def test_wrong_group_shard_member_and_corruption_fail_closed(self):
+        others = [replace(self.v, group=7), replace(self.v, member=1),
+                  replace(self.v, owner=1, count=2)]
+        with self.v.running("--init"):
+            for other in others:
+                with self.assertRaises((EOFError, ConnectionError)):
+                    other.ask(PREPARE, 2)
+            self.assertEqual(self.v.ask(INSPECT)[1], 0)
+        for other in others:
+            self.check(False, other)
+        self.check(True)
+        for path in [self.replica, self.promise]:
+            old = path.read_bytes()
+            for index in [0, 18, 20, 28, 44, 56]:
+                corrupt = bytearray(old)
+                corrupt[index] ^= 1
+                path.write_bytes(corrupt)
+                self.check(False)
+                self.assertEqual(path.read_bytes(), corrupt)
+            path.write_bytes(old)
+        self.check(True)
+
+    def test_bad_or_interrupted_upload_preserves_generation(self):
+        with self.v.running("--init"):
+            self.install()
+            for data in (b"\0" * 28, self.value[1:], self.value[:-1], self.value + self.value):
+                self.assertEqual(self.v.ask(APPEND, 1, self.base, data)[0], REFUSED)
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value, 0)[0], REFUSED)
+            with socket.create_connection(("127.0.0.1", self.v.port), timeout=2) as sock:
+                sock.sendall(self.v.packet(INSTALL, 1, (1, 1, 300), wal()))
+                sock.shutdown(socket.SHUT_WR)
+                self.assertEqual(HEAD.unpack(sock.recv(HEAD.size, socket.MSG_WAITALL))[5], REFUSED)
+            self.assertEqual(self.v.ask(FETCH, 1, self.base)[-1], wal())
+        self.check(True)
+        # Anything within the installed base must be intact.
+        self.replica.write_bytes(self.replica.read_bytes()[:-1])
+        self.check(False)
+
+    def test_cut_after_installed_generation(self):
+        with self.v.running("--init"):
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
+        for cut in (1, 27, 28, len(self.value)-1):
+            with self.replica.open("r+b") as f:
+                f.truncate(HEAD.size+16)
+                f.seek(0, 2)
+                f.write(self.value[:cut])
+            self.check(False)
+            with self.v.running():
+                self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.base))
+                self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
+
+    def test_storage_failures_send_no_vote(self):
+        try:
+            ctypes.CDLL("libseccomp.so.2")
+        except OSError:
+            self.skipTest("requires libseccomp.so.2")
+        with self.v.running("--init", preexec_fn=fail_rename) as proc:
+            with self.assertRaises((EOFError, ConnectionError)):
+                self.v.ask(PREPARE, 1)
+            self.assertGreater(proc.wait(timeout=4), 0)
+        with self.v.running(preexec_fn=fail_sync) as proc:
+            self.install()
+            with self.assertRaises((EOFError, ConnectionError)):
+                self.v.ask(APPEND, 1, self.base, self.value)
+            self.assertGreater(proc.wait(timeout=4), 0)
+        with self.v.running():
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.full))

@@ -171,3 +171,7 @@ Added explicit private IPv4 binding and an ordered list of advertised addresses.
 [Partition proofs](../specs/Partition.antt) cover the disjointness, completeness and equal width of supported ranges, and the number of slots available given an owner count. The [owner](../src/policy.rt) and [endpoint index and interval](../src/cluster.rt) contracts link those ranges to routing. The [all-slots test](../tests/all_slots.py) checked 2,064,384 direct GETs against each active owner at widths 2, 4, 8, 16, 32 and 64. The loopback address test uses distinct IP addresses in one isolated network namespace. It does not measure a physical network.
 
 Redis 8.12.2 rejected `EX +1` and `EX 01` in the reference process. Keeping canonical TTL digits agrees on rejection, though the error text needs separate comparison.
+
+## 2026-12-19 · Persistent voters
+
+Implemented the [storage protocol](replication.md) and a separate test client. Five direct protocol tests exercise persistent promises, refusal of old-term reads and writes, metadata damage, mixed identities, failed rename and data sync, torn appends and an interrupted snapshot. The voter never exposes a GET or SET interface. The owner coordinator is the next integration step.

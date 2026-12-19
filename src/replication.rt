@@ -1,0 +1,145 @@
+// Internal, trusted-link protocol. One request outstanding per TCP stream.
+// Every header binds the cluster incarnation, shard and distinct voter.
+use crate::consensus::Position;
+use crate::journal::{crc, read_u32, read_u64};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+pub const INSPECT: u8 = 1;
+pub const PREPARE: u8 = 2;
+pub const FETCH: u8 = 3;
+pub const INSTALL: u8 = 4;
+pub const APPEND: u8 = 5;
+pub const OK: u8 = 6;
+pub const REFUSED: u8 = 7;
+// On-disk metadata. Never accepted as requests.
+pub const PROMISE: u8 = 8;
+pub const SNAPSHOT: u8 = 9;
+
+pub const HEADER: usize = 60;
+pub const CHUNK: usize = 65536;
+pub const MAX_BATCH: usize = 1048576;
+pub const HOLD_MS: u64 = 3000;
+pub const PULSE_MS: u32 = 400;
+
+#[derive(Clone, Copy)]
+pub struct Identity {
+    pub group: u64,
+    pub count: u8,
+    pub owner: u8,
+    pub member: u8,
+}
+
+impl Identity {
+    pub fn new(group: u64, count: u8, owner: u8, member: u8) -> Option<Self> {
+        if group == 0 || owner >= count || member >= 3 ||
+            !matches!(count, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+            return None;
+        }
+        Some(Self { group, count, owner, member })
+    }
+
+    pub fn tag(&self, op: u8) -> [u8; 20] {
+        let mut data = [0u8; 20];
+        data[..8].copy_from_slice(b"RDVOTE01");
+        data[8..16].copy_from_slice(&self.group.to_le_bytes());
+        data[16] = self.count;
+        data[17] = self.owner;
+        data[18] = self.member;
+        data[19] = op;
+        data
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Message {
+    pub op: u8,
+    pub promise: u64,
+    pub point: Position,
+    pub size: usize,
+    pub checksum: u32,
+}
+
+pub fn empty() -> Position {
+    Position { term: 0, generation: 0, bytes: 16 }
+}
+
+pub fn same(a: Position, b: Position) -> bool {
+    a.term == b.term && a.generation == b.generation && a.bytes == b.bytes
+}
+
+pub fn invalid() -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, "invalid replica identity, position or checksum")
+}
+
+pub fn unavailable() -> io::Error {
+    io::Error::new(ErrorKind::Other, "no matching majority, fencing this owner")
+}
+
+impl Message {
+    pub fn new(op: u8, promise: u64, point: Position) -> Self {
+        Self { op, promise, point, size: 0, checksum: 0 }
+    }
+
+    pub fn encode(&self, id: Identity) -> [u8; HEADER] {
+        let mut b = [0u8; HEADER];
+        b[..20].copy_from_slice(&id.tag(self.op));
+        b[20..28].copy_from_slice(&self.promise.to_le_bytes());
+        b[28..36].copy_from_slice(&self.point.term.to_le_bytes());
+        b[36..44].copy_from_slice(&self.point.generation.to_le_bytes());
+        b[44..48].copy_from_slice(&(self.point.bytes as u32).to_le_bytes());
+        b[48..52].copy_from_slice(&(self.size as u32).to_le_bytes());
+        b[52..56].copy_from_slice(&self.checksum.to_le_bytes());
+        let sum = crc(&b[..56]);
+        b[56..60].copy_from_slice(&sum.to_le_bytes());
+        b
+    }
+
+    pub fn decode(b: &[u8; HEADER], id: Identity) -> io::Result<Self> {
+        let op = b[19];
+        if &b[..20] != id.tag(op).as_slice() || read_u32(b, 56) != crc(&b[..56]) {
+            return Err(invalid());
+        }
+        let point = Position {
+            term: read_u64(b, 28),
+            generation: read_u64(b, 36),
+            bytes: read_u32(b, 44) as usize,
+        };
+        if point.bytes < 16 || point.bytes > crate::journal::LIMIT { return Err(invalid()); }
+        Ok(Self { op, point, promise: read_u64(b, 20),
+            size: read_u32(b, 48) as usize, checksum: read_u32(b, 52) })
+    }
+
+    pub fn read(socket: &mut TcpStream, id: Identity) -> io::Result<Self> {
+        let mut bytes = [0u8; HEADER];
+        socket.read_exact(&mut bytes)?;
+        Self::decode(&bytes, id)
+    }
+
+    pub fn send(&self, socket: &mut TcpStream, id: Identity) -> io::Result<()> {
+        socket.write_all(&self.encode(id))
+    }
+}
+
+pub fn timeout(stream: &TcpStream, transfer: bool) -> io::Result<()> {
+    let ms = if transfer { 120000 } else { 600 };
+    let limit = Some(Duration::from_millis(ms));
+    stream.set_read_timeout(limit)?;
+    stream.set_write_timeout(limit)
+}
+
+pub fn configure(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    timeout(stream, false)
+}
+
+pub fn endpoint(text: &str) -> Option<SocketAddr> {
+    let addr = text.parse::<SocketAddr>().ok()?;
+    if let SocketAddr::V4(v4) = addr {
+        if v4.port() != 0 && (v4.ip().is_private() || v4.ip().is_loopback()) {
+            return Some(addr);
+        }
+    }
+    None
+}

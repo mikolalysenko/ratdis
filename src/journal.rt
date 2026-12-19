@@ -26,7 +26,7 @@ pub struct Journal {
 // CRC32C (Castagnoli). Separate checks for the fixed header and the payload
 // keep a corrupted length from looking like an incomplete final append.
 #[total]
-fn crc(bytes: &[u8]) -> u32
+pub fn crc(bytes: &[u8]) -> u32
     ensures { result ≡ specs.crc32c bytes.now }
 {
     let mut state = u32::MAX;
@@ -68,7 +68,7 @@ fn invalid() -> io::Error {
 macro_rules! read_le {
     ($name:ident, $kind:ident, $size:literal) => {
         #[total]
-        fn $name(bytes: &[u8], at: usize) -> $kind
+        pub fn $name(bytes: &[u8], at: usize) -> $kind
             requires { at + $size ≤ length bytes.now }
             ensures { specs.Word bytes.now at $size result }
         {
@@ -123,7 +123,7 @@ fn decode(head: &[u8; RECORD], at: usize) -> Option<Record>
     Some(Record { cell, deadline, k, v, checksum })
 }
 
-fn signature(count: u8, owner: u8) -> [u8; HEADER] {
+pub fn signature(count: u8, owner: u8) -> [u8; HEADER] {
     let mut tag = [0u8; HEADER];
     tag[0..8].copy_from_slice(b"RATDIS01");
     tag[8] = count;
@@ -150,17 +150,7 @@ impl Journal {
             file.write_all(&tag)?;
             end = HEADER;
         } else {
-            if length < HEADER { return Err(invalid()); }
-            let mut actual = [0u8; HEADER];
-            file.read_exact(&mut actual)?;
-            if actual != tag { return Err(invalid()); }
-            end = replay(&mut file, cache, length, count, owner)?;
-            let now = clock.now();
-            for bucket in &cache.buckets {
-                if !policy::valid_bucket(bucket, now) {
-                    return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
-                }
-            }
+            end = validate(&mut file, cache, length, count, owner, clock)?;
             if end < length {
                 if offline { return Err(io::Error::new(ErrorKind::InvalidData, "incomplete journal tail")); }
                 let _ = writeln!(io::stderr(), "ratdis: discarding incomplete journal tail at byte {end}");
@@ -301,7 +291,24 @@ impl Journal {
     }
 }
 
-fn replay(file: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<usize> {
+pub fn validate(file: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8,
+    clock: &crate::net::Clock) -> io::Result<usize> {
+    if length < HEADER || length > LIMIT { return Err(invalid()); }
+    let mut actual = [0u8; HEADER];
+    file.read_exact(&mut actual)?;
+    if actual != signature(count, owner) { return Err(invalid()); }
+    let end = replay(file, cache, length, count, owner)?;
+    let now = clock.now();
+    for bucket in &cache.buckets {
+        if !policy::valid_bucket(bucket, now) {
+            return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
+        }
+    }
+    Ok(end)
+}
+
+fn replay(input: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<usize> {
+    let mut file = io::BufReader::with_capacity(65536, input);
     let mut at = HEADER;
     let mut head = [0u8; RECORD];
     let mut body = [0u8; MAX_KEY + MAX_VALUE];
@@ -335,4 +342,29 @@ fn replay(file: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u
         at = end;
     }
     Ok(at)
+}
+
+// A replica accepts only complete, ordered records at its current frontier.
+// The emitting owner is responsible for the cell transition. Recovery also
+// checks the actual bucket contents and uniqueness before serving.
+pub fn intact(at: usize, batch: &[u8], count: u8, owner: u8) -> bool {
+    if batch.len() > LIMIT || at > LIMIT - batch.len() { return false; }
+    let mut pos = 0;
+    while pos < batch.len() {
+        if batch.len() - pos < RECORD { return false; }
+        let mut head = [0u8; RECORD];
+        head.copy_from_slice(&batch[pos..pos + RECORD]);
+        let Some(r) = decode(&head, at + pos) else { return false; };
+        let Extent::Complete(end) = policy::extent(at + pos, at + batch.len(), r.k, r.v, true) else {
+            return false;
+        };
+        let body = &batch[pos + RECORD..end - at];
+        let key = &body[..r.k];
+        if crc(body) != r.checksum || cache::bucket(key) != r.cell / WAYS ||
+            (count > 1 && policy::owner(crate::cluster::key_slot(key), count) != owner) {
+            return false;
+        }
+        pos = end - at;
+    }
+    true
 }

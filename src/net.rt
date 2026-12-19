@@ -126,7 +126,7 @@ fn transient(e: &io::Error) -> bool {
 
 // Linux x86-64 uses a packed 4-byte mask and an 8-byte user token. We need
 // only the low byte of each. Closing the last socket handle unregisters it.
-fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
+pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
     let mut event = [0u8; 12];
     event[0] = mask;
     event[4] = token as u8;

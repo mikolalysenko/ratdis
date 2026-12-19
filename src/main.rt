@@ -8,13 +8,17 @@ mod consensus;
 mod journal;
 mod net;
 mod policy;
+mod replication;
 mod resp;
 mod storage;
+mod voter;
 
 pub const VERSION: &str = "0.1.0";
 const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N]
               [--bind IP] [--advertise IP,IP,...]
               [--dir DIRECTORY [--init | --init-only | --check] [--compact-at-mib N]]
+       ratdis --voter GROUP MEMBER OWNER COUNT --dir DIRECTORY --port PORT
+              [--bind IP] [--init | --init-only | --check]
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
@@ -51,6 +55,7 @@ fn address(text: &str) -> Option<Ipv4Addr> {
 struct Options {
     port: u16,
     bind: Ipv4Addr,
+    voter: Option<replication::Identity>,
     directory: Option<String>,
     init: bool,
     offline: bool,
@@ -64,6 +69,7 @@ fn options() -> Option<Options> {
     let mut port = None;
     let mut bind = None;
     let mut advertise = None;
+    let mut voter = None;
     let mut directory = None;
     let mut init = false;
     let mut cluster = None;
@@ -86,6 +92,12 @@ fn options() -> Option<Options> {
             compact = Some(mib * (1 << 20));
         } else if arg == "--idle-seconds" && idle.is_none() {
             idle = Some(natural(args.next()?)?.parse::<u32>().ok()? as u64 * 1000);
+        } else if arg == "--voter" && voter.is_none() {
+            let group = natural(args.next()?)?.parse::<u64>().ok()?;
+            let member = natural(args.next()?)?.parse::<u8>().ok()?;
+            let owner = natural(args.next()?)?.parse::<u8>().ok()?;
+            let count = natural(args.next()?)?.parse::<u8>().ok()?;
+            voter = Some(replication::Identity::new(group, count, owner, member)?);
         } else if arg == "--dir" && directory.is_none() {
             let path = args.next()?;
             if path.is_empty() { return None; }
@@ -100,6 +112,8 @@ fn options() -> Option<Options> {
         }
     }
     if (init || offline || compact.is_some()) && directory.is_none() { return None; }
+    if voter.is_some() && (cluster.is_some() || compact.is_some() || idle.is_some()
+        || port.is_none() || directory.is_none() || advertise.is_some()) { return None; }
     let port = port.unwrap_or(6380);
     let (base, count) = cluster.unwrap_or((port, 1));
     let bind = bind.unwrap_or(Ipv4Addr::LOCALHOST);
@@ -116,7 +130,7 @@ fn options() -> Option<Options> {
         for _ in 0..count { hosts.push("127.0.0.1".to_string()); }
     }
     let topology = cluster::Topology::new(port, base, count, &hosts)?;
-    Some(Options { port, bind, directory, init, topology, offline,
+    Some(Options { port, bind, voter, directory, init, topology, offline,
         compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }
 
@@ -128,15 +142,21 @@ fn run() -> io::Result<()> {
             if first == "--help" { return writeln!(io::stdout(), "{USAGE}"); }
         }
     }
-    let Some(Options { port, bind, directory, init, topology, offline, compact, idle }) = options() else {
+    let Some(Options { port, bind, voter, directory, init, topology, offline, compact, idle }) = options() else {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let clock = net::Clock::start()?;
+    if let Some(id) = voter {
+        let dir = directory.ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
+        return voter::run(storage::Directory::lock(dir.as_str())?, id, init, offline, clock, (bind, port));
+    }
     let mut cache = cache::Cache::new();
     let journal = match directory {
         Some(dir) => {
             let state = storage::Directory::lock(dir.as_str())?;
+            if state.exists("ratdis.promise")? || state.exists("ratdis.replica")? ||
+                state.exists("ratdis.mirror")? { return Err(replication::invalid()); }
             let log = journal::Journal::open(state, init, offline, &mut cache, topology.count, topology.owner, compact, &clock)?;
             if offline {
                 let bytes = log.bytes();
