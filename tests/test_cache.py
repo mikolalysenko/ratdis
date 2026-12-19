@@ -325,7 +325,7 @@ class Cache(unittest.TestCase):
                 for field in (b"proto", b"role", b"mode"):
                     self.assertEqual(gm[field], wm[field], (proto, field))
                 self.assertEqual(gm[b"modules"], [])
-                self.assertEqual(self.c.command("COMMAND", "COUNT"), 21)
+                self.assertEqual(self.c.command("COMMAND", "COUNT"), 36)
                 self.assertGreater(reference.command("COMMAND", "COUNT"), 0)
                 info = self.c.command("INFO", "SERVER")
                 self.assertIsInstance(info, bytes)

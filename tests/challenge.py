@@ -268,7 +268,7 @@ BUGS = [
     ("net-mark", "seen[token / 64] |= mask;", "seen[token / 64] ^= mask;"),
     ("net-merge", "if token < CLIENTS && absent(&seen, token) {", "if token < CLIENTS {"),
     ("net-merge", "while j < m && n < EVENTS", "while j + 1 < m && n < EVENTS"),
-    ("net-impl-Peer-finish", "let full = total >= OUTPUT;", "let full = self.output.len() >= OUTPUT;"),
+    ("net-impl-Peer-finish", "let full = total >= OUTPUT || self.more;", "let full = self.output.len() >= OUTPUT || self.more;"),
     ("net-deferred", 'word(f.args[1], b"SLOTS")', 'word(f.args[1], b"STATS")'),
     ("net-deferred", "f.used == remaining", "f.used <= remaining"),
     ("net-deferred", "t.slots.len() >= 16384", "t.slots.len() > 16384"),
