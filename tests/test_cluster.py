@@ -2,22 +2,24 @@ import binascii
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import secrets
 import shutil
 import socket
 import subprocess
 import tempfile
 import unittest
 
-from wire import Client, Error, SERVER, port_number, server
+from wire import Client, Error, SERVER, server
 
 CLI = os.environ.get("REDIS_CLI") or shutil.which("redis-cli")
 
 
 def free_range(n):
+    # Client sockets opened during startup must not take a port meant
+    # for a later owner. Stay below Linux's ephemeral source port range.
+    low = int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
     for _ in range(100):
-        base = port_number()
-        if base + n > 65536:
-            continue
+        base = 2048 + secrets.randbelow(low - n - 2048)
         try:
             with ExitStack() as sockets:
                 for port in range(base, base + n):
