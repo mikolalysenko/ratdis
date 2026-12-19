@@ -208,16 +208,19 @@ class StorageProtocol(unittest.TestCase):
             self.skipTest("requires libseccomp.so.2")
 
         def fail_compare():
-            fail_syscall(b"pread64", equals=[(3, HEAD.size)])
+            # Startup checks the 16-byte signature at this offset too.
+            fail_syscall(b"pread64", equals=[(2, self.full[-1]), (3, HEAD.size)])
 
+        target = (1, 1, self.full[-1])
         with self.v.running(preexec_fn=fail_compare) as proc:
-            self.assertEqual(self.v.ask(PREPARE, 1)[:2], (OK, 1))
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
             with self.assertRaises((EOFError, ConnectionError)):
-                self.v.ask(INSTALL, 1, self.base, wal())
+                self.v.ask(INSTALL, 1, target, wal() + self.value)
             self.assertGreater(proc.wait(timeout=4), 0)
         with self.v.running():
-            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, (0, 0, 16)))
-            self.assertEqual(self.v.ask(INSTALL, 1, self.base, wal())[:3], (OK, 1, self.base))
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.full))
+            self.assertEqual(self.v.ask(INSTALL, 1, target, wal() + self.value)[:3], (OK, 1, target))
 
     def test_bad_suffix_after_tentative_change_reloads_accepted_prefix(self):
         with self.v.running():
