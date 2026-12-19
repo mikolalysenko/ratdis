@@ -1,6 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use election-solicit-io-receive-reply-always-goal
 from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-intact-loop-pos-preserved-goal,
     journal-intact-returns-clause-applied-goal
 from Rattle.ratdis.specs.Replica use next_checked, begin
@@ -672,3 +673,14 @@ journal-intact-returns-clause-applied known =
     let cur = known.loop-pos in
     let same : cur.pos ≡ length known.args.bytes.now = grind in
     grind only (same, cur.invariant, known.end-floor, known.end-cache, take-length known.args.bytes.now)
+
+pub election-solicit-io-receive-reply-always {𝓁} : election-solicit-io-receive-reply-always-goal {𝓁}
+election-solicit-io-receive-reply-always known =
+    let sent = known.transmit.ensures.io in
+    own_steps λ _ pull.
+        (known.in_ok-socket.field-0, known.in_ok-socket.is,
+            inr (known.transmit.io, (record {
+                call = sent.0.call;
+                is_call = grind only (sent.0.is_call, known.empty.ensures.value, known.new-request.ensures.value);
+                is_next = sent.0.is_next
+            }, inl (refl, grind only (sent.1, known.if-not-transmit.is))), pull))

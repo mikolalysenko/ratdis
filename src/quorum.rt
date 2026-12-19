@@ -4,6 +4,7 @@
 use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
+use crate::election;
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
 use std::fs::File;
@@ -152,7 +153,20 @@ fn enough(votes: [bool; 3]) -> bool
 // Return an owner with the highest reported parent still to be copied.
 // A failed ballot is never resumed with the same responses.
 #[unconfined]
-fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, usize, Position)>> {
+fn campaign(group: &Group, count: u8, owner: u8)
+    -> io::Result<Option<(Owner, election::Votes, election::Choice)>>
+    ensures election {
+        elim result [
+            Ok grant ↦ elim grant [
+                Some win ↦ specs.Highest win.1 win.2 × specs.Prior win.0.point.term win.1
+                    × (win.0.point.generation ≡ 0) × (win.0.point.bytes ≡ win.2.parent.bytes)
+                    × (win.2.member < 3) × (win.2.parent.term < win.0.point.term)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
     let mut links = Vec::new();
     let mut promises = [u64::MAX; 3];
     let mut highest = 0u64;
@@ -182,29 +196,25 @@ fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, us
         }
         return Ok(None);
     }
-    let mut source = None;
-    let mut selected = rpc::empty();
-    let mut granted = [false; 3];
+    let mut fds = [None; 3];
     for i in 0..3 {
         let member = &mut links[i];
         if !consensus::grant(promises[i], next, false) {
             member.stream = None;
             continue;
         }
-        if let Ok(point) = member.prepare(next) {
-            granted[i] = true;
-            if source.is_none() || consensus::newer(point, selected) {
-                selected = point;
-                source = Some(i);
-            }
-        } else {
-            member.stream = None;
+        if let Some(socket) = &member.stream {
+            fds[i] = Some(socket.as_raw_fd() as u32);
         }
     }
-    if !enough(granted) { return Ok(None); }
-    let point = Position { term: next, generation: 0, bytes: selected.bytes };
+    let result = election::poll(fds[0], fds[1], fds[2], links[0].id, next);
+    let Some(choice) = result.choice else { return Ok(None); };
+    if result.votes.a.is_none() { links[0].stream = None; }
+    if result.votes.b.is_none() { links[1].stream = None; }
+    if result.votes.c.is_none() { links[2].stream = None; }
+    let point = Position { term: next, generation: 0, bytes: choice.parent.bytes };
     let active = Owner { links, point, repair_at: Instant::now() };
-    Ok(Some((active, source.ok_or_else(rpc::invalid)?, selected)))
+    Ok(Some((active, result.votes, choice)))
 }
 
 impl Owner {
@@ -222,7 +232,7 @@ impl Owner {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
             return Err(rpc::invalid());
         }
-        let (mut active, source, parent) = loop {
+        let (mut active, _, choice) = loop {
             if let Some(result) = campaign(&group, count, owner)? { break result; }
             if !wait { return Err(rpc::unavailable()); }
             let stagger = std::os::linux::getpid() as u64 % 250;
@@ -234,6 +244,8 @@ impl Owner {
         dir.discard(NEXT, &tag)?;
         dir.discard(MIRROR, &tag)?;
         let mut file = dir.open(NEXT, true)?;
+        let source = choice.member as usize;
+        let parent = choice.parent;
         let term = active.point.term;
         active.links[source].fetch(term, parent, &mut file)?;
         file.seek(SeekFrom::Start(0))?;

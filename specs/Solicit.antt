@@ -1,0 +1,61 @@
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌, ◌+◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position,
+    election-Votes, election-Choice
+from Rattle.ratdis.specs.Transfer use Push, Pull, Pushed, Incoming
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use None, Some, Option
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use true, false, cond, ◌&&◌
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+abbrev pub address : replication-Identity → ℕ → replication-Identity
+address id i = record { group = id.group; owner = id.owner; count = id.count; member = i }
+
+abbrev pub request : ℕ → replication-Message
+request t = record {
+    op = 2; promise = t; size = 0; checksum = 0;
+    point = record { term = 0; generation = 0; bytes = 16 }
+}
+
+abbrev pub answer : ℕ → Option replication-Message → Option consensus-Position
+answer t reply = elim reply [
+    None ↦ None
+  | Some r ↦ cond (eqb r.op 6 && eqb r.promise t && eqb r.size 0
+        && eqb r.checksum 0 && ltb r.point.term t)
+        (Some r.point) None
+]
+
+abbrev pub Asking : Option ℕ → replication-Identity → ℕ → List Exchange → List Exchange → Type 0
+Asking socket id term before log =
+    (fd : ℕ) × (socket ≡ Some fd) × let bytes = packet id (request term) in
+    (Push fd bytes before log ⊎
+        ((sent : List Exchange) × Pushed fd bytes before sent true × Pull fd 60 sent log))
+
+abbrev pub AskedFor : Option ℕ → replication-Identity → ℕ → List Exchange → List Exchange →
+    Option consensus-Position → Type 0
+AskedFor socket id term before after report =
+    elim socket [
+        None ↦ (before ≡ after) × (report ≡ None)
+      | Some fd ↦ let bytes = packet id (request term) in
+          (Pushed fd bytes before after false × (report ≡ None))
+          ⊎ ((sent : List Exchange) × (reply : Option replication-Message)
+              × Pushed fd bytes before sent true × Incoming fd id sent after reply
+              × (report ≡ answer term reply))
+    ]
+
+abbrev pub Running : Option ℕ → Option ℕ → Option ℕ → replication-Identity → ℕ →
+    List Exchange → Type 0
+Running a b c id term log =
+    (before : List Exchange) × (Asking a (address id 0) term before log
+        ⊎ Asking b (address id 1) term before log ⊎ Asking c (address id 2) term before log)
+
+abbrev pub Counted : Option ℕ → Option ℕ → Option ℕ → replication-Identity → ℕ →
+    List Exchange → List Exchange → election-Votes → Type 0
+Counted a b c id term before after v =
+    (one two : List Exchange) × AskedFor a (address id 0) term before one v.a
+    × AskedFor b (address id 1) term one two v.b
+    × AskedFor c (address id 2) term two after v.c

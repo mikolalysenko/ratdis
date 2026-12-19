@@ -41,6 +41,10 @@ pub mod Transfer
 pub from Transfer use Pull, Push, Pulled, Pushed, Incoming
 pub mod Wire
 pub from Wire use Member, label, packet, Envelope, wire_fields, Representable
+pub mod Solicit
+pub from Solicit use Asking, AskedFor, Running, Counted, answer
+pub mod Election
+pub from Election use SelectedParent, Highest, Prior, earlier
 pub mod Ballot
 pub from Ballot use pair, nominee, possible, can
 pub mod Consensus

@@ -8,6 +8,13 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("election-select", "votes.a.is_none() || consensus::newer(point, best.parent)",
+     "votes.a.is_none() || consensus::newer(best.parent, point)"),
+    ("election-select", "Choice { member: 2, parent: point }", "Choice { member: 1, parent: point }"),
+    ("election-report", "reply.op != rpc::OK", "reply.op != rpc::REFUSED"),
+    ("election-report", "reply.promise != term", "false"),
+    ("election-poll-io", "solicit(c, Identity { member: 2", "solicit(c, Identity { member: 1"),
+    ("quorum-campaign", "generation: 0, bytes: choice.parent.bytes", "generation: 0, bytes: 16"),
     ("journal-accept", "entries[i].deadline > *floor", "false"),
     ("journal-accept", "x.cell == TIME || cache.valid_at(b)", "true"),
     # Explicit proofs discharge this loop. Name the step that needs the whole batch.
