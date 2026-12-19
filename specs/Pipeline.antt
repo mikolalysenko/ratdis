@@ -50,11 +50,12 @@ Discovery f t =
     × (fold (arg f 1) ≡ [ 115, 108, 111, 116, 115 ])
 
 -- A shared reply may stop a batch early only at the output limit.
--- A complete request with no other output can always borrow the map.
+-- At the end of input, a prefix costs one extra send. Accept that
+-- cost for a map of at least 16 KiB. A lone map needs no extra send.
 abbrev pub Deferred : resp-Frame → cluster-Topology → ℕ → ℕ → Type 0
 Deferred f t used remaining =
     Discovery f t × ((65536 ≤ used + length t.slots)
-        ⊎ ((used ≡ 0) × (f.used ≡ remaining) × (0 < length t.slots)))
+        ⊎ (((used ≡ 0) ⊎ (16384 ≤ length t.slots)) × (f.used ≡ remaining) × (0 < length t.slots)))
 
 pub map_effect : (f : resp-Frame) (now : ℕ) (a : command-Store) (p : client-Session) (prior : List ℕ) →
     Discovery f a.topology → p.close ≡ false → Effect f now a a p p prior (prior ++ a.topology.slots)
