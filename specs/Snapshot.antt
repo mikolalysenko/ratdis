@@ -71,11 +71,12 @@ zero_cells b j = record {
         set-get_or t b [], empty (end j) (start t j.floor))
 }
 
-pub install : (t : Table) (floor at b i : ℕ) (es : List cache-Entry) (e : cache-Entry) →
+pub fill_cell : (t : Table) (floor b i : ℕ) (es : List cache-Entry) (e : cache-Entry) →
     b < length t → b < 4096 → i < 16 → i ≡ length es → 0 < e.deadline →
-    Legal at (record_at b i e) →
-    Run at (start (set t b es) floor) (encoded at (record_at b i e)) (start (set t b (es ++ [ e ])) floor)
-install t floor at b i es e inside bucket cell index live legal =
+    let current = start (set t b es) floor in
+    let r = record_at b i e in
+    Enabled current r × (apply current r ≡ start (set t b (es ++ [ e ])) floor)
+fill_cell t floor b i es e inside bucket cell index live =
     let current = start (set t b es) floor in
     let r = record_at b i e in
     let here : b < length current.table = grind only (inside, length-set) in
@@ -88,10 +89,16 @@ install t floor at b i es e inside bucket cell index live legal =
         λ old found _ _.
             let prior : get_elem? es i ≡ Some old = grind only (found, pos, row) in
             absurd (omega only (at_bound es i prior, index))) in
-    let step = single at current r legal can in
-    let done : apply current r ≡ start (set t b (es ++ [ e ])) floor =
-        grind only (pos, row, live, index, set-set) in
-    grind only (done, step)
+    (can, grind only (pos, row, live, index, set-set))
+
+pub install : (t : Table) (floor at b i : ℕ) (es : List cache-Entry) (e : cache-Entry) →
+    b < length t → b < 4096 → i < 16 → i ≡ length es → 0 < e.deadline →
+    Legal at (record_at b i e) →
+    Run at (start (set t b es) floor) (encoded at (record_at b i e)) (start (set t b (es ++ [ e ])) floor)
+install t floor at b i es e inside bucket cell index live legal =
+    let step = fill_cell t floor b i es e inside bucket cell index live in
+    let run = single at (start (set t b es) floor) (record_at b i e) legal step.0 in
+    grind only (step.1, run)
 
 pub push : (es : List cache-Entry) (b i : ℕ) (e : cache-Entry) (j k m : journal-Journal) →
     Ready b es → get_elem? es i ≡ Some e → Packed b (take i es) j k →

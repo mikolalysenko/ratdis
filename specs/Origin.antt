@@ -1,0 +1,116 @@
+-- Locate an actual successful handler in the voter's ordered history.
+-- The attempt is the proof label of that request. Only a grant can
+-- replace the previous candidate for this voter.
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.ratdis.types use replication-Message, replication-Identity, consensus-Position
+from Rattle.ratdis.specs.Filter use voter-Voter
+from Rattle.ratdis.specs.VoterStep use Event, History, Processed, Voted, Raised, AddedVote,
+    winner, following, recorded
+from Rattle.ratdis.specs.Consensus use Cell, Voter, seen
+from Rattle.ratdis.specs.Election use position
+from Rattle.ratdis.specs.Vote use state, receipt, Accepted, destination
+from Rattle.ratdis.specs.Promise use Granted
+from Rattle.ratdis.specs.Transfer use Pushed
+from Rattle.ratdis.specs.Wire use wire_fields, inverse, Representable
+from Rattle.std.specs.System.Io use Exchange
+from native.List use get_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use true
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl
+
+abbrev pub Located : voter-Voter → ℕ → Event → voter-Voter → ℕ → List Event → Type 0
+Located _ _ _ _ _ [] = ⊥
+Located issuer ballot event v prior (e ∷ es) =
+    ((issuer ≡ v) × (ballot ≡ prior) × (event ≡ e))
+    ⊎ Located issuer ballot event e.after (winner v e.after prior e.attempt) es
+
+abbrev pub cell : voter-Voter → ℕ → Event → Cell
+cell v prior e = state e.after (winner v e.after prior e.attempt)
+
+pub locate : (issuer : voter-Voter) (ballot : ℕ) (event : Event)
+    (v : voter-Voter) (prior : ℕ) (events : List Event) →
+    Processed v events → Located issuer ballot event v prior events →
+    Voted issuer event.after event.request event.keep
+    × seen (cell issuer ballot event) (following v prior events)
+locate _ _ _ _ _ [] _ never = absurd never
+locate issuer ballot event v prior (e ∷ es) log (inl here) =
+    (grind only (here, log.0), inl (grind only here))
+locate issuer ballot event v prior (e ∷ es) log (inr there) =
+    let at = locate issuer ballot event e.after (winner v e.after prior e.attempt) es log.1 there in
+    (at.0, inr at.1)
+
+pub record Site (h : History) (id : replication-Identity) (op : ℕ) : Type 0 where
+    pub voter : voter-Voter
+    pub prior : ℕ
+    pub event : Event
+    pub where_at : Located voter prior event h.start 0 h.events
+    pub identity : voter.id ≡ id
+    pub kind : event.request.op ≡ op
+    pub kept : event.keep ≡ true
+
+pub occurred : (h : Voter → History) (i : Voter) (id : replication-Identity) (op : ℕ)
+    (s : Site (h i) id op) →
+    Voted s.voter s.event.after s.event.request s.event.keep
+    × seen (cell s.voter s.prior s.event) ((recorded h).history i)
+occurred h i id op s =
+    let run = h i in
+    let hit = locate s.voter s.prior s.event run.start 0 run.events run.ran s.where_at in
+    (hit.0, inr hit.1)
+
+-- Recover the sender's actual last syscall payload without assuming the
+-- content, member or term that the receiver will decode.
+abbrev pub last : List ℕ → List Exchange → List ℕ
+last saved [] = saved
+last _ (x ∷ xs) = last (get_or x.request.sent 0 []) xs
+
+pub tail : (saved : List ℕ) (before : List Exchange) (x : Exchange) →
+    last saved (before ++ [ x ]) ≡ get_or x.request.sent 0 []
+tail _ [] x = refl
+tail _ (e ∷ es) x = tail (get_or e.request.sent 0 []) es x
+
+pub sent : (fd : ℕ) (bytes : List ℕ) (before after : List Exchange) →
+    Pushed fd bytes before after true → last [] after ≡ bytes
+sent fd bytes before after ok =
+    grind only (ok.0.is_call, ok.0.is_next, tail [] before ok.0.call)
+
+pub grant_bytes : (peer dir file : ℕ) (v : voter-Voter) (term : ℕ)
+    (before after : List Exchange) → Granted peer dir file v term before after 4 →
+    last [] after ≡ receipt v.id term v.point
+grant_bytes _ _ _ _ _ _ _ (inl failed) = grind only failed.0
+grant_bytes peer dir file v term before after (inr ready) =
+    elim ready.2 [
+        inl lost ↦ grind only lost.0
+      | inr ok ↦ sent peer (receipt v.id term v.point) ready.0 after ok.1
+    ]
+
+pub append_bytes : (peer file : ℕ) (v w : voter-Voter) (m : replication-Message)
+    (before after : List Exchange) → Accepted peer file v w m before after 4 →
+    last [] after ≡ receipt v.id (destination v m).term (destination v m)
+append_bytes _ _ _ _ _ _ _ (inl failed) = grind only failed.0
+append_bytes peer file v w m before after (inr valid) =
+    elim valid.5 [
+        inl failed ↦ grind only failed.0
+      | inr ready ↦ elim ready.2 [
+            inl lost ↦ grind only lost.0
+          | inr ok ↦ sent peer (receipt v.id (destination v m).term (destination v m)) ready.0 after ok.1
+        ]
+    ]
+
+abbrev pub response : ℕ → consensus-Position → replication-Message
+response term p = record { op = 6; promise = term; point = p; size = 0; checksum = 0 }
+
+pub decode : (id : replication-Identity) (term : ℕ) (p : consensus-Position)
+    (bytes : List ℕ) → Representable (response term p) →
+    bytes ≡ receipt id term p → wire_fields bytes ≡ response term p
+decode id term p bytes fits exact =
+    grind only (exact, (inverse id (response term p) fits).1)
+
+-- Successful control and APPEND requests have distinct legal effects.
+pub raised : (v w : voter-Voter) (m : replication-Message) →
+    m.op ≡ 2 → Voted v w m true → Raised v w m.promise
+raised v w m prepare success = grind only (prepare, success)
+
+pub appended : (v w : voter-Voter) (m : replication-Message) →
+    m.op ≡ 5 → Voted v w m true → AddedVote v w m
+appended v w m op success = grind only (op, success)

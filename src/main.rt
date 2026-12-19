@@ -27,6 +27,7 @@ mod replication;
 mod resp;
 mod promote;
 mod resume;
+mod review;
 mod split;
 mod startup;
 mod storage;
@@ -55,6 +56,7 @@ Use a private directory (0700). Initialize once. --check validates without repai
 After resolving a storage error, --recover rewrites the validated prefix offline.
 Compact after 512 MiB by default. Set either limit to zero to disable it.";
 
+use cache::Key as Host;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpListener};
 
@@ -79,9 +81,26 @@ fn natural(arg: String) -> Option<String> {
     Some(arg)
 }
 
-fn address(text: &str) -> Option<Ipv4Addr> {
+fn address(text: &str) -> Option<Ipv4Addr>
+    ensures { (ip : ℕ) → (result ≡ Some ip) ↔ specs.Advertised text.now ip }
+{
     let ip = text.parse::<Ipv4Addr>().ok()?;
     if ip.is_loopback() || ip.is_private() { Some(ip) } else { None }
+}
+
+// IPv4 parsing accepts exactly the canonical spelling. Preserve it
+// directly in the inline host table used for discovery and redirects.
+fn advertised(text: &str) -> Option<Host>
+    ensures exact {
+        elim result [
+            Some host ↦ (host ≡ text.now) × (length host ≤ 15) × ((ip : ℕ) × specs.Advertised host ip)
+          | None ↦ ⊤
+        ]
+    }
+    ensures complete { (ip : ℕ) → specs.Advertised text.now ip → result ≡ Some text.now }
+{
+    address(text)?;
+    Some(Host::new(text.as_bytes()))
 }
 
 struct Options {
@@ -183,15 +202,14 @@ fn options() -> Option<Options>
         for list in advertise {
             for name in list.as_str().split(',') {
                 if hosts.len() >= count as usize { return None; }
-                let ip = address(name)?;
-                hosts.push(format!("{ip}").into_bytes());
+                hosts.push(advertised(name)?);
             }
         }
     } else {
         if count > 1 && bind != Ipv4Addr::LOCALHOST { return None; }
-        for _ in 0..count { hosts.push(b"127.0.0.1".to_vec()); }
+        for _ in 0..count { hosts.push(Host::new(b"127.0.0.1")); }
     }
-    let topology = cluster::Topology::new(port, base, count, &hosts)?;
+    let topology = cluster::Topology::new(port, base, count, hosts)?;
     Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, recover,
         clients: clients.unwrap_or(128), compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }

@@ -425,3 +425,18 @@ activations. An injected I/O error on the first decision read left all
 three seeds unable to vote. Retrying the same command completed the
 recorded group. A separate failed write while copying let the same pair
 restart on unused destinations before a decision existed.
+
+### 2026-12-19 · Match received bytes to voter histories
+
+An owner checks three replies before it can release a replicated group.
+For [elections and APPEND](replication.md#relating-received-grants-to-a-ballot)
+we can now relate the bytes in those reads to the actual responses of
+the voter handlers. The model takes a reliable association of streams
+and handler events as input. It derives the selected parent and the
+majority's published position separately. A read with no pending writes
+goes through the same APPEND proof.
+
+Rebuilt the Go fixture to include the largest topology. The checked
+`50e36f9` package passed the redis-py, node-redis, ioredis and go-redis
+matrix including 16,384 advertised owners with one active endpoint. That
+last case exercises discovery and routing without running 16,384 servers.

@@ -15,7 +15,7 @@ from Rattle.ratdis.specs.Batch use fresh_flags, test_flag, set_flag
 from Rattle.ratdis.crate.needs use net-absent-returns-goal, net-mark-returns-goal
 from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
 from Rattle.ratdis.specs.Multiplex use Register
-from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag
+from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag, host_bound
 from Rattle.ratdis.specs.Partition use disjoint as disjoint_owners
 from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-init-goal,
     net-gather-io-loop-j-preserved-goal
@@ -147,7 +147,7 @@ from Rattle.ratdis.crate.needs use kv-apply-returns-clause-valid-goal, kv-apply-
 from Rattle.ratdis.specs.Store use lookup
 from Rattle.ratdis.specs.Hash use bucket
 from native.List use get_or, get_elem?-eq-get_or
-from Rattle.ratdis.crate.needs use cluster-impl-Topology-new-loop-i-preserved-goal,
+from Rattle.ratdis.crate.needs use advertised-returns-clause-exact-goal, cluster-impl-Topology-new-loop-i-preserved-goal,
     cluster-impl-Topology-redirect-returns-clause-append-goal,
     cluster-padding-returns-clause-exact-goal,
     cluster-append_id-returns-clause-exact-goal, cluster-append_row-returns-clause-exact-goal
@@ -170,6 +170,12 @@ from Rattle.ratdis.specs.Transition use start
 from Rattle.ratdis.specs.Replay use first as first_record, begin as start_read, push as read_next
 from Rattle.ratdis.crate.needs use journal-window-returns-then-sub-stop-clause-applied-goal,
     journal-window-loop-x-init-goal, journal-window-loop-x-preserved-goal
+from Rattle.ratdis.specs.Review use skip as skip_row, begin_page, prefix as cursor_state,
+    Traversed, first as cursor_first, last as cursor_last, extend as read_row
+from Rattle.ratdis.crate.needs use review-skip-loop-b-preserved-goal, review-replay-io-pread64-got-always-goal,
+    review-window-loop-x-init-goal, review-window-loop-x-preserved-goal,
+    review-window-returns-then-sub-stop-clause-applied-goal, review-replay-io-loop-at-init-goal,
+    review-replay-io-loop-at-preserved-goal, review-replay-io-returns-goal, startup-confirm-io-returns-goal
 from Rattle.ratdis.specs.Codec use reconstruct, join_fields
 from Rattle.ratdis.crate.needs use journal-inspect-returns-clause-inverse-goal
 from RattleStatements.Proofs.OwnCalls use own_steps
@@ -432,6 +438,140 @@ journal-replay-io-loop-at-preserved known =
      extends_one known.io.old current.io known.pread64-got.io known.pread64-got.ensures.io.0.call
         current.invariant.6 known.pread64-got.ensures.io.0.is_next)
 
+pub review-skip-loop-b-preserved {𝓁} : review-skip-loop-b-preserved-goal {𝓁}
+review-skip-loop-b-preserved known =
+    let a = known.args in
+    let row = known.rows.result.now in
+    let none = (length-eq-zero_iff row).0 (grind only (known.is_empty.ensures.value, known.if-is_empty.is)) in
+    let next = skip_row a.cache.now.buckets a.first known.loop-b.b known.requires.shape.0 known.loop-b.invariant
+        (grind only (known.element-value.is, known.deref.ensures.value, known.rows.ensures.value, none)) in
+    grind only (next, known.b.is)
+
+pub review-replay-io-pread64-got-always {𝓁} : review-replay-io-pread64-got-always-goal {𝓁}
+review-replay-io-pread64-got-always known =
+    let cur = known.loop-at in
+    let n = known.min-n.result in
+    let bounds : (cur.at + n ≤ known.args.end) × (n ≤ length cur.scratch) × (n ≤ 65536) × (0 < n) =
+        grind only (known.min-n.ensures.value, known.len.ensures.value, known.loop-at-test.is, cur.invariant.2) in
+    let size : length known.checked_subslice.result.old ≡ n =
+        grind only (bounds, known.checked_subslice.ensures.picks, length-take n cur.scratch) in
+    own_steps λ _ call. (cur.io, cur.at, n, cur.invariant.0, bounds.0, bounds.3, bounds.2,
+        grind only (size, call))
+
+pub review-window-returns-then-sub-stop-clause-applied {𝓁} : review-window-returns-then-sub-stop-clause-applied-goal {𝓁}
+review-window-returns-then-sub-stop-clause-applied known =
+    let x = known.in_ok-x.field-0 in
+    let c : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
+    let current = known.loop-x in
+    let a = known.args in
+    let run = read_row a.count a.owner a.at a.cache.now.buckets a.bytes.now current.pos x.size
+        a.cursor.old current.cursor known.borrow-advance.new c known.requires.shape
+        current.invariant.0 current.invariant.1
+        (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
+        (known.advance.ensures.checked (grind only known.if-not-advance.is))
+        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks))
+        (known.belongs.ensures.correct known.if-not-belongs.is) in
+    grind only (run, known.pos.is, known.end-cursor)
+
+pub review-window-loop-x-init {𝓁} : review-window-loop-x-init-goal {𝓁}
+review-window-loop-x-init known =
+    let a = known.args in
+    (omega, begin_page a.count a.owner a.at a.cache.now.buckets a.cursor.old)
+
+pub review-window-loop-x-preserved {𝓁} : review-window-loop-x-preserved-goal {𝓁}
+review-window-loop-x-preserved known =
+    let x = known.in_ok-x.field-0 in
+    let c : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
+    let current = known.loop-x in
+    let a = known.args in
+    let run = read_row a.count a.owner a.at a.cache.now.buckets a.bytes.now current.pos x.size
+        a.cursor.old current.cursor known.borrow-advance.new c known.requires.shape
+        current.invariant.0 current.invariant.1
+        (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
+        (known.advance.ensures.checked (grind only known.if-not-advance.is))
+        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks))
+        (known.belongs.ensures.correct known.if-not-belongs.is) in
+    (grind only (current.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
+        known.checked_subslice.ensures.picks, length-drop current.pos a.bytes.now),
+        grind only (run, known.pos.is))
+
+pub review-replay-io-loop-at-init {𝓁} : review-replay-io-loop-at-init-goal {𝓁}
+review-replay-io-loop-at-init known =
+    let a = known.args in
+    let init = a.initial.now.buckets in
+    let empty = start_read a.count a.owner 16 (start init 0) in
+    let there = cursor_first init a.cache.now.buckets record { b = known.skip.result; i = 0; floor = 0 }
+        known.requires.plain.shape.0 known.skip.ensures.skipped refl refl in
+    (omega, grind, grind, (omega, λ disk fits _.
+        let gone = drop_of_length-le (take 16 disk) {i = 16} (omega only (length-take 16 disk)) in
+        grind only (gone, empty, there)),
+     λ _. omega, omega, (omega, take-length known.io.old))
+
+pub review-replay-io-returns {𝓁} : review-replay-io-returns-goal {𝓁}
+review-replay-io-returns known =
+    let cur = known.loop-at in
+    let last : cur.at ≡ known.args.end = omega only (cur.invariant.1, known.loop-at-test.is) in
+    let a = known.args in
+    record { plain = _; io = λ done.
+        let finish = cursor_last a.initial.now.buckets a.cache.now.buckets cur.cursor a.clock
+            known.requires.plain.shape.0 known.requires.plain.shape.1
+            (grind only (done, known.after-if-b-eq4096)) (grind only (done, known.after-if-b-eq4096))
+            (grind only (done, known.after-if-b-eq4096)) in
+        (omega only (last, cur.invariant.5), cur.invariant.6,
+            grind only (last, finish, cur.invariant.3)) }
+
+pub review-replay-io-loop-at-preserved {𝓁} : review-replay-io-loop-at-preserved-goal {𝓁}
+review-replay-io-loop-at-preserved known =
+    let current = known.loop-at in
+    let args = known.args in
+    let used = known.in-Some.field-0 in
+    let src = known.checked_subslice.result.old in
+    let n = known.min-n.result in
+    let got = known.borrow.new in
+    let bounds : (current.at + n ≤ args.end) × (n ≤ length current.scratch) × (n ≤ 65536) =
+        grind only (known.min-n.ensures.value, known.len.ensures.value, known.sub.passed, current.invariant.2) in
+    let size : length src ≡ n = grind only (bounds, known.checked_subslice.ensures.picks, length-take n current.scratch) in
+    let ready : known.checked_subslice-2.result.now ≡ got =
+        grind only (known.checked_subslice.ensures.picks, known.end-value,
+            known.checked_subslice-2.ensures.picks, known.borrow.length, size, take-take, take-length, take-append_of_le, known.checked_subslice.range-last_length) in
+    let fits : used ≤ length src =
+        grind only (ready, known.borrow.length, known.window-used.ensures.progress, known.in-Some.is) in
+    let init = args.initial.now.buckets in
+    let t = args.cache.now.buckets in
+    let run : Traversed args.count args.owner current.at t current.cursor (take used got) known.borrow-window.new =
+        grind only (ready, known.window-used.ensures.applied, known.in-Some.is) in
+    let step = piece args.fd 0 _ current.at args.count args.owner init
+        (cursor_state init t current.cursor)
+        (cursor_state init t known.borrow-window.new)
+        current.io known.pread64-got.io src got used current.invariant.0 current.invariant.3
+        record { call = known.pread64-got.ensures.io.0.call;
+            is_call = grind only known.pread64-got.ensures.io.0.is_call;
+            is_next = known.pread64-got.ensures.io.0.is_next }
+        (grind only (bounds, size, known.pread64-got.ensures.io.1, known.if-got-truncating_cast.is, known.wide_words))
+        fits (run init known.requires.plain.shape.0) in
+    let count : length known.pread64-got.io ≡ length current.io + 1 =
+        grind only (known.pread64-got.ensures.io.0.is_next, length-append) in
+    let work = current.invariant.4 known.loop-at-test.is in
+    let progress : (current.at + used ≡ args.end) ⊎ (60901 ≤ used) =
+        grind only (ready, known.borrow.length, size, bounds, known.window-used.ensures.progress, known.in-Some.is,
+            known.min-n.ensures.value, known.len.ensures.value, current.invariant.2, known.sub.passed) in
+    (omega only (current.invariant.0, known.at.is),
+     omega only (bounds, fits, size, known.at.is),
+     omega only (current.invariant.2, known.borrow-checked_subslice.length),
+     grind only (known.at.is, step),
+     λ more. omega only (work, progress, count, known.at.is, more),
+     omega only (work, progress, count, known.at.is, known.loop-at-test.is),
+     extends_one known.io.old current.io known.pread64-got.io known.pread64-got.ensures.io.0.call
+        current.invariant.6 known.pread64-got.ensures.io.0.is_next)
+
+pub startup-confirm-io-returns {𝓁} : startup-confirm-io-returns-goal {𝓁}
+startup-confirm-io-returns known =
+    let done = known.replay.ensures.io (grind only known.if-not-replay.is) in
+    record { plain = _; io = λ _. (known.inspect-end.io,
+        grind only (known.inspect-end.ensures.io, known.in_ok-end.is),
+        (known.tag.io, grind only (known.if-not-tag.is, known.tag.ensures.io), done.0,
+            (done.2.0, λ disk fits reads. (done.2.1 disk fits reads).0), done.1, done.2)) }
+
 pub put_last : (i : ℕ) (l : List ℕ) (c : ℕ) → i < length l →
     drop i (set l i c) ≡ c ∷ drop (i + 1) l
 put_last i l c bound =
@@ -560,18 +700,26 @@ resp-parse-prove known tail x frame =
         (grind only (matches.1, part.0)) (omega only (part.1, fits, frame.2)) in
     grind only (agree, known.in_ok-len.is, known.end.is, part.1, fits, part.3, part.4)
 
+pub advertised-returns-clause-exact {𝓁} : advertised-returns-clause-exact-goal {𝓁}
+advertised-returns-clause-exact known =
+    let ip = known.in_ok-address.field-0 in
+    let ok = (known.address.ensures.value ip).0 known.in_ok-address.is in
+    let text = known.args.text.now in
+    let same : known.new.result ≡ text = grind only (known.as_bytes.ensures.same, known.new.ensures.value) in
+    (same, grind only (same, host_bound text ip ok), (ip, grind only (same, ok)))
+
 pub cluster-impl-Topology-new-loop-i-preserved {𝓁} : cluster-impl-Topology-new-loop-i-preserved-goal {𝓁}
 cluster-impl-Topology-new-loop-i-preserved known =
     let args = known.args in
     let cur = known.loop-i in
     let next : known.i.result ≡ suc cur.i = omega only known.i.is in
-    let fits : cur.i < length args.hosts.now = grind in
-    let host = get_elem?-eq-get_or args.hosts.now [] fits in
-    let exact : known.borrow-append_row.new ≡ rows args.base args.count args.hosts.now (suc cur.i) =
+    let fits : cur.i < length args.hosts = grind in
+    let host = get_elem?-eq-get_or args.hosts [] fits in
+    let exact : known.borrow-append_row.new ≡ rows args.base args.count args.hosts (suc cur.i) =
         grind only (cur.invariant.2, known.bounds-lo.ensures.lo, known.bounds-lo.ensures.hi,
             known.target-2.is, known.append_row.ensures.exact, known.as_slice-ip.ensures.value,
-            known.element-hosts.is, host) in
-    (grind, grind (default_tactic), exact ∙ ap (rows args.base args.count args.hosts.now) (sym next))
+            known.deref.ensures.value, known.element-value.is, cur.invariant.1.2 cur.i (omega), host) in
+    (grind, grind (default_tactic), exact ∙ ap (rows args.base args.count args.hosts) (sym next))
 
 pub cluster-padding-returns-clause-exact {𝓁} : cluster-padding-returns-clause-exact-goal {𝓁}
 unfolding replicate
@@ -581,7 +729,17 @@ pub cluster-append_id-returns-clause-exact {𝓁} : cluster-append_id-returns-cl
 cluster-append_id-returns-clause-exact known = grind (default_tactic, append_assoc)
 
 pub cluster-append_row-returns-clause-exact {𝓁} : cluster-append_row-returns-clause-exact-goal {𝓁}
-cluster-append_row-returns-clause-exact known = grind (default_tactic, append_assoc)
+cluster-append_row-returns-clause-exact known =
+    let prefix = known.borrow-bulk.new in
+    let port = known.args.port in
+    let line : known.borrow-extend_from_slice-5.new ≡
+        ((prefix ++ [ 58 ]) ++ of_natural port) ++ [ 13, 10, 36, 52, 48, 13, 10 ] =
+        grind only (with_exact_clones, known.requires.formatted, known.extend_from_slice-4.ensures.value,
+            known.extend_from_slice-5.ensures.value, append_assoc) in
+    grind only (with_exact_clones, known.extend_from_slice.ensures.value, known.decimal.ensures.exact,
+        known.extend_from_slice-2.ensures.value, known.decimal-2.ensures.exact,
+        known.extend_from_slice-3.ensures.value, known.bulk.ensures.exact, line,
+        known.append_id.ensures.exact, known.extend_from_slice-6.ensures.value, append_assoc)
 
 pub command-impl-Store-execute-returns-clause-effect {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     command-impl-Store-execute-returns-clause-effect-goal {𝓁}
@@ -1744,7 +1902,7 @@ split-project-returns-clause-live known =
 pub split-install-io-swap_with-always {𝓁} : split-install-io-swap_with-always-goal {𝓁}
 split-install-io-swap_with-always known =
     own_steps λ _ swap.
-        inr (known.mark.io, grind, inr (known.open-origin.io,
+        inr (known.mark.io, grind, inr (known.confirm-origin.io,
             (known.in-Some.field-0, grind, grind, grind), swap))
 
 pub journal-impl-Journal-publish_child-io-install-always {𝓁} :

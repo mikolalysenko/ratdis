@@ -52,6 +52,19 @@ def value(i):
     return i.to_bytes(8, "little") * 512
 
 
+def startup_high_water(pid):
+    # Read the server's own high-water mark immediately after its first
+    # PING. RUSAGE_CHILDREN would also include the filling process.
+    try:
+        lines = Path(f"/proc/{pid}/status").read_text().splitlines()
+    except (FileNotFoundError, PermissionError):
+        return None
+    for line in lines:
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1])
+    return None
+
+
 class FullTable(unittest.TestCase):
     def test_exact_ceiling(self):
         keys = populate()
@@ -79,8 +92,10 @@ class FullTable(unittest.TestCase):
             timings = []
             for interval in ["1", "0"]:
                 before = time.monotonic()
-                with server(*args, interval, startup_timeout=150) as (port, _), Client(port) as client:
+                with server(*args, interval, startup_timeout=150) as (port, proc), Client(port) as client:
                     ready = time.monotonic()
+                    peak = startup_high_water(proc.pid)
+                    verification = time.monotonic()
                     self.assertEqual(path.stat().st_size, CEILING)
                     self.assertEqual(os.getxattr(path, FRONTIER), boundary(CEILING))
                     self.assertFalse(path.with_name("ratdis.wal.next").exists())
@@ -92,7 +107,8 @@ class FullTable(unittest.TestCase):
                         for i, payload in enumerate(got, lo):
                             self.assertEqual(payload, value(COUNT if i == COUNT - 1 else i), i)
                     timings.append({"restart_s": round(ready - before, 3),
-                                    "verify_s": round(time.monotonic() - ready, 3)})
+                                    "startup_peak_kib": peak,
+                                    "verify_s": round(time.monotonic() - verification, 3)})
             print(json.dumps({"entries": COUNT, "bytes": CEILING, "fill_s": round(written - start, 3),
                               "compaction": timings[0], "reopen": timings[1]}), flush=True)
 

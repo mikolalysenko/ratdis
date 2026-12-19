@@ -13,7 +13,7 @@ pub from Multiplex use event, token_at, Tokens, Register, Registered, Poll, Poll
 pub mod Batch
 pub from Batch use Seen, flagged, Extended, Admitted, Exhausted
 pub mod Routing
-pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
+pub from Routing use Local, Moved, Configured, Advertised, Destinations, rows, row, endpoint, hex, node
 pub mod Options
 pub from Options use plain_flags, set_token, scanned_options, set_tail, SetOptions
 pub mod Short
@@ -33,6 +33,8 @@ pub from Snapshot use Ready, Packed, Checkpoint, ImageLog, Failed, Drained, Rese
 pub mod Split
 pub from Split use Expansion, Eligible as SplitEligible, EligibleRow, EligibleTable, Routed, Routes, Planned, pick, Projected, EqualRows, EqualTables
 pub mod Footprint
+pub mod Review
+pub from Review use Skipped, Reviewed, Traversed
 pub mod Install
 pub from Install use Installing, Installed, Staging, Staged, Splitting, SplitOff
 pub mod Projection
@@ -131,6 +133,9 @@ pub mod Promise
 pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod VoteInstall
 pub from VoteInstall use PublishingVote, PublishedVote
+pub mod AppendLink
+pub mod GrantLink
+pub mod Origin
 pub mod VoterStep
 pub from VoterStep use SameVote, Raised, InstalledVote, AddedVote, Voted, Voting
 pub mod Vote
