@@ -16,7 +16,7 @@ from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Prim.Native.Nat use ◌*◌
 from RattleGenerated.Prelude use None, Some
-from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal
+from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal, startup-tag-io-returns-then-pread64-ne16-goal
 from Rattle.ratdis.specs.Startup use same_signature, rejected_tag, from_replay, missing, rejected
 from Rattle.ratdis.crate.needs use startup-open-io-returns-in_err-end-goal, startup-open-io-returns-in_err-floor-goal
 from Rattle.ratdis.crate.needs use startup-scan-io-returns-then-not-tag-goal, startup-scan-io-returns-goal
@@ -1169,6 +1169,15 @@ voter-impl-Voter-append-io-returns _ known =
     record { plain = grind (default_tactic); io = inr (allowed, fetched.body, fetched.io, payload,
         verified, known.record-answer.ensures.io) }
 
+pub startup-tag-io-returns-then-pread64-ne16 {𝓁} : startup-tag-io-returns-then-pread64-ne16-goal {𝓁}
+unfolding replicate
+startup-tag-io-returns-then-pread64-ne16 known =
+    let got = known.pread64.ensures.io in
+    record { plain = _; io = (record {
+        call = got.0.call; is_call = grind only got.0.is_call; is_next = got.0.is_next
+    }, (λ ok. absurd (grind only ok)), λ full _. absurd
+        (grind only (full, got.1.0, known.if-pread64-ne16.is))) }
+
 pub startup-tag-io-returns {𝓁} : startup-tag-io-returns-goal {𝓁}
 unfolding replicate
 startup-tag-io-returns known =
@@ -1377,7 +1386,7 @@ pub startup-scan-io-returns {𝓁} : startup-scan-io-returns-goal {𝓁}
 startup-scan-io-returns known =
     let a = known.args in
     record { plain = _; io = from_replay a.fd a.base a.end a.count a.owner a.cache.old.buckets
-        known.borrow-replay.new.buckets known.io.old known.tag.io known.replay.io known.replay.result
+        known.borrow-replay-2.new.buckets known.io.old known.tag.io known.replay.io known.replay.result
         (grind only (known.if-not-tag.is, known.tag.ensures.io)) known.replay.ensures.io }
 
 pub startup-open-io-returns-in_err-end {𝓁} : startup-open-io-returns-in_err-end-goal {𝓁}
