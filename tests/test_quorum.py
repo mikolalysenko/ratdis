@@ -12,7 +12,7 @@ import unittest
 from test_cluster import free_range
 from test_journal import FRONTIER, boundary
 from test_release import BLOCK, churn, cli
-from votes import HEAD, INSPECT, OK, PREPARE, Voter, bootstrap
+from votes import FETCH, HEAD, INSPECT, OK, PREPARE, REFUSED, Voter, bootstrap
 from wire import Client, SERVER, frame, server
 
 
@@ -57,9 +57,9 @@ class Group(unittest.TestCase):
                 time.sleep(.03)
         self.fail(f"standby failed to take over, status {proc.poll()}")
 
-    def standby(self, port):
+    def standby(self, port, config=None):
         output = self.stack.enter_context(tempfile.TemporaryFile())
-        argv = [SERVER, "--port", str(port), *self.config, "--dir", self.directory(), "--standby"]
+        argv = [SERVER, "--port", str(port), *(config or self.config), "--dir", self.directory(), "--standby"]
         proc = subprocess.Popen(argv, stdout=output, stderr=output)
 
         def stop():
@@ -265,6 +265,70 @@ class Group(unittest.TestCase):
         self.start(2)
         with self.leader() as (port, _), Client(port) as c:
             self.assertEqual(c.command("GET", "k"), b"good")
+
+    def test_delayed_fetch_cannot_install_after_standby_takes_over(self):
+        with self.leader() as (port, _), Client(port) as client:
+            self.assertEqual(client.command("SET", "k", "old"), b"OK")
+        for i in range(3):
+            self.kill(i)
+            self.start(i)
+        # Relay just the first candidate's connection to the chosen source.
+        # Hold the last FETCH bytes past the normal election suppression.
+        listener = self.enterContext(socket.socket())
+        listener.bind(("127.0.0.1", self.port + 4))
+        listener.listen()
+        listener.settimeout(5)
+        config = self.config.copy()
+        config[2] = f"127.0.0.1:{self.port + 4}"
+        first = self.standby(self.port, config)
+        sender = self.enterContext(listener.accept()[0])
+        sender.settimeout(5)
+        donor = self.enterContext(socket.create_connection(("127.0.0.1", self.voters[0].port), timeout=5))
+        commands = self.enterContext(sender.makefile("rb"))
+        replies = self.enterContext(donor.makefile("rb"))
+        for op in (INSPECT, PREPARE, FETCH):
+            request = commands.read(HEAD.size)
+            self.assertEqual(HEAD.unpack(request)[5], op)
+            donor.sendall(request)
+            response = replies.read(HEAD.size)
+            self.assertEqual(HEAD.unpack(response)[5], OK)
+            sender.sendall(response)
+        size, offer = HEAD.unpack(response)[9:11]
+        self.assertEqual(offer, 10)  # PROMOTE
+        body = replies.read(size)
+        self.assertEqual(len(body), size)
+
+        backup_port = self.port + 5
+        backup = self.standby(backup_port)
+        self.await_ready(backup_port, backup)
+        with Client(backup_port) as current:
+            self.assertEqual(current.command("GET", "k"), b"old")
+            self.assertEqual(current.command("SET", "k", "new"), b"OK")
+            # The other two voters could have elected the backup first.
+            deadline = time.monotonic() + 6
+            while self.position(0)[0] != 3:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.03)
+            self.assertIsNone(first.poll())
+            with self.assertRaises(OSError):
+                socket.create_connection(("127.0.0.1", self.port), timeout=.1).close()
+
+            sender.sendall(body)
+            stale = commands.read(HEAD.size)
+            self.assertEqual(HEAD.unpack(stale)[5:7], (10, 2))
+            donor.sendall(stale)
+            refusal = replies.read(HEAD.size)
+            self.assertEqual(HEAD.unpack(refusal)[5:7], (REFUSED, 3))
+            sender.sendall(refusal)
+            self.assertGreater(first.wait(timeout=5), 0)
+            self.assertEqual(current.command("GET", "k"), b"new")
+        backup.kill()
+        backup.wait(timeout=4)
+        for i in range(3):
+            self.kill(i)
+            self.start(i)
+        with self.leader() as (port, _), Client(port) as client:
+            self.assertEqual(client.command("GET", "k"), b"new")
 
     def test_paused_owner_cannot_publish_after_takeover(self):
         with self.leader() as (port, p), Client(port) as old:

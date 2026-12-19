@@ -12,9 +12,9 @@ Create all three voters together with `--new-group`. Ratdis obtains a new positi
 
 New voters start at term 0, generation 0, offset 16. A rebuilt group starts at the same term and generation with a shared recovered prefix. No voter accepts appends at term 0. Compare positions lexicographically by term, generation and complete byte length. A new generation can be shorter because it contains a compacted state.
 
-A voter keeps one replayed table and a 1 MiB batch buffer. A complete INSTALL may reuse the table only after comparing every byte of the accepted WAL, including its signature, with the candidate. The two 60-byte metadata headers are separate. If the candidate adds up to 1 MiB, the voter checks those bytes against the table and stored clock using the APPEND validator. Equal positions or checksums alone cannot authorize reuse. A shorter or divergent candidate, a larger tail or an unsuccessful suffix check causes a full replay from an empty table. A read error stops the voter.
+A voter keeps one replayed table and a 1 MiB batch buffer. A complete INSTALL may reuse the table only after comparing every byte of the accepted WAL, including its signature, with the candidate. The two 60-byte metadata headers are separate. If the candidate adds up to 1 MiB, the voter checks those bytes against the table and stored clock using the APPEND validator. Equal positions or checksums alone cannot authorize reuse. A shorter or divergent candidate, a larger tail or an unsuccessful suffix check causes a full replay from an empty table. A failed positional read while comparing or loading the suffix stops the voter.
 
-Both paths still publish a fresh inode with its own header and committed length. The voter stamps and syncs the file, renames it and syncs the directory before acknowledging the new position. If full validation rejects the candidate or an append batch fails replay, the voter reloads its committed file before processing another request. A failure to reload stops the voter. This extra work affects latency on malformed input. Budget memory separately for each voter, owner and standby. The [maximum table test](../tests/full_group.py) exercises a full transfer, a missed write and two elections and reports peak resident memory. On one Linux test the peak per voter was 301,352 KiB. Leave additional room for allocator behavior and filesystem caching.
+Both paths still publish a fresh inode with its own header and committed length. The voter stamps and syncs the file, renames it and syncs the directory before acknowledging the new position. If full validation rejects the candidate, including a failed scan of its staged bytes, or an append batch fails replay, the voter reloads its committed file before processing another request. A failure to reload stops the voter. This extra work affects latency on malformed input. Budget memory separately for each voter, owner and standby. The [maximum table test](../tests/full_group.py) exercises a full transfer, a missed write and two elections and reports peak resident memory. On one Linux test the peak per voter was 301,352 KiB. Leave additional room for allocator behavior and filesystem caching.
 
 ## Internal messages
 
@@ -115,6 +115,12 @@ WAL. They can then grant a standby a higher term. Snapshot creation,
 serial installation and a blocking repair of one missing voter can also
 delay heartbeats to a majority. A preempted owner can lose its next
 majority and stop. Repeated preemption can prevent progress.
+
+The [delayed FETCH test](../tests/test_quorum.py) holds a real transfer
+across this interval. The standby installs a higher term and accepts a
+write. The original source refuses the old PROMOTE request, the earlier
+candidate exits, and a fresh election after restarting all three voters
+recovers the new write.
 
 Budget for the longest interval without majority contact. At 1 Gbit/s
 a single 512 MiB transfer takes at least 4.29 s before TCP overhead,
