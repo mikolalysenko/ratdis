@@ -639,6 +639,30 @@ fn admit(listener: &TcpListener, ep: u32, peers: &mut [Option<Peer>], free: &mut
     Ok(true)
 }
 
+// The sweep may close idle streams. Return their tokens in index order.
+#[unconfined]
+fn reap(peers: &mut [Option<Peer>], free: &mut Vec<usize>, i: usize, now: u64, idle: u64)
+    requires bound { i < length peers.old }
+    ensures step { specs.Reaped now idle i peers.old free.old peers.new free.new }
+{
+    let Some(p) = &peers[i] else { return; };
+    if p.expired(now, idle) {
+        peers[i] = None;
+        free.push(i);
+    }
+}
+
+#[unconfined]
+fn reclaim(peers: &mut [Option<Peer>], free: &mut Vec<usize>, now: u64, idle: u64)
+    ensures swept { specs.Swept now idle peers.old free.old (length peers.old) peers.new free.new }
+{
+    let mut i = 0;
+    while i < peers.len() {
+        reap(peers, free, i, now, idle);
+        i += 1;
+    }
+}
+
 #[unconfined]
 pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, clients: usize) -> io::Result<()>
     requires configured { specs.Configured store.old.topology }
@@ -735,14 +759,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
         }
         if idle != 0 && now.saturating_sub(sweep) >= 1000 {
             sweep = now;
-            for i in 0..peers.len() {
-                if let Some(p) = &peers[i] {
-                    if p.expired(now, idle) {
-                        peers[i] = None;
-                        free.push(i);
-                    }
-                }
-            }
+            reclaim(&mut peers, &mut free, now, idle);
         }
     }
 }

@@ -1,0 +1,119 @@
+-- A sweep visits the entire peer array once, in index order. The stack
+-- contains only free tokens. A token can be pushed only from a live slot.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use net-Peer
+from Rattle.ratdis.specs.Group use Peers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_set_other,
+    at_bound, same_or_not, at_front, at_end
+from RattleGenerated.Prelude use None, Some
+from native.List use length, get_elem?, length-append, set
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+
+abbrev pub Idle : ℕ → ℕ → Peers → ℕ → Type 0
+Idle now interval ps i =
+    (p : net-Peer) × (get_elem? ps i ≡ Some (Some p)) × (0 < interval) × (p.active + interval ≤ now)
+
+abbrev pub Reaped : ℕ → ℕ → ℕ → Peers → List ℕ → Peers → List ℕ → Type 0
+Reaped now interval i ps free qs stack =
+    ((Idle now interval ps i → ⊥) × (qs ≡ ps) × (stack ≡ free))
+    ⊎ (Idle now interval ps i × (qs ≡ set ps i None) × (stack ≡ free ++ [ i ]))
+
+abbrev pub Swept : ℕ → ℕ → Peers → List ℕ → ℕ → Peers → List ℕ → Type 0
+Swept _ _ ps free zero qs stack = (qs ≡ ps) × (stack ≡ free)
+Swept now interval ps free (suc n) qs stack =
+    (mid : Peers) × (prior : List ℕ) × Swept now interval ps free n mid prior
+    × Reaped now interval n mid prior qs stack
+
+-- The equations hold at every index, including an unoccupied slot.
+pub exact : (now interval : ℕ) (ps : Peers) (free : List ℕ) (n : ℕ) (qs : Peers) (stack : List ℕ) →
+    Swept now interval ps free n qs stack →
+    (i : ℕ) →
+    ((i < n → Idle now interval ps i → get_elem? qs i ≡ Some None)
+    × ((i < n → Idle now interval ps i → ⊥) → get_elem? qs i ≡ get_elem? ps i))
+exact now interval ps free zero qs stack done i =
+    (λ h. absurd (omega only h), λ _. grind only done.0)
+exact now interval ps free (suc n) qs stack done i =
+    let old = exact now interval ps free n done.0 done.1 done.2 i in
+    let at = exact now interval ps free n done.0 done.1 done.2 n in
+    let untouched = at.1 (λ lower. absurd (omega only lower)) in
+    elim done.3 [
+        inl stayed ↦
+            (λ h dead. elim (same_or_not i n) [
+                inl last ↦ absurd (stayed.0 (dead.0, grind only (dead.1, last, untouched), dead.2, dead.3))
+              | inr earlier ↦ grind only (stayed.1, old.0 (omega only (h, earlier)) dead)
+            ], λ keep. grind only (stayed.1, old.1 (λ h. keep (omega only h))))
+      | inr removed ↦
+            let present = removed.0 in
+            let cleared = at_set_same done.0 n None (at_bound done.0 n present.1) in
+            let unchanged : i ≢ n → get_elem? qs i ≡ get_elem? done.0 i =
+                λ other. grind only (removed.1, at_set_other done.0 n i None other) in
+            (λ h dead. elim (same_or_not i n) [
+                inl last ↦ grind only (last, removed.1, cleared)
+              | inr earlier ↦ unchanged earlier ∙ old.0 (omega only (h, earlier)) dead
+            ], λ keep.
+                let other : i ≢ n = λ same. keep (omega only same)
+                    (present.0, grind only (same, untouched, present.1), present.2, present.3) in
+                unchanged other ∙ old.1 (λ h. keep (omega only h)))
+    ]
+
+-- Every empty slot has exactly one entry and every stack entry names an
+-- empty slot. Together these conditions rule out both leaks and aliases.
+abbrev pub Inventory : Peers → List ℕ → Type 0
+Inventory ps free =
+    ((i : ℕ) → get_elem? ps i ≡ Some None → (j : ℕ) × (get_elem? free j ≡ Some i))
+    × ((j i : ℕ) → get_elem? free j ≡ Some i →
+        (get_elem? ps i ≡ Some None)
+        × ((k : ℕ) → get_elem? free k ≡ Some i → k ≡ j))
+
+insertion : (xs : List ℕ) (last j i : ℕ) → get_elem? (xs ++ [ last ]) j ≡ Some i →
+    (get_elem? xs j ≡ Some i) ⊎ ((j ≡ length xs) × (i ≡ last))
+insertion xs last j i found =
+    let inside = at_bound (xs ++ [ last ]) j found in
+    elim (same_or_not j (length xs)) [
+        inl end ↦ inr (end, grind only (end, found, at_end xs last))
+      | inr old ↦ inl (grind only (found, at_front xs [ last ] j
+            (omega only (old, inside, length-append xs [ last ]))))
+    ]
+
+pub release : (ps : Peers) (free : List ℕ) (i : ℕ) (p : net-Peer) →
+    Inventory ps free → get_elem? ps i ≡ Some (Some p) →
+    Inventory (set ps i None) (free ++ [ i ])
+release ps free i p valid live =
+    let bound = at_bound ps i live in
+    let fresh : (j : ℕ) → get_elem? free j ≡ Some i → ⊥ =
+        λ j hit. absurd (grind only ((valid.1 j i hit).0, live)) in
+    (λ t vacant. elim (same_or_not t i) [
+        inl end ↦ (length free, grind only (end, at_end free i))
+      | inr other ↦
+            let old = valid.0 t (grind only (vacant, at_set_other ps i t None other)) in
+            (old.0, at_front free [ i ] old.0 (at_bound free old.0 old.1) ∙ old.1)
+    ], λ j t found. elim (insertion free i j t found) [
+        inl before ↦
+            let prior = valid.1 j t before in
+            let other : t ≢ i = λ same. fresh j (grind only (same, before)) in
+            (at_set_other ps i t None other ∙ prior.0, λ k there.
+                elim (insertion free i k t there) [
+                    inl earlier ↦ prior.1 k earlier
+                  | inr later ↦ absurd (other later.1)
+                ])
+      | inr end ↦
+            (grind only (end.1, at_set_same ps i None bound), λ k there.
+                elim (insertion free i k t there) [
+                    inl earlier ↦ absurd (fresh k (grind only (end.1, earlier)))
+                  | inr later ↦ grind only (later.0, end.0)
+                ])
+    ])
+
+pub preserved : (now interval : ℕ) (ps : Peers) (free : List ℕ) (n : ℕ) (qs : Peers) (stack : List ℕ) →
+    Swept now interval ps free n qs stack → Inventory ps free → Inventory qs stack
+preserved now interval ps free zero qs stack done valid = grind only (done, valid)
+preserved now interval ps free (suc n) qs stack done valid =
+    let prior = preserved now interval ps free n done.0 done.1 done.2 valid in
+    elim done.3 [
+        inl stayed ↦ grind only (stayed.1, stayed.2, prior)
+      | inr removed ↦
+            let pushed = release done.0 done.1 n removed.0.0 prior removed.0.1 in
+            grind only (removed.1, removed.2, pushed)
+    ]

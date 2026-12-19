@@ -7,7 +7,8 @@ from Rattle.ratdis.specs.Replay use CanRead
 from Rattle.ratdis.specs.Read use Retains
 from Rattle.ratdis.specs.Emit use TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
-from Rattle.ratdis.crate.given use net-settle-given
+from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given
+from Rattle.ratdis.specs.Sweep use Swept
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
@@ -294,6 +295,13 @@ net-gather-io generics = record {
     × Recorded now.args.store.old now.store.old;
 }
 
+abbrev pub net-reclaim {𝓁} : net-reclaim-given {𝓁, _}
+net-reclaim = record {
+  loop-i = λ now. (now.i ≤ length now.args.peers.old)
+    × (length now.peers.old ≡ length now.args.peers.old)
+    × Swept now.now now.idle now.args.peers.old now.args.free.old now.i now.peers.old now.free.old;
+}
+
 abbrev pub net-serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → net-serve-given {𝓁, _} generics
 net-serve generics = record {
@@ -302,7 +310,6 @@ net-serve generics = record {
   loop-j = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j-2 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j-3 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
-  loop-i-then-saturating_sub-ge1000 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
 }
 
 abbrev pub client-printable {𝓁} : client-printable-given {𝓁, _}
