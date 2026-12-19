@@ -173,16 +173,24 @@ sound t ids child u size projected prior b es found =
             grind only (eq, l.4, r.4)),
         λ i e at. let src = back i e at in valid.2 src.0 e src.2)
 
-pub owned : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) (b j : ℕ) (e : cache-Entry) →
+pub both : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) (b j : ℕ) (e : cache-Entry) →
     child < 16384 → length ids ≡ length t → Planned p t ids →
     length u ≡ length t → Projected t ids child u → Cell u b j e →
-    (p.at < e.deadline) × ((i : ℕ) × Cell t b i e) × ((s : ℕ) × Target p.count e.key s child)
-owned p t ids child u b j e valid count planned size projected cell =
+    (p.at < e.deadline) × ((i : ℕ) × Cell t b i e) × ((s : ℕ) × Target p.input e.key s p.index × Target p.count e.key s child)
+both p t ids child u b j e valid count planned size projected cell =
     let old = prior_cell t ids child u b j e size projected cell in
     let routes = planned b old.0 (omega only (count, at_bound t b old.1)) old.1 in
     let src = old.2 in
     let hit = routes.1 src.0 e (omega only (src.1, routes.0)) src.2 in
     (grind only (valid, hit, src.3), (src.0, (old.0, old.1, src.2)), grind only (valid, hit, src.3))
+
+pub owned : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) (b j : ℕ) (e : cache-Entry) →
+    child < 16384 → length ids ≡ length t → Planned p t ids →
+    length u ≡ length t → Projected t ids child u → Cell u b j e →
+    (p.at < e.deadline) × ((i : ℕ) × Cell t b i e) × ((s : ℕ) × Target p.count e.key s child)
+owned p t ids child u b j e valid count planned size projected cell =
+    let src = both p t ids child u b j e valid count planned size projected cell in
+    (src.0, src.1, (src.2.0, src.2.2))
 
 pub selected : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table) →
     child < 16384 → length ids ≡ length t → Planned p t ids →
@@ -214,14 +222,14 @@ complete p k t ids b i e valid count planned cell live =
 
 -- For a routed key, future visibility, value and absolute expiry are
 -- unchanged. A second child cannot claim the same key at another slot.
-pub answers : (p : split-Plan) (k : ℕ) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table)
+pub routed_answers : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table)
     (b future s : ℕ) (e : cache-Entry) →
-    Expansion p k → length ids ≡ length t → Planned p t ids →
+    valid p.count ≡ true → length ids ≡ length t → Planned p t ids →
     length u ≡ length t → Projected t ids child u → p.at ≤ future → Target p.count e.key s child →
     (Visible t b future e → Visible u b future e)
     × (Visible u b future e → Visible t b future e)
-answers p k t ids child u b future s e valid count planned size projected later target =
-    let bound : child < 16384 = grind only (valid.4, target.1) in
+routed_answers p t ids child u b future s e valid count planned size projected later target =
+    let bound : child < 16384 = grind only (valid, target.1) in
     let forward : Visible t b future e → Visible u b future e =
         λ found.
             let routes = planned b found.1.0 (omega only (count, at_bound t b found.1.1)) found.1.1 in
@@ -231,7 +239,7 @@ answers p k t ids child u b future s e valid count planned size projected later 
             let hit = routes.1 found.0 e (omega only (inside, routes.0)) found.1.2 in
             let destination : (slot : ℕ) × Target p.count e.key slot assigned =
                 grind only (found.2, later, hit) in
-            let same = unique p.count e.key destination.0 s assigned child valid.4 destination.1 target in
+            let same = unique p.count e.key destination.0 s assigned child valid destination.1 target in
             (length (pick found.1.0 mapping child found.0),
                 (pick found.1.0 mapping child (length found.1.0),
                  projected b found.1.0 (omega only (size, at_bound t b found.1.1)) found.1.1,
@@ -240,6 +248,15 @@ answers p k t ids child u b future s e valid count planned size projected later 
     (forward, λ found.
         let src = owned p t ids child u b found.0 e bound count planned size projected found.1 in
         (src.1.0, src.1.1, found.2))
+
+pub answers : (p : split-Plan) (k : ℕ) (t : Table) (ids : List (List ℕ)) (child : ℕ) (u : Table)
+    (b future s : ℕ) (e : cache-Entry) →
+    Expansion p k → length ids ≡ length t → Planned p t ids →
+    length u ≡ length t → Projected t ids child u → p.at ≤ future → Target p.count e.key s child →
+    (Visible t b future e → Visible u b future e)
+    × (Visible u b future e → Visible t b future e)
+answers p k t ids child u b future s e valid count planned size projected later target =
+    routed_answers p t ids child u b future s e valid.4 count planned size projected later target
 
 abbrev pub EqualRows : List cache-Entry → List cache-Entry → ℕ → Type 0
 EqualRows xs ys n = (i : ℕ) → i < n → get_elem? xs i ≡ get_elem? ys i

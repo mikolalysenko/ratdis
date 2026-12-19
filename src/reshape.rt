@@ -1,0 +1,278 @@
+#![dialect(Rust)]
+// Offline arbitrary N -> M expansion of frozen standalone owners.
+// Each destination intersects one old owner or two adjacent old owners.
+use crate::cache::{BUCKETS, Cache, Entry, WAYS};
+use crate::filter::Bucket;
+use crate::journal::Journal;
+use crate::split::{self, Plan};
+use crate::{cluster, policy};
+use std::io::{self, ErrorKind, Write};
+
+#[total]
+pub(crate) fn parents(old: u16, new: u16, child: u16) -> Option<(u16, u16)>
+    ensures valid {
+        elim result [
+            Some pair ↦ specs.Parents old new child pair.0 pair.1
+                × (pair.0 ≤ pair.1) × (pair.1 ≤ pair.0 + 1)
+                × ((i : ℕ) → specs.Intersects old new child i ↔ ((i ≡ pair.0) ⊎ (i ≡ pair.1)))
+          | None ↦ ⊤
+        ]
+    }
+    ensures accepted {
+        specs.valid old ≡ true → specs.valid new ≡ true → old < new → child < new → result ≢ None
+    }
+{
+    if old == 0 || old > cluster::MAX_OWNERS || new == 0 || new > cluster::MAX_OWNERS ||
+        old >= new || child >= new {
+        return None;
+    }
+    let (lo, hi) = cluster::bounds(child as usize, new);
+    let a = policy::owner(lo as u16, old);
+    let b = policy::owner(hi as u16, old);
+    Some((a, b))
+}
+
+#[total]
+pub(crate) fn project_piece(source: &Cache, ids: &[Vec<u16>], p: &Plan, child: u16) -> Cache
+    requires input { (length source.now.buckets ≡ 4096) × specs.Sound source.now.buckets }
+    requires routes { (length ids.now ≡ length source.now.buckets) × specs.Planned p.now source.now.buckets ids.now }
+    requires valid { (specs.valid p.now.count ≡ true) × (child < p.now.count) }
+    ensures rows { length result.buckets ≡ length source.now.buckets }
+    ensures piece { specs.Piece p.now child source.now.buckets result.buckets }
+{
+    split::project(source, ids, p, child)
+}
+
+#[total]
+pub(crate) fn join_row(left: &[Entry], right: &[Entry]) -> Option<Bucket>
+    requires space { (length left.now ≤ 16) × (length right.now ≤ 16) }
+    ensures exact {
+        elim result [
+            Some out ↦ (out ≡ left.now ++ right.now) × (length out ≤ 16)
+          | None ↦ 16 < length left.now + length right.now
+        ]
+    }
+    ensures accepted { length left.now + length right.now ≤ 16 → result ≢ None }
+{
+    if left.len() + right.len() > WAYS { return None; }
+    let mut out = Bucket::new();
+    let mut i = 0;
+    while i < left.len() {
+        split::append(&mut out, &left[i]);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < right.len() {
+        split::append(&mut out, &right[j]);
+        j += 1;
+    }
+    Some(out)
+}
+
+#[total]
+pub(crate) fn combine(p0: &Plan, p1: &Plan, child: u16, left: &Cache, right: &Cache) -> Option<Cache>
+    requires valid {
+        (specs.valid p0.now.input ≡ true) × (specs.valid p0.now.count ≡ true)
+        × (child < p0.now.count)
+        × (p1.now.input ≡ p0.now.input) × (p1.now.count ≡ p0.now.count)
+        × (p1.now.at ≡ p0.now.at) × (p0.now.index < p1.now.index)
+    }
+    requires left_piece {
+        (length left.now.buckets ≡ 4096) × specs.Sound left.now.buckets
+        × specs.Selected left.now.buckets p0.now.at
+        × specs.Owned p0.now.input p0.now.count p0.now.index child left.now.buckets
+    }
+    requires right_piece {
+        (length right.now.buckets ≡ 4096) × specs.Sound right.now.buckets
+        × specs.Selected right.now.buckets p1.now.at
+        × specs.Owned p1.now.input p1.now.count p1.now.index child right.now.buckets
+    }
+    ensures outcome {
+        elim result [
+            Some out ↦ (length out.buckets ≡ 4096) × specs.Sound out.buckets
+                × specs.Selected out.buckets p0.now.at
+                × specs.Joined left.now.buckets right.now.buckets out.buckets
+                × specs.OwnedBoth p0.now.input p0.now.count p0.now.index p1.now.index child out.buckets
+          | None ↦ specs.Overflows left.now.buckets right.now.buckets
+        ]
+    }
+{
+    let mut buckets = Vec::with_capacity(BUCKETS);
+    let mut b = 0;
+    while b < BUCKETS {
+        let row = join_row(left.buckets[b].rows(), right.buckets[b].rows())?;
+        buckets.push(row);
+        b += 1;
+    }
+    Some(Cache::from_buckets(buckets))
+}
+
+#[total]
+pub(crate) fn measure(left: &Cache, right: Option<&Cache>) -> (usize, usize, usize, usize)
+    requires left_shape { (length left.now.buckets ≡ 4096) × specs.Sound left.now.buckets }
+    requires right_shape {
+        elim right [
+            Some r ↦ (length r.now.buckets ≡ 4096) × specs.Sound r.now.buckets
+          | None ↦ ⊤
+        ]
+    }
+    ensures bounds {
+        (result.0 ≤ 131072) × (result.1 ≤ 32) × (result.2 ≤ 4096)
+        × (result.2 ≡ 0 → result.1 ≤ 16)
+        × (0 < result.2 → (16 < result.1) × (result.3 < 4096))
+    }
+{
+    let mut total = 0usize;
+    let mut peak = 0usize;
+    let mut overflows = 0usize;
+    let mut first = BUCKETS;
+    let mut b = 0usize;
+    while b < BUCKETS {
+        let mut count = left.buckets[b].rows().len();
+        if let Some(other) = right {
+            count += other.buckets[b].rows().len();
+        }
+        total += count;
+        if count > peak { peak = count; }
+        if count > WAYS {
+            if overflows == 0 { first = b; }
+            overflows += 1;
+        }
+        b += 1;
+    }
+    (total, peak, overflows, first)
+}
+
+fn invalid(check_only: bool) -> io::Error {
+    let msg = if check_only {
+        "expected --reshape-check OLD NEW CHILD SOURCE0 [SOURCE1]"
+    } else {
+        "expected --reshape OLD NEW CHILD SOURCE0 [SOURCE1] DEST"
+    };
+    io::Error::new(ErrorKind::InvalidInput, msg)
+}
+
+fn number(check_only: bool, s: &str) -> io::Result<u16> {
+    if s.is_empty() || !s.as_bytes().iter().all(|c| c.is_ascii_digit()) {
+        return Err(invalid(check_only));
+    }
+    s.parse::<u16>().map_err(|_| invalid(check_only))
+}
+
+#[unconfined]
+fn open_source(path: &str, check_only: bool) -> io::Result<crate::storage::Directory> {
+    let dir = split::lock(path)?;
+    if dir.exists("ratdis.wal.init")? || dir.exists("ratdis.wal.next")? {
+        return Err(invalid(check_only));
+    }
+    Ok(dir)
+}
+
+#[unconfined]
+fn finish(dest: crate::storage::Directory, image: &Cache, new_count: u16, child: u16, at: u64,
+    src0: u16, src1: u16, two: bool, live: usize, peak: usize) -> io::Result<()>
+    requires time { (0 < at) × (at ≤ 9223372036854775807) }
+    requires table {
+        (length image.now.buckets ≡ 4096) × specs.Sound image.now.buckets
+        × specs.Selected image.now.buckets at
+    }
+{
+    let installed = Journal::child(dest, image, new_count, child, at)?;
+    let mut loaded = Cache::new();
+    let (log, _) = Journal::open(installed, false, true, false, &mut loaded, new_count, child, 0)?;
+    if log.floor != at || !split::same(&loaded, image) {
+        return Err(io::Error::new(ErrorKind::InvalidData, "reopened child mismatch"));
+    }
+    if two {
+        writeln!(io::stdout(),
+            "ratdis: verified owner {child} of {new_count} from {src0},{src1} at {at} ms ({live} live keys, max bucket {peak}/16)")
+    } else {
+        writeln!(io::stdout(),
+            "ratdis: verified owner {child} of {new_count} from {src0} at {at} ms ({live} live keys, max bucket {peak}/16)")
+    }
+}
+
+#[unconfined]
+pub fn run(check_only: bool, args: &[String]) -> io::Result<()> {
+    if args.len() < 4 || args.len() > 6 { return Err(invalid(check_only)); }
+    let old_count = number(check_only, args[0].as_str())?;
+    let new_count = number(check_only, args[1].as_str())?;
+    let child = number(check_only, args[2].as_str())?;
+    let (src0, src1) = parents(old_count, new_count, child).ok_or_else(|| invalid(check_only))?;
+    let two = src0 != src1;
+    let sources_len = if two { 2 } else { 1 };
+    let expected = 3 + sources_len + if check_only { 0 } else { 1 };
+    if args.len() != expected { return Err(invalid(check_only)); }
+
+    let dir0 = open_source(args[3].as_str(), check_only)?;
+    let id0 = dir0.identity()?;
+    let dir1 = if two {
+        let dir = open_source(args[4].as_str(), check_only)?;
+        if dir.identity()? == id0 { return Err(invalid(check_only)); }
+        Some(dir)
+    } else {
+        None
+    };
+    let id1 = match &dir1 {
+        Some(dir) => Some(dir.identity()?),
+        None => None,
+    };
+    let dest = if check_only {
+        None
+    } else {
+        let dir = split::fresh(args[3 + sources_len].as_str())?;
+        let dest_id = dir.identity()?;
+        if dest_id == id0 || id1 == Some(dest_id) { return Err(invalid(check_only)); }
+        Some(dir)
+    };
+
+    // Read-only check mode on every source. Source locks stay held to the end.
+    let mut source0 = Cache::new();
+    let (locked0, _) = Journal::open(dir0, false, true, false, &mut source0, old_count, src0, 0)?;
+    let mut source1 = Cache::new();
+    let locked1 = match dir1 {
+        Some(dir) => Some(Journal::open(dir, false, true, false, &mut source1, old_count, src1, 0)?.0),
+        None => None,
+    };
+    let floor = match &locked1 {
+        Some(log) => locked0.floor.max(log.floor),
+        None => locked0.floor,
+    };
+    let at = crate::clock::Clock::start(floor)?.now()?;
+    if at < floor { return Err(invalid(check_only)); }
+
+    let p0 = split::target_plan(old_count, src0, new_count, at).ok_or_else(|| invalid(check_only))?;
+    let ids0 = split::assign(&p0, &source0).ok_or_else(|| invalid(check_only))?;
+    let piece0 = project_piece(&source0, &ids0, &p0, child);
+
+    if locked1.is_some() {
+        let p1 = split::target_plan(old_count, src1, new_count, at).ok_or_else(|| invalid(check_only))?;
+        let ids1 = split::assign(&p1, &source1).ok_or_else(|| invalid(check_only))?;
+        let piece1 = project_piece(&source1, &ids1, &p1, child);
+        let (live, peak, overflows, first) = measure(&piece0, Some(&piece1));
+        if check_only {
+            if overflows > 0 {
+                writeln!(io::stdout(),
+                    "ratdis: reshape overflow: owner {child} of {new_count} from {src0},{src1} at {at} ms ({live} live keys, max bucket {peak}/16, {overflows} overflowing buckets, first bucket {first})")?;
+                return Err(io::Error::new(ErrorKind::InvalidData,
+                    format!("joined bucket {first} exceeds 16 ways ({peak} max, {overflows} overflowing buckets)")));
+            }
+            return writeln!(io::stdout(),
+                "ratdis: reshape OK: owner {child} of {new_count} from {src0},{src1} at {at} ms ({live} live keys, max bucket {peak}/16)");
+        }
+        let Some(image) = combine(&p0, &p1, child, &piece0, &piece1) else {
+            return Err(io::Error::new(ErrorKind::InvalidData,
+                format!("joined bucket {first} exceeds 16 ways ({peak} max, {overflows} overflowing buckets)")));
+        };
+        let target = dest.ok_or_else(|| invalid(check_only))?;
+        finish(target, &image, new_count, child, at, src0, src1, true, live, peak)
+    } else {
+        let (live, peak, _, _) = measure(&piece0, None);
+        if check_only {
+            return writeln!(io::stdout(),
+                "ratdis: reshape OK: owner {child} of {new_count} from {src0} at {at} ms ({live} live keys, max bucket {peak}/16)");
+        }
+        let target = dest.ok_or_else(|| invalid(check_only))?;
+        finish(target, &piece0, new_count, child, at, src0, src1, false, live, peak)
+    }
+}

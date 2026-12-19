@@ -8,11 +8,34 @@ use crate::{frontier, journal::Journal, quorum, startup, storage, storage::Direc
 use std::io::{self, ErrorKind, Write};
 
 pub struct Plan {
-    input: u16,
-    index: u16,
-    count: u16,
+    pub(crate) input: u16,
+    pub(crate) index: u16,
+    pub(crate) count: u16,
     first: u16,
-    at: u64,
+    pub(crate) at: u64,
+}
+
+#[total]
+pub(crate) fn target_plan(input: u16, index: u16, count: u16, at: u64) -> Option<Plan>
+    ensures valid {
+        elim result [
+            Some p ↦ (p.input ≡ input) × (p.index ≡ index) × (p.count ≡ count) × (p.at ≡ at)
+                × (specs.valid p.input ≡ true) × (specs.valid p.count ≡ true)
+                × (p.index < p.input) × (p.input < p.count)
+                × (0 < p.at) × (p.at ≤ 9223372036854775807)
+          | None ↦ ⊤
+        ]
+    }
+    ensures accepted {
+        specs.valid input ≡ true → specs.valid count ≡ true → index < input → input < count →
+        0 < at → at ≤ 9223372036854775807 → result ≢ None
+    }
+{
+    if input == 0 || input > cluster::MAX_OWNERS || count == 0 || count > cluster::MAX_OWNERS ||
+        index >= input || input >= count || at == 0 || at > i64::MAX as u64 {
+        return None;
+    }
+    Some(Plan { input, index, count, first: 0, at })
 }
 
 #[total]
@@ -84,7 +107,7 @@ fn row_ids(p: &Plan, entries: &[Entry]) -> Option<Vec<u16>>
 }
 
 #[total]
-fn assign(p: &Plan, source: &Cache) -> Option<Vec<Vec<u16>>>
+pub(crate) fn assign(p: &Plan, source: &Cache) -> Option<Vec<Vec<u16>>>
     requires valid { (specs.valid p.now.input ≡ true) × (specs.valid p.now.count ≡ true) }
     ensures accepted { specs.EligibleTable p.now source.now.buckets → result ≢ None }
     ensures plan {
@@ -105,7 +128,7 @@ fn assign(p: &Plan, source: &Cache) -> Option<Vec<Vec<u16>>>
 }
 
 #[total]
-fn append(out: &mut Bucket, e: &Entry)
+pub(crate) fn append(out: &mut Bucket, e: &Entry)
     requires space { length out.old < 16 }
     ensures exact { out.new ≡ out.old ++ [ e.now ] }
 {
@@ -130,7 +153,7 @@ fn select(entries: &[Entry], ids: &[u16], child: u16) -> Bucket
 }
 
 #[total]
-fn project(source: &Cache, ids: &[Vec<u16>], p: &Plan, child: u16) -> Cache
+pub(crate) fn project(source: &Cache, ids: &[Vec<u16>], p: &Plan, child: u16) -> Cache
     requires input { (length source.now.buckets ≡ 4096) × specs.Sound source.now.buckets }
     requires routes { (length ids.now ≡ length source.now.buckets) × specs.Planned p.now source.now.buckets ids.now }
     requires valid { child < 16384 }
@@ -167,7 +190,7 @@ fn same_row(xs: &[Entry], ys: &[Entry]) -> bool
 }
 
 #[total]
-fn same(a: &Cache, b: &Cache) -> bool
+pub(crate) fn same(a: &Cache, b: &Cache) -> bool
     ensures exact { result ≡ true → a.now.buckets ≡ b.now.buckets }
     ensures accepted { a.now.buckets ≡ b.now.buckets → result ≡ true }
 {
@@ -219,7 +242,7 @@ fn number(s: &str) -> io::Result<u16> {
 }
 
 #[unconfined]
-fn lock(path: &str) -> io::Result<Directory> {
+pub(crate) fn lock(path: &str) -> io::Result<Directory> {
     // O_NOFOLLOW on the leaf alone would still admit a symlink in a
     // parent component or immediately before a trailing slash.
     let bytes = path.as_bytes();
@@ -237,7 +260,7 @@ fn lock(path: &str) -> io::Result<Directory> {
 }
 
 #[unconfined]
-fn fresh(path: &str) -> io::Result<Directory> {
+pub(crate) fn fresh(path: &str) -> io::Result<Directory> {
     let dir = lock(path)?;
     if frontier::standalone(&dir)? { return Err(ErrorKind::AlreadyExists.into()); }
     Ok(dir)

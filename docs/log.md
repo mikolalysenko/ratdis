@@ -461,3 +461,20 @@ Outbound FETCH and INSTALL headers and page loops now share the paired
 the value from each of the three possible winning members after that
 member disconnected. Two real voters installed the exact bytes in all
 three cases.
+
+## 2026-12-19 · Offline arbitrary N → M shard expansion
+
+Added `--reshape-check OLD NEW CHILD SOURCE0 [SOURCE1]` and
+`--reshape OLD NEW CHILD SOURCE0 [SOURCE1] DEST` (`src/reshape.rt`,
+`specs/Reshape.antt`, `tests/test_reshape.py`) for offline expansion
+with `1 <= OLD < NEW <= 16384` and `CHILD < NEW`. Using
+`cluster::bounds` and `Partition.two_sources`, each child pulls from
+the exact 1 or 2 adjacent old owners, validates and locks clean tagged
+standalone sources read-only, selects a common cut at least both clock
+floors and wall time, and checks joined buckets against `WAYS = 16`
+before creating or publishing `DEST`. Publication reuses
+`Journal::child` (`RENAME_NOREPLACE`) plus readback and ordinary
+read-only reopen.
+
+This is offline expansion only — not live rebalancing — and remains
+bounded by the 16,384 Redis hash-slot ceiling and per-key serialization.
