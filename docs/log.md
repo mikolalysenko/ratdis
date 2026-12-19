@@ -235,3 +235,9 @@ The development capacity test passed in 29.94 seconds. With 4,080 bytes left, SE
 Connected the parser's frame type to the actual command planner and the table operation. The checked dispatcher now rules out rejecting a valid GET, SET or DEL without handling it, changing the action, changing the store on an invalid request or executing a remote operation locally. Discovery uses the same slot partition and byte encoders as the checked MOVED handler. A deliberate mutation that routes by value failed the redirect proof.
 
 The application theorem passed, then the optimized development binary passed 69 tests and 2,064,384 owner/slot checks. The hosted job now tries Rattle's focused trial on each deliberate code defect after building the positive verdict. It still requires a failure at the intended function and retries with a full build for any other result. Local make challenge continues to use full builds throughout.
+
+## 2026-12-19 · Fresh paired controls
+
+The checked bef79fb binary passed the original mixed workload at 2.89× Redis 8.12.2, with 2.08× the lowest paired ratio. The synchronous row fell to 0.58× after adding the durable boundary. The [results](performance.md) retain all observations, including large swings between runs. The low-depth Python client can also saturate before the server.
+
+Added a native generator using the same trace and a verified byte stream on every socket. It measures full-pipeline latency and records CPU and process IO. Exercised both client schedules, hot-key selection, misses and 4 KiB values on the checked 3457526 executable. The native driver is a test tool only.

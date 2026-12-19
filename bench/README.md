@@ -32,3 +32,21 @@ python3 bench/scale.py bazel-bin/ratdis --trials 6
 `stock.py` runs the upstream redis-benchmark binary, verifies preloading, warms up both commands and checks every value length afterwards. Its traffic is randomized independently by the stock client. It reports throughput for separate SET and GET runs.
 
 `scale.py` needs four available logical CPUs. Use `--cpus SERVER0 SERVER1 CLIENT0 CLIENT1` to control placement or `--share` for a two-CPU smoke test. Two independent client processes each send a checked 90/10 trace to an 8,192-key bank. The tags `{b}` and `{a}` give slots 3300 and 15495. They divide traffic equally between the two owners. Both clients start after a common warmup barrier. Throughput counts both clients' commands over the interval from the first start to the last finish. The three cases rotate in order over trials. The optional `measure_shards` input in the manual GitHub build runs this same experiment.
+
+## Native latency and saturation controls
+
+The [native driver](driver.c) runs in a separate process and shares the original Python trace generator. It builds with GCC on Linux. It sends the exact request bytes over loopback, checks every response fragment against the independent expected stream during timing and verifies a final PING on every connection. A missing, mismatched or extra reply fails the run. Startup, preloading, one warm trace and quantile sorting are excluded.
+
+```sh
+python3 bench/native.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --trials 7
+python3 bench/native.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --depth 1 --repeats 2
+python3 bench/native.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --workload miss
+python3 bench/native.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --hot-percent 90
+python3 bench/native.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --size 4096 --commands 20480 --repeats 4
+python3 bench/native.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --durable --repeats 32
+```
+
+* Each sample starts immediately before sending a pipeline and ends when the client has checked its last byte. Percentiles use the nearest rank. At depth 1 these are command round trips. At larger depths they describe a whole pipeline and include time spent serving other sockets on the client. Dividing by depth would give a misleading command latency.
+* By default, poll for readable sockets and refill each as soon as its pipeline completes. The alternative `--order round` waits for the sockets in a fixed rotation like the original Python driver. Both are closed-loop measurements. They exclude queuing before admission, so they cannot establish service levels at a fixed offered rate.
+* The CPU fractions compare process CPU seconds with wall time. The server figure uses Linux process ticks. Near 1.0 on the client, the experiment may measure the generator's limit. The process IO counters include all operations Linux accounts to that process. They are not direct counts of durable commits or physical device operations.
+* With `--hot-percent 90`, 90% of choices come from a 1% subset of each client's keys, with the remainder selected uniformly from the full range. For `--workload miss`, requests use disjoint keys of the same width. The default mixed case retains the original seed, key assignment and overwrite sequence.

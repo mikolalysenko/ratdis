@@ -73,6 +73,11 @@ jobs:
       - name: Test checked executable against Redis
         working-directory: ratdis
         run: make test REDIS_CLI="$PWD/../redis/src/redis-cli" REDIS_SERVER="$PWD/../redis/src/redis-server"
+      - name: Exercise the native latency driver
+        working-directory: ratdis
+        run: |
+          python3 -B bench/native.py bazel-bin/ratdis ../redis/src/redis-server --commands 20480 --trials 1 --repeats 2 --hot-percent 90
+          python3 -B bench/native.py bazel-bin/ratdis ../redis/src/redis-server --commands 20480 --trials 1 --repeats 2 --depth 1 --order round --workload miss
       - name: Check register histories under process and network faults
         working-directory: ratdis
         run: python3 -B tests/faults.py --rounds 16

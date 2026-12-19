@@ -29,20 +29,24 @@ def bulk(value):
     return b"$%d\r\n" % len(value) + value + b"\r\n"
 
 
-def generate(workload, depth, clients, seed, *, keys=None):
+def generate(workload, depth, clients, seed, *, keys=None, value_size=64, trace=TRACE,
+             hot_percent=0):
     """Each connection owns disjoint keys so response bytes never depend on timing."""
     rng = random.Random(seed)
-    writes = {"get": 0, "mixed": TRACE // 10, "set": TRACE}[workload]
-    is_set = bytearray([1]) * writes + bytearray(TRACE - writes)
+    writes = {"get": 0, "miss": 0, "mixed": trace // 10, "set": trace}[workload]
+    is_set = bytearray([1]) * writes + bytearray(trace - writes)
     rng.shuffle(is_set)
     if keys is None:
         keys = [b"key:%08x" % i for i in range(KEYS)]
-    state = [rng.randbytes(64) for _ in keys]
+    state = [rng.randbytes(value_size) for _ in keys]
     requests = []
-    for i in range(TRACE):
+    for i in range(trace):
         client = i // depth % clients
-        k = rng.randrange(len(keys) // clients) * clients + client
-        value = rng.randbytes(64) if is_set[i] else None
+        span = len(keys) // clients
+        if hot_percent and rng.randrange(100) < hot_percent:
+            span = max(1, span // 100)
+        k = rng.randrange(span) * clients + client
+        value = rng.randbytes(value_size) if is_set[i] else None
         requests.append((k, value))
         if value is not None:
             state[k] = value
@@ -51,13 +55,16 @@ def generate(workload, depth, clients, seed, *, keys=None):
     # starts in the same state, even though SETs change the expected values.
     preload = [frame("SET", k, v) for k, v in zip(keys, state)]
     batches = []
-    for i in range(0, TRACE, depth):
+    for i in range(0, trace, depth):
         send, expect = bytearray(), bytearray()
         for k, value in requests[i:i + depth]:
             if value is not None:
                 state[k] = value
                 send.extend(frame("SET", keys[k], value))
                 expect.extend(b"+OK\r\n")
+            elif workload == "miss":
+                send.extend(frame("GET", b"!" + keys[k][1:]))
+                expect.extend(b"$-1\r\n")
             else:
                 send.extend(frame("GET", keys[k]))
                 expect.extend(bulk(state[k]))

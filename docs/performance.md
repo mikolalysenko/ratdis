@@ -1,8 +1,28 @@
-# ratdis performance, 18 December 2026
+# Ratdis performance
+
+## After the durability and command changes
+
+The [checked artifact at bef79fb](https://github.com/mikolalysenko/ratdis/actions/runs/50426318333) ran the original comparison with both the table invariants and the two-flush commit protocol. The primary workload met the 2× target in all seven pairs. The shallow-pipeline and durable results make the scope important. These are end-to-end loopback rates, including the Python client. Ratios divide the two medians. Ranges show the slowest and fastest paired ratios.
+
+| Workload | Clients | Pipeline | ratdis ops/s | Redis ops/s | Ratio | Paired range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **90% GET hits, 10% SET overwrites** | **16** | **128** | **5,322,842** | **1,839,169** | **2.89×** | 2.08–3.21× |
+| GET hits | 16 | 128 | 5,520,175 | 2,018,824 | 2.73× | 2.07–3.04× |
+| SET overwrites | 16 | 128 | 4,078,838 | 1,579,752 | 2.58× | 2.42–2.77× |
+| Mixed | 16 | 16 | 1,815,996 | 1,086,821 | 1.67× | 0.60–1.69× |
+| Mixed | 16 | 1 | 106,455 | 132,350 | 0.80× | 0.19–1.18× |
+| Mixed | 1 | 1 | 49,481 | 31,647 | 1.56× | 1.19–1.72× |
+| Mixed, synchronous durability | 16 | 128 | 70,470 | 120,761 | 0.58× | 0.50–2.69× |
+
+The [volatile raw data](../bench/results/bef79fb-volatile.jsonl) show the driver using a median 99% of its own CPU with ratdis at depth 16 and with Redis at depth 1 across 16 connections. Those ratios cannot isolate server capacity. The [durable data](../bench/results/bef79fb-durable.jsonl) show large swings on this shared virtual disk. Each timed durable trace wrote only 3.25 MiB. The ratdis median is below Redis with AOF and appendfsync always. These short observations do not predict physical-device throughput or demonstrate crash durability.
+
+Rattle whole-program O3, Redis 8.12.2, i5-12600H on Linux 7.0.14-8-pve, Python 3.13.5. The same pair of cores as below was used. The first line of each JSONL gives both executable digests. Use the [reproduction commands](../bench/README.md) for details and the native driver for separate latency controls.
+
+## Original MVP, 18 December 2026
 
 The [target fixed before implementation](https://github.com/mikolalysenko/ratdis/blob/6f4c571a88bd5d8fc27cfc5318cb3453384c1efb/docs/log.md#before-measuring) was 2× Redis throughput on a pipelined, in-memory cache workload. The checked executable achieved **5,178,332 vs 1,833,597 operations/s**, or **2.824×**, on that workload. This is a measurement on one system. [Algorithmic work bounds](properties.md#deriving-a-command-bound) answer a different question.
 
-## Paired measurements
+### Paired measurements
 
 Rates are median successful commands per second over seven trials of each server. Ratios divide the two medians. The final column gives the range of individual paired ratios, which shows variation hidden by the median. All replies were checked against the expected bytes during timing.
 
