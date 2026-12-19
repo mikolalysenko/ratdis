@@ -15,7 +15,7 @@ from Rattle.ratdis.specs.Batch use fresh_flags, test_flag, set_flag
 from Rattle.ratdis.crate.needs use net-absent-returns-goal, net-mark-returns-goal
 from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
 from Rattle.ratdis.specs.Multiplex use Register
-from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag, host_bound
+from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag, host_bound, host_added, localhost, Advertised
 from Rattle.ratdis.specs.Partition use disjoint as disjoint_owners
 from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-init-goal,
     net-gather-io-loop-j-preserved-goal
@@ -147,6 +147,7 @@ from Rattle.ratdis.crate.needs use kv-apply-returns-clause-valid-goal, kv-apply-
 from Rattle.ratdis.specs.Store use lookup
 from Rattle.ratdis.specs.Hash use bucket
 from native.List use get_or, get_elem?-eq-get_or
+from Rattle.ratdis.crate.needs use options-loop-name-preserved-goal, options-loop-hosts-preserved-goal
 from Rattle.ratdis.crate.needs use advertised-returns-clause-exact-goal, cluster-impl-Topology-new-loop-i-preserved-goal,
     cluster-impl-Topology-redirect-returns-clause-append-goal,
     cluster-padding-returns-clause-exact-goal,
@@ -563,6 +564,20 @@ advertised-returns-clause-exact known =
     let text = known.args.text.now in
     let same : known.new.result ≡ text = grind only (known.as_bytes.ensures.same, known.new.ensures.value) in
     (same, grind only (same, host_bound text ip ok), (ip, grind only (same, ok)))
+
+pub options-loop-name-preserved {𝓁} : options-loop-name-preserved-goal {𝓁}
+options-loop-name-preserved known =
+    let value = known.in_ok-advertised.field-0 in
+    let valid : (ip : ℕ) × Advertised value ip =
+        grind only (known.advertised.ensures.exact, known.in_ok-advertised.is) in
+    let next = host_added known.loop-name.hosts value known.loop-name.invariant valid in
+    grind only (next, known.push-then-not-is_empty.ensures.value)
+
+pub options-loop-hosts-preserved {𝓁} : options-loop-hosts-preserved-goal {𝓁}
+options-loop-hosts-preserved known =
+    let next = host_added known.loop-hosts.hosts [ 49, 50, 55, 46, 48, 46, 48, 46, 49 ]
+        known.loop-hosts.invariant (2130706433, localhost) in
+    grind only (next, known.push-else-not-is_empty.ensures.value, known.new-else-not-is_empty.ensures.value)
 
 pub cluster-impl-Topology-new-loop-i-preserved {𝓁} : cluster-impl-Topology-new-loop-i-preserved-goal {𝓁}
 cluster-impl-Topology-new-loop-i-preserved known =

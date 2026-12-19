@@ -1,11 +1,13 @@
 """Use separate addresses in an isolated Linux loopback range."""
 from contextlib import ExitStack
+from pathlib import Path
 import socket
+import tempfile
 import unittest
 
-from test_cluster import free_range, slot_keys
+from test_cluster import free_range, slot, slot_keys
 from test_release import cli
-from wire import Client, server
+from wire import Client, Error, server
 
 
 class Endpoints(unittest.TestCase):
@@ -46,6 +48,49 @@ class Endpoints(unittest.TestCase):
                 if i:
                     slot = (16384 * i + len(hosts) - 1) // len(hosts)
                     self.assertEqual(c.command("GET", keys[slot]), f"MOVED {slot} {host}:{base + i}".encode())
+
+    def test_moved_retry_uses_same_row_without_touching_source_log(self):
+        # Two owners share one IP. A stale client must still identify
+        # each destination unambiguously and retry at most once.
+        hosts = ["127.0.0.1", "127.100.200.100", "127.0.0.1"]
+        n = len(hosts)
+        base = free_range(n)
+        with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
+            owners = []
+            logs = []
+            for i, host in enumerate(hosts):
+                home = Path(root) / str(i)
+                home.mkdir(mode=0o700)
+                logs.append(home / "ratdis.wal")
+                stack.enter_context(server("--cluster", str(base), str(n), "--dir", home, "--init",
+                                           "--bind", host, "--advertise", hosts[0],
+                                           "--advertise", ",".join(hosts[1:]), host=host, port=base + i))
+                owners.append(stack.enter_context(Client(base + i, host)))
+
+            rows = owners[0].command("CLUSTER", "SLOTS")
+            self.assertEqual(len(rows), n)
+            self.assertEqual(len({r[2][2] for r in rows}), n)
+            for i, stale in enumerate(owners):
+                for j, target in enumerate(owners):
+                    if i == j:
+                        continue
+                    # Keep a binary hash tag while changing the key prefix.
+                    keys = (b"%d{\0%d}\xff" % (i, z) for z in range(256))
+                    key = next(k for k in keys if slot(k) * n // 16384 == j)
+                    s = slot(key)
+                    lo, hi, node = rows[j]
+                    self.assertTrue(lo <= s <= hi)
+                    self.assertEqual(node[:2], [hosts[j].encode(), base + j])
+                    expected = b"MOVED %d %s:%d" % (s, node[0], node[1])
+                    requests = [("SET", key, key, "NX"), ("GET", key), ("GETDEL", key), ("UNLINK", key)]
+                    before = logs[i].read_bytes()
+                    got = stale.pipeline([("CLUSTER", "KEYSLOT", key), ("CLUSTER", "SLOTS"), *requests])
+                    self.assertEqual(got[:2], [s, rows])
+                    for result in got[2:]:
+                        self.assertIsInstance(result, Error)
+                        self.assertEqual(result, expected)
+                    self.assertEqual(logs[i].read_bytes(), before)
+                    self.assertEqual(target.pipeline(requests), [b"OK", key, key, 0])
 
     def test_rejects_unusable_or_ambiguous_maps(self):
         cluster = ["--cluster", "6380", "2"]

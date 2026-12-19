@@ -79,6 +79,7 @@ fn natural(arg: String) -> Option<String> {
     Some(arg)
 }
 
+#[never_panics]
 fn address(text: &str) -> Option<Ipv4Addr>
     ensures { (ip : ℕ) → (result ≡ Some ip) ↔ specs.Advertised text.now ip }
 {
@@ -88,6 +89,7 @@ fn address(text: &str) -> Option<Ipv4Addr>
 
 // IPv4 parsing accepts exactly the canonical spelling. Preserve it
 // directly in the inline host table used for discovery and redirects.
+#[never_panics]
 fn advertised(text: &str) -> Option<Host>
     ensures exact {
         elim result [
@@ -120,6 +122,12 @@ struct Options {
 #[unconfined]
 fn options() -> Option<Options>
     ensures topology { elim result [ Some o ↦ specs.Configured o.topology | None ↦ ⊤ ] }
+    ensures routes {
+        elim result [
+            Some o ↦ (base : ℕ) × (hosts : List (List ℕ)) × specs.RouteTable o.topology o.port base hosts × specs.Hosts hosts
+          | None ↦ ⊤
+        ]
+    }
 {
     let mut args = std::env::args().skip(1);
     let mut port = None;
