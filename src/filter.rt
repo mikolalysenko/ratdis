@@ -1,0 +1,99 @@
+// One 16-lane control vector beside every bucket. The logical representation
+// remains a list of entries, just like the journal's physical row.
+#![dialect(Rust)]
+use crate::cache::{Entry, WAYS};
+use core::marker::Model;
+use core::simd::prelude::*;
+ghost { from native.Bits use test_bit };
+ghost { from native.List use get_elem?, get_or, take, drop };
+
+pub struct Bucket {
+    pub tags: [u8; WAYS],
+    pub cells: Vec<Entry>,
+    pub ghost indexed: { specs.Indexed cells tags },
+}
+
+impl Model for Bucket {
+    ghost Value = { List types.cache-Entry };
+    ghost Bucket = { λ tags cells. cells };
+}
+
+// Keep every expiring or cleared cell in the candidate set. It might be a
+// vacancy or an expired copy of this key, regardless of the query's tag.
+#[total]
+pub fn control(tag: u8, deadline: u64) -> u8
+    ensures { result ≡ specs.control_tag tag deadline }
+{
+    if deadline == u64::MAX { tag } else { 0 }
+}
+
+#[total]
+fn candidate(tags: [u8; WAYS], tag: u8) -> u64
+    ensures skipped {
+        (i : ℕ) → i < 16 → test_bit result i ≡ false →
+            (get_or tags i 0 ≢ 0) × (get_or tags i 0 ≢ tag)
+    }
+{
+    let row = u8x16::from_array(tags);
+    let maybe = row.simd_eq(u8x16::splat(tag)) | row.simd_eq(u8x16::splat(0));
+    maybe.to_bitmask()
+}
+
+// Bits beyond the current length describe unallocated lanes. Clamping
+// also handles an empty mask, whose trailing-zero count is 64.
+#[total]
+pub fn first(bits: u64, limit: usize) -> usize
+    requires { limit ≤ 16 }
+    ensures { specs.First bits limit result }
+{
+    (bits.trailing_zeros() as usize).min(limit)
+}
+
+// Clear precisely the bit we just examined. The next candidate must
+// be later, and none of the remaining candidates can be lost.
+#[total]
+pub fn advance(bits: u64, i: usize, limit: usize) -> (usize, u64)
+    requires { (limit ≤ 16) × specs.First bits limit i × (i < limit) }
+    ensures { specs.First result.1 limit result.0 }
+    ensures progress { (i < result.0) × ((j : ℕ) → i < j → test_bit result.1 j ≡ test_bit bits j) }
+{
+    let rest = bits & (bits - 1);
+    (first(rest, limit), rest)
+}
+
+impl Bucket {
+    #[total]
+    pub fn new() -> Self
+        ensures { result ≡ [] }
+    {
+        Self { tags: [0; WAYS], cells: Vec::new() }
+    }
+
+    #[total]
+    pub fn rows(&self) -> &[Entry]
+        ensures { result.now ≡ self.now }
+    {
+        &self.cells
+    }
+
+    #[total]
+    pub fn mask(&self, tag: u8, now: u64) -> u64
+        ensures skipped {
+            (j : ℕ) (e : types.cache-Entry) → j < 16 → get_elem? self.now j ≡ Some e →
+                test_bit result j ≡ false → (now < e.deadline) × (specs.fingerprint e.key ≢ tag)
+        }
+    {
+        // At the persistent sentinel every allocated cell has expired.
+        if now == u64::MAX { return 65535; }
+        candidate(self.tags, tag)
+    }
+
+    #[total]
+    pub fn remove(&mut self, i: usize)
+        requires { i < length self.old }
+        ensures { self.new ≡ take i self.old ++ drop (i + 1) self.old }
+    {
+        self.cells.remove(i);
+        self.tags.copy_within(i+1.., i);
+    }
+}

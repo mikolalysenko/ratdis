@@ -2,11 +2,13 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.crate.given use
-    cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-bucket-given, cluster-key_slot-given, command-positive-given,
+    cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
+from native.Bits use test_bit
+from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.specs use Verified, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, xmodem, fnv, crc_state
 from Prim.Native.Nat use ◌^◌
 from std.List use ◌++◌
@@ -28,7 +30,9 @@ delivery-send-io = record {
 abbrev pub policy-probe {𝓁} : policy-probe-given {𝓁, _}
 policy-probe = record {
   loop-i = λ now.
-    (now.i ≤ length now.entries.now) × (now.i ≤ 16)
+    First now.bits now.limit now.i
+    × ((j : ℕ) (e : cache-Entry) → now.i ≤ j → j < 16 → get_elem? now.entries.now j ≡ Some e →
+        test_bit now.bits j ≡ false → (now.now < e.deadline) × (e.key ≢ now.key.now))
     × ((now.free ≡ 16) ⊎ ((now.free < now.i) ×
         ((e : cache-Entry) → get_elem? now.entries.now now.free ≡ Some e → e.deadline ≤ now.now)))
     × (now.expired ≡ true → (e : cache-Entry) × get_elem? now.entries.now now.free ≡ Some e
@@ -92,8 +96,8 @@ cache-impl-Cache-new = record {
   loop-i-measure = λ now. 4096 - now.i;
 }
 
-abbrev pub cache-bucket {𝓁} : cache-bucket-given {𝓁, _}
-cache-bucket = record {
+abbrev pub cache-locate {𝓁} : cache-locate-given {𝓁, _}
+cache-locate = record {
   loop-i = λ now. (now.i ≤ length now.key.now) × (now.h ≡ fnv now.key.now now.i);
   loop-i-measure = λ now. length now.key - now.i;
 }

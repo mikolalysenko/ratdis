@@ -165,14 +165,14 @@ pub fn signature(count: u8, owner: u8) -> [u8; HEADER]
 // Discard only cells that are absent at this clock and every later one.
 // Iterate backwards so all retained entries keep their relative order.
 #[total]
-fn trim(entries: &mut Vec<cache::Entry>, now: u64)
+fn trim(entries: &mut crate::filter::Bucket, now: u64)
     ensures kept { entries.new ≡ specs.retain now entries.old }
     ensures length_bound { length entries.new ≤ length entries.old }
 {
-    let mut i = entries.len();
+    let mut i = entries.rows().len();
     while i > 0 {
         i -= 1;
-        if !policy::live(entries[i].deadline, now) { entries.remove(i); }
+        if !policy::live(entries.rows()[i].deadline, now) { entries.remove(i); }
     }
 }
 
@@ -484,7 +484,7 @@ impl Journal {
         if !self.reset(now) { return false; }
         let mut b = 0;
         while b < cache.buckets.len() {
-            if !self.pack(b, &cache.buckets[b]) { return false; }
+            if !self.pack(b, cache.buckets[b].rows()) { return false; }
             if self.pending.len() >= 65536 && !self.spill(fd) { return false; }
             b += 1;
         }
@@ -647,6 +647,7 @@ fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
 }
 
 struct Change<'a> {
+    loc: (usize, u8),
     cell: usize,
     key: &'a [u8],
     value: &'a [u8],
@@ -658,6 +659,12 @@ struct Change<'a> {
 // record may finish in the next window. It is never consumed here.
 #[total]
 fn inspect(bytes: &[u8], at: usize) -> Option<Change<'_>>
+    ensures location {
+        elim result [
+            Some x ↦ (x.loc.0 ≡ specs.bucket x.key.now) × (x.loc.1 ≡ specs.fingerprint x.key.now)
+          | None ↦ ⊤
+        ]
+    }
     ensures accepts {
         elim result [
             Some _ ↦ specs.passes at bytes.now ≡ true
@@ -701,14 +708,15 @@ fn inspect(bytes: &[u8], at: usize) -> Option<Change<'_>>
     prove! { head ≡ take 28 bytes.now };
     prove! { length key.now ≡ k };
     prove! { length value.now ≡ v };
-    Some(Change { cell, key, value, deadline, size })
+    Some(Change { loc: cache::locate(key), cell, key, value, deadline, size })
 }
 
 // Used on the recovery path only. The mutation and the cache update have
 // the same definition as the logical fold, including cleared entries.
 #[total]
 fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
-    key: &[u8], value: &[u8], deadline: u64) -> bool
+    key: &[u8], value: &[u8], deadline: u64, tag: u8) -> bool
+    requires fingerprint { tag ≡ specs.fingerprint key.now }
     ensures frame {
         (length cache.new.buckets ≡ length cache.old.buckets)
         × (cell ≡ 65536 → cache.new.buckets ≡ cache.old.buckets)
@@ -737,7 +745,7 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
     let b = cell / WAYS;
     let i = cell % WAYS;
     if cell > TIME || b >= cache.buckets.len() { return false; }
-    let entries = &cache.buckets[b];
+    let entries = cache.buckets[b].rows();
     if i > entries.len() { return false; }
     if deadline == 0 {
         if i == entries.len() || entries[i].deadline == 0 || !policy::same(entries[i].key.as_slice(), key) {
@@ -745,17 +753,18 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
         }
         policy::erase(&mut cache.buckets[b], i);
     } else {
-        policy::install(&mut cache.buckets[b], i, key, value, deadline);
+        policy::install(&mut cache.buckets[b], i, key, value, deadline, tag, false);
     }
     true
 }
 
 #[total]
 fn belongs(x: &Change<'_>, count: u8, owner: u8) -> bool
+    requires location { x.now.loc.0 ≡ specs.bucket x.now.key.now }
     ensures correct { result ≡ true → specs.Assigned count owner x.now.cell x.now.key.now }
 {
     if owner >= count { return false; }
-    x.cell == TIME || (cache::bucket(x.key) == x.cell / WAYS &&
+    x.cell == TIME || (x.loc.0 == x.cell / WAYS &&
         (count <= 1 || policy::owner(crate::cluster::key_slot(x.key), count) == owner))
 }
 
@@ -783,7 +792,7 @@ fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u8
     let mut pos = 0;
     loop {
         let x = inspect(&bytes[pos..], at + pos)?;
-        if !belongs(&x, count, owner) || !restore(cache, floor, x.cell, x.key, x.value, x.deadline) {
+        if !belongs(&x, count, owner) || !restore(cache, floor, x.cell, x.key, x.value, x.deadline, x.loc.1) {
             return None;
         }
         pos += x.size;
@@ -798,6 +807,7 @@ fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u8
 // A rejected batch is rolled back from the unchanged durable prefix.
 #[total]
 fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
+    requires fingerprint { x.now.loc.1 ≡ specs.fingerprint x.now.key.now }
     ensures step {
         let r : specs.Mutation = record {
             cell = x.now.cell; key = x.now.key.now; value = x.now.value.now; deadline = x.now.deadline
@@ -816,12 +826,12 @@ fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
     let i = x.cell % WAYS;
     if x.cell != TIME {
         if b >= cache.buckets.len() { return false; }
-        let entries = &cache.buckets[b];
+        let entries = cache.buckets[b].rows();
         if i < entries.len() && entries[i].deadline > *floor && !policy::same(&entries[i].key, x.key) {
             return false;
         }
     }
-    if !restore(cache, floor, x.cell, x.key, x.value, x.deadline) { return false; }
+    if !restore(cache, floor, x.cell, x.key, x.value, x.deadline, x.loc.1) { return false; }
     x.cell == TIME || cache.valid_at(b)
 }
 
