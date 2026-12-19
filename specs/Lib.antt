@@ -134,6 +134,7 @@ pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod VoteInstall
 pub from VoteInstall use PublishingVote, PublishedVote
 pub mod AppendLink
+pub mod ConfirmedTurn
 pub mod GrantLink
 pub mod Origin
 pub mod VoterStep
