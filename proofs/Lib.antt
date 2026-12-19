@@ -393,6 +393,7 @@ short_four n lo hi =
 
 pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc, short_one, short_two, short_three, short_four)
 pub ruleset view-integer-default_tactic = (default_tactic, append_assoc)
+pub ruleset client-integer-default_tactic = (default_tactic, append_assoc)
 
 pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
 resp-decimal-returns-clause-exact known =

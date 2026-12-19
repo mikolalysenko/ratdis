@@ -241,8 +241,7 @@ impl Store {
         let action = match plan(request, now) {
             Plan::Reply(bytes) => { out.extend_from_slice(bytes); return; }
             Plan::Control => {
-                let reply = session.control(request, &self.topology, &self.journal);
-                out.extend_from_slice(&reply);
+                session.control(request, &self.topology, &self.journal, out);
                 return;
             }
             Plan::Data(q) => q,
