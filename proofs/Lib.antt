@@ -461,9 +461,9 @@ resp-common-returns known =
 
 pub resp-parse-returns-in-Some-clause-complete {𝓁} : resp-parse-returns-in-Some-clause-complete-goal {𝓁}
 resp-parse-returns-in-Some-clause-complete known tail x valid =
-    let f = known.in-Some.field-0 in
+    let f = known.args.out.new in
     let got = agreement known.args.bytes.now f.args f.count f.used
-        (grind only (known.common.ensures.value, known.in-Some.is)) tail x valid in
+        (grind only (known.common.ensures.value, known.in-Some.is, known.end-out)) tail x valid in
     (sym got.0, got.1 ∙ ap x.pos (sym got.0), λ j r h same. got.2 j r (omega only (got.0, h)) same)
 
 pub resp-parse-returns-in_err-count-clause-complete {𝓁} : resp-parse-returns-in_err-count-clause-complete-goal {𝓁}
@@ -529,7 +529,7 @@ pub net-consume-returns-then-deferred-clause-serial {𝓁} : ⦃the-string-Strin
 net-consume-returns-then-deferred-clause-serial _ known =
     let cur = known.loop-pos in
     let args = known.args in
-    let f = known.in-Ok.field-0 in
+    let f = known.borrow-parse.new in
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let effect = map_effect f args.now cur.store cur.session cur.out
@@ -544,7 +544,7 @@ net-consume-loop-pos-preserved _ known =
     let cur = known.loop-pos in
     let args = known.args in
     let step = known.execute.ensures in
-    let f = known.in-Ok.field-0 in
+    let f = known.borrow-parse.new in
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out

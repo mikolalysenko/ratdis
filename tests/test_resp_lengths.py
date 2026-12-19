@@ -43,6 +43,23 @@ class Lengths(unittest.TestCase):
                         self.assertEqual(reply(self.client.file), value)
                         self.assertEqual(witness.command("DEL", key), 1)
 
+    def test_pipeline_switches_between_short_and_full_frames(self):
+        # Exercise the shared frame with all seven slots populated, two
+        # short requests, then a partial seven-argument replacement.
+        key = b"slot\0\r\n"
+        old, new = b"first\x00", frame("DEL", key) + b"\xff"
+        prefix = frame("SET", key, old, "PX", 3600000, "GET", "NX") + frame("GET", key) + frame("PING")
+        change = frame("SET", key, new, "XX", "GET", "PX", 3600000)
+        suffix = frame("GET", key) + frame("SET", key, b"") + frame("DEL", key)
+        with Client(self.port) as witness:
+            for cut in range(1, len(change)):
+                with self.subTest(cut=cut):
+                    self.client.sock.sendall(prefix + change[:cut])
+                    self.assertEqual([reply(self.client.file) for _ in range(3)], [None, old, b"PONG"])
+                    self.assertEqual(witness.command("GET", key), old)
+                    self.client.sock.sendall(change[cut:] + suffix)
+                    self.assertEqual([reply(self.client.file) for _ in range(4)], [old, new, b"OK", 1])
+
     def test_malformed_length_stops_the_pipeline(self):
         for digits in (b"00", b"01", b"001", b"0001", b"00001", b"+1", b"-0",
                        b"1:", b"12/", b"123@", b"1\x00", b"12\x80", b"123\xff"):
