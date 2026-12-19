@@ -1,0 +1,99 @@
+-- SipHash-2-4 (Aumasson & Bernstein, 2012) keyed 64-bit PRF specification.
+-- Pure mathematical definition over 64-bit modular arithmetic, zero heap,
+-- matching the official reference C implementation and test vectors.
+from Prim.Native.Nat use ℕ, zero, suc, bit_xor, bit_and, bit_or, max, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from Rattle.ratdis.types use siphash-State
+from native.Bool use eqb, leb
+from native.List use length, get_or
+from std.Bool use cond
+from std.List use List
+
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % 18446744073709551616
+
+abbrev pub rotl64 : ℕ → ℕ → ℕ
+rotl64 x n =
+    cond (eqb n 13) (bit_or (x * 8192 % 18446744073709551616) (x / 2251799813685248))
+        (cond (eqb n 16) (bit_or (x * 65536 % 18446744073709551616) (x / 281474976710656))
+            (cond (eqb n 17) (bit_or (x * 131072 % 18446744073709551616) (x / 140737488355328))
+                (cond (eqb n 21) (bit_or (x * 2097152 % 18446744073709551616) (x / 8796093022208))
+                    (bit_or (x * 4294967296 % 18446744073709551616) (x / 4294967296)))))
+
+abbrev pub sip_round : siphash-State → siphash-State
+sip_round s =
+    let v0_1 = add64 s.v0 s.v1 in
+    let v1_1 = bit_xor (rotl64 s.v1 13) v0_1 in
+    let v0_2 = rotl64 v0_1 32 in
+    let v2_1 = add64 s.v2 s.v3 in
+    let v3_1 = bit_xor (rotl64 s.v3 16) v2_1 in
+    let v0_3 = add64 v0_2 v3_1 in
+    let v3_2 = bit_xor (rotl64 v3_1 21) v0_3 in
+    let v2_2 = add64 v2_1 v1_1 in
+    let v1_2 = bit_xor (rotl64 v1_1 17) v2_2 in
+    let v2_3 = rotl64 v2_2 32 in
+    record { v0 = v0_3; v1 = v1_2; v2 = v2_3; v3 = v3_2 }
+
+abbrev pub sip_init : ℕ → ℕ → siphash-State
+sip_init k0 k1 = record {
+    v0 = bit_xor k0 8317987319222330741;
+    v1 = bit_xor k1 7237128888997146477;
+    v2 = bit_xor k0 7816392313619706465;
+    v3 = bit_xor k1 8387220255154660723
+}
+
+abbrev pub absorb_word : siphash-State → ℕ → siphash-State
+absorb_word s m =
+    let s1 : siphash-State = record { v0 = s.v0; v1 = s.v1; v2 = s.v2; v3 = bit_xor s.v3 m } in
+    let s2 = sip_round (sip_round s1) in
+    record { v0 = bit_xor s2.v0 m; v1 = s2.v1; v2 = s2.v2; v3 = s2.v3 }
+
+abbrev pub word64 : List ℕ → ℕ → ℕ
+word64 bytes at =
+    bit_or (get_or bytes at 0)
+        (bit_or (get_or bytes (at + 1) 0 * 256)
+            (bit_or (get_or bytes (at + 2) 0 * 65536)
+                (bit_or (get_or bytes (at + 3) 0 * 16777216)
+                    (bit_or (get_or bytes (at + 4) 0 * 4294967296)
+                        (bit_or (get_or bytes (at + 5) 0 * 1099511627776)
+                            (bit_or (get_or bytes (at + 6) 0 * 281474976710656)
+                                (get_or bytes (at + 7) 0 * 72057594037927936)))))))
+
+abbrev pub absorb_blocks : siphash-State → List ℕ → ℕ → siphash-State
+absorb_blocks s _ zero = s
+absorb_blocks s bytes (suc n) =
+    absorb_word (absorb_blocks s bytes n) (word64 bytes (n * 8))
+
+abbrev pub tail_word : List ℕ → ℕ → ℕ
+tail_word bytes start =
+    let rem = length bytes - start in
+    let b0 = length bytes % 256 * 72057594037927936 in
+    let b1 = cond (leb 7 rem) (bit_or b0 (get_or bytes (start + 6) 0 * 281474976710656)) b0 in
+    let b2 = cond (leb 6 rem) (bit_or b1 (get_or bytes (start + 5) 0 * 1099511627776)) b1 in
+    let b3 = cond (leb 5 rem) (bit_or b2 (get_or bytes (start + 4) 0 * 4294967296)) b2 in
+    let b4 = cond (leb 4 rem) (bit_or b3 (get_or bytes (start + 3) 0 * 16777216)) b3 in
+    let b5 = cond (leb 3 rem) (bit_or b4 (get_or bytes (start + 2) 0 * 65536)) b4 in
+    let b6 = cond (leb 2 rem) (bit_or b5 (get_or bytes (start + 1) 0 * 256)) b5 in
+    cond (leb 1 rem) (bit_or b6 (get_or bytes start 0)) b6
+
+abbrev pub sip_finalize : siphash-State → ℕ
+sip_finalize s =
+    let s1 : siphash-State = record { v0 = s.v0; v1 = s.v1; v2 = bit_xor s.v2 255; v3 = s.v3 } in
+    let s2 = sip_round (sip_round (sip_round (sip_round s1))) in
+    bit_xor (bit_xor (bit_xor s2.v0 s2.v1) s2.v2) s2.v3
+
+abbrev pub siphash24 : ℕ → ℕ → List ℕ → ℕ
+siphash24 k0 k1 bytes =
+    let blocks = length bytes / 8 in
+    let s1 = absorb_blocks (sip_init k0 k1) bytes blocks in
+    let s2 = absorb_word s1 (tail_word bytes (blocks * 8)) in
+    sip_finalize s2
+
+abbrev pub sip_bucket : ℕ → ℕ → List ℕ → ℕ
+sip_bucket k0 k1 key =
+    let h = siphash24 k0 k1 key in
+    bit_and (bit_xor h (h / 4294967296)) 4095
+
+abbrev pub sip_fingerprint : ℕ → ℕ → List ℕ → ℕ
+sip_fingerprint k0 k1 key =
+    let h = siphash24 k0 k1 key in
+    max ((bit_xor h (h / 4294967296) / 65536) % 256) 1

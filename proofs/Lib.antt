@@ -343,6 +343,7 @@ pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
 
 pub ruleset prefix-impl-Prefix-digest-default_tactic = (default_tactic, same_bytes)
 pub ruleset prefix-impl-Prefix-hash-default_tactic = (default_tactic, length-take, state_at)
+pub ruleset siphash-load_tail-default_tactic = (default_tactic, get_elem?-eq-get_or)
 
 pub ruleset policy-same-default_tactic = (default_tactic, same_bytes)
 

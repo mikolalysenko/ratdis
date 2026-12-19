@@ -27,6 +27,7 @@ allowances = [
   ("reshape::measure", allocations),
   ("cache", allocations),
   ("prefix", allocations),
+  ("siphash", allocations),
   ("clock", calls_named [ "clock_gettime" ]),
   ("clock::decode", allocations),
   ("checksum", allocations),

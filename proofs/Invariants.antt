@@ -21,6 +21,7 @@ from Rattle.ratdis.specs.Routing use Formatting, Hosts
 from Rattle.ratdis.crate.given use options-given
 from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
+    siphash-siphash24-given, siphash-check_vectors-given, parse_hex_u64-given, parse_hex_bytes-given,
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
     setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
@@ -31,8 +32,8 @@ from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.crate.given use filter-refresh-given
 from Rattle.ratdis.specs.Filter use Tracked
-from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state
-from Prim.Native.Nat use ◌^◌, ◌/◌
+from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init
+from Prim.Native.Nat use ◌^◌, ◌/◌, ◌%◌
 from std.List use ◌++◌
 from std.Bool use cond
 from native.Bool use ltb
@@ -640,4 +641,32 @@ auth-impl-Hasher-finalize = record {
   loop-i-measure = λ now. 64 - now.i;
   loop-j = λ now. (now.j ≤ 8) × (length now.out ≡ 32);
   loop-j-measure = λ now. 8 - now.j;
+}
+
+abbrev pub siphash-siphash24 {𝓁} : siphash-siphash24-given {𝓁, _}
+siphash-siphash24 = record {
+  loop-i = λ now.
+    (now.i ≤ now.blocks)
+    × (now.v ≡ absorb_blocks (sip_init now.k0 now.k1) now.msg.now now.i);
+  loop-i-measure = λ now. now.blocks - now.i;
+}
+
+abbrev pub siphash-check_vectors {𝓁} : siphash-check_vectors-given {𝓁, _}
+siphash-check_vectors = record {
+  loop-i = λ now. (now.i ≤ 64) × (length now.buf ≡ 64);
+  loop-i-measure = λ now. 64 - now.i;
+  loop-n = λ now. (now.n ≤ 64) × (length now.buf ≡ 64);
+  loop-n-measure = λ now. 64 - now.n;
+}
+
+abbrev pub parse_hex_u64 {𝓁} : parse_hex_u64-given {𝓁, _}
+parse_hex_u64 = record {
+  loop-i = λ now. now.i ≤ 16;
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub parse_hex_bytes {𝓁} : parse_hex_bytes-given {𝓁, _}
+parse_hex_bytes = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now) × (now.i % 2 ≡ 0);
+  loop-i-measure = λ now. length now.bytes - now.i;
 }

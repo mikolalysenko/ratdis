@@ -28,6 +28,7 @@ mod replicate;
 mod replication;
 mod reshape;
 mod resp;
+mod siphash;
 mod promote;
 mod resume;
 mod review;
@@ -51,6 +52,7 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
        ratdis --split SOURCE OWNER COUNT CHILD0 CHILD1 [CHILD...]
        ratdis --reshape-check OLD NEW CHILD SOURCE0 [SOURCE1]
        ratdis --reshape OLD NEW CHILD SOURCE0 [SOURCE1] DEST
+       ratdis --hash-check [K0_HEX K1_HEX MSG_HEX]
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
@@ -240,10 +242,75 @@ fn options() -> Option<Options>
         clients: clients.unwrap_or(128), compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }
 
+#[total]
+fn hex_nibble(b: u8) -> Option<u8>
+    ensures bound { elim result [ Some v ↦ v < 16 | None ↦ ⊤ ] }
+{
+    if b >= b'0' && b <= b'9' { Some(b - b'0') }
+    else if b >= b'a' && b <= b'f' { Some(b - b'a' + 10) }
+    else if b >= b'A' && b <= b'F' { Some(b - b'A' + 10) }
+    else { None }
+}
+
+#[total]
+fn parse_hex_u64(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 16 { return None; }
+    let mut out = 0u64;
+    let mut i = 0usize;
+    while i < 16 {
+        let hi = hex_nibble(bytes[i])?;
+        out = (out << 4) | hi as u64;
+        i += 1;
+    }
+    Some(out)
+}
+
+#[total]
+fn parse_hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.len() > 2048 || bytes.len() % 2 != 0 { return None; }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let hi = hex_nibble(bytes[i])?;
+        let lo = hex_nibble(bytes[i + 1])?;
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    Some(out)
+}
+
+#[unconfined]
+fn hash_check(args: &[String]) -> io::Result<()> {
+    if args.is_empty() {
+        if !siphash::check_vectors() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "siphash self-check failed"));
+        }
+        return writeln!(io::stdout(), "ratdis: siphash OK (64 vectors)");
+    }
+    if args.len() != 3 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let Some(k0) = parse_hex_u64(args[0].as_str()) else { return Err(io::ErrorKind::InvalidInput.into()); };
+    let Some(k1) = parse_hex_u64(args[1].as_str()) else { return Err(io::ErrorKind::InvalidInput.into()); };
+    let Some(msg) = parse_hex_bytes(args[2].as_str()) else { return Err(io::ErrorKind::InvalidInput.into()); };
+    let digest = siphash::siphash24(k0, k1, &msg);
+    writeln!(io::stdout(), "{digest}")
+}
+
 #[unconfined]
 fn run() -> io::Result<()> {
     let mut flags = std::env::args().skip(1);
     if let Some(first) = flags.next() {
+        if first == "--hash-check" {
+            let mut args = Vec::new();
+            for arg in flags {
+                if args.len() == 4 { return Err(io::ErrorKind::InvalidInput.into()); }
+                args.push(arg);
+            }
+            return hash_check(&args);
+        }
         if first == "--split" {
             let mut args = Vec::new();
             for arg in flags {
