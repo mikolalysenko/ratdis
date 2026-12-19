@@ -20,7 +20,7 @@ Settled log = elim log [ None ↦ ⊤ | Some j ↦ length j.pending ≡ 0 ]
 
 abbrev pub Parsed : List ℕ → resp-Frame → Type 0
 Parsed bytes f =
-    (1 ≤ f.count) × (f.count ≤ 5) × (4 + 6 * f.count ≤ f.used)
+    (1 ≤ f.count) × (f.count ≤ 7) × (4 + 6 * f.count ≤ f.used)
     × (f.used ≤ length bytes) × (f.used ≤ 8192)
     × Prefix bytes f.count (take f.count f.args) f.count f.used
 

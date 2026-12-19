@@ -213,6 +213,27 @@ class Group(unittest.TestCase):
             self.assertIsNone(c.command("GET", "k"))
             self.assertEqual(self.position(1)[2], before + 28)
 
+    def test_conditional_set_reuses_deadline_on_new_majority(self):
+        with self.leader() as (port, p), Client(port) as c:
+            self.assertEqual(c.command("SET", "k", "first", "PX", 600000, "NX"), b"OK")
+            deadline = c.command("PEXPIRETIME", "k")
+            self.assertEqual(c.pipeline([("SET", "k", "no", "NX", "GET"),
+                                         ("SET", "k", "kept", "GET", "XX", "KEEPTTL"),
+                                         ("PEXPIRETIME", "k")]), [b"first", b"first", deadline])
+            self.kill(1)
+            self.kill(2)
+            try:
+                c.sock.sendall(frame("SET", "k", "no", "NX", "GET") + frame("GET", "k"))
+                self.assertEqual(c.file.read(1), b"")
+            except (ConnectionResetError, BrokenPipeError):
+                pass
+            self.assertGreater(p.wait(timeout=5), 0)
+        self.kill(0)
+        self.start(1)
+        self.start(2)
+        with self.leader(d=self.directory()) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("GET", "k"), ("PEXPIRETIME", "k")]), [b"kept", deadline])
+
     def test_getdel_needs_a_majority_and_survives_handoff(self):
         with self.leader() as (port, p), Client(port) as c:
             self.assertEqual(c.pipeline([("SET", "k", "value"), ("SET", "remove", "other", "EX", 600),

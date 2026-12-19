@@ -19,6 +19,12 @@ class Capacity(unittest.TestCase):
                 ("GET", "k"), ("SET", "k", "wrong"), ("SET", "x", "new"),
                 ("DEL", "k"), ("GETDEL", "k"), ("UNLINK", "k"), ("DEL", "x"), ("GETDEL", "x"),
                 ("GET", "k"), ("GET", "x"), ("STRLEN", "k"), ("TTL", "k"), ("PING",)])
+            conditional = c.pipeline([("SET", "k", "no", "NX"), ("SET", "k", "no", "NX", "GET"),
+                                      ("SET", "x", "no", "XX"), ("SET", "k", "no", "XX", "GET"),
+                                      ("GET", "k")])
+        self.assertEqual(conditional[:3], [None, LAST, None])
+        self.assertIsInstance(conditional[3], Error)
+        self.assertEqual(conditional[3:], [b"OOM journal full", LAST])
         self.assertEqual(result[0], LAST)
         self.assertEqual(result[6:], [0, None, LAST, None, len(LAST), -1, b"PONG"])
         for answer in result[1:6]:

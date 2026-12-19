@@ -1,0 +1,66 @@
+-- The abstract tail consumes one bulk string at a time, independently
+-- of the parser. Only the last operand of a repeated expiry unit counts.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use setopt-Flags as Flags, setopt-Tail as Tail, resp-Frame
+from Rattle.ratdis.specs.Request use Positive, decimal
+from Rattle.ratdis.specs.Store use same_key
+from Rattle.core.specs.Text.Str use in_lowercase
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use get_or, length
+from native.Bool use eqb, leb, ltb
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, true, false, ◌||◌
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+abbrev pub plain_flags : Flags
+plain_flags = record { nx = false; xx = false; get = false; keep = false }
+
+abbrev pub arg : resp-Frame → ℕ → List ℕ
+arg f i = (get_or f.args i record { now = [] }).now
+
+abbrev pub set_token : Tail → List ℕ → ℕ → Option Tail
+set_token s text i =
+    let x = in_lowercase text in
+    let f = s.flags in
+    let update : Flags → Option Tail = λ flags. Some record {
+        flags = flags; seconds = s.seconds; millis = s.millis; index = s.index } in
+    let nx : Flags = record { nx = true; xx = f.xx; get = f.get; keep = f.keep } in
+    let xx : Flags = record { nx = f.nx; xx = true; get = f.get; keep = f.keep } in
+    let get : Flags = record { nx = f.nx; xx = f.xx; get = true; keep = f.keep } in
+    let keep : Flags = record { nx = f.nx; xx = f.xx; get = f.get; keep = true } in
+    let ex : Tail = record { flags = f; seconds = true; millis = s.millis; index = i + 1 } in
+    let px : Tail = record { flags = f; seconds = s.seconds; millis = true; index = i + 1 } in
+    cond (eqb s.index i) (Some s)
+      (cond (same_key x [ 110, 120 ]) (cond f.xx None (update nx))
+      (cond (same_key x [ 120, 120 ]) (cond f.nx None (update xx))
+      (cond (same_key x [ 103, 101, 116 ]) (update get)
+      (cond (same_key x [ 107, 101, 101, 112, 116, 116, 108 ]) (cond (s.seconds || s.millis) None (update keep))
+      (cond (same_key x [ 101, 120 ]) (cond (f.keep || s.millis) None (Some ex))
+      (cond (same_key x [ 112, 120 ]) (cond (f.keep || s.seconds) None (Some px)) None))))))
+
+abbrev pub scanned_options : resp-Frame → ℕ → Option Tail
+scanned_options _ zero = Some record { flags = plain_flags; seconds = false; millis = false; index = 0 }
+scanned_options f (suc n) =
+    elim (scanned_options f n) [ None ↦ None | Some s ↦ set_token s (arg f (3 + n)) (3 + n) ]
+
+abbrev pub set_tail : resp-Frame → Option Tail
+set_tail f = cond (leb f.count 7)
+    (elim (scanned_options f (f.count - 3)) [
+        None ↦ None | Some s ↦ cond (ltb s.index f.count) (Some s) None
+    ]) None
+
+abbrev pub Lease : resp-Frame → ℕ → Tail → ℕ → Type 0
+Lease f now s end =
+    let ttl = arg f s.index in
+    let n = decimal ttl 0 (length ttl) in
+    (0 < s.index) × Positive ttl × (end ≤ 9223372036854775807)
+    × (end ≡ now + cond s.seconds (n * 1000) n)
+
+abbrev pub SetOptions : resp-Frame → ℕ → Flags → ℕ → Type 0
+SetOptions f now flags end =
+    (3 ≤ f.count) × elim (set_tail f) [
+        None ↦ ⊥
+      | Some s ↦ (flags ≡ s.flags)
+          × (((s.index ≡ 0) × (end ≡ 18446744073709551615)) ⊎ Lease f now s end)
+    ]

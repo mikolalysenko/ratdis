@@ -154,7 +154,7 @@ class Cache(unittest.TestCase):
     def test_rejected_commands_preserve_state_and_alignment(self):
         key = b"k" * 512
         self.assertEqual(self.c.command("SET", key, "old"), b"OK")
-        invalid = [("SET", key), ("SET", key, "v", "NX"),
+        invalid = [("SET", key), ("SET", key, "v", "NXX"),
                    ("SET", key, "v", "KEEPTTL", "1"), ("GET", key, "extra"),
                    ("DEL", key, key), ("unknown",), ("SET", key, b"x" * 4097),
                    ("SET", key + b"!", b"v"), ("GET", key + b"!")]
@@ -187,7 +187,7 @@ class Cache(unittest.TestCase):
             self.assertEqual(self.c.command("GET", "k"), b"preserved")
 
     def test_malformed_closes_only_that_peer(self):
-        bad = [b"GET k\r\n", b"*0\r\n", b"*6\r\n", b"*-1\r\n",
+        bad = [b"GET k\r\n", b"*0\r\n", b"*8\r\n", b"*-1\r\n",
                b"*1\r\n$99999999999999\r\n", b"*1\r\n$8192\r\n",
                b"*01\r\n", b"*1\r\n$-1\r\n", b"*1\r\n$4\r\nPING\n\n",
                b"*1\r\n$X\r\n", b"*1\r\n$\r\n", b"*1\r\n$01\r\nx\r\n"]

@@ -2,7 +2,7 @@
 // RESP2 requests are arrays of bulk strings. A frame borrows its input until
 // dispatch finishes, so pipelining does not allocate one object per argument.
 pub const INPUT: usize = 8192;
-const ARGS: usize = 5;
+const ARGS: usize = 7;
 
 pub struct Frame<'a> {
     pub args: [&'a [u8]; ARGS],
@@ -112,17 +112,17 @@ fn common(bytes: &[u8]) -> Option<Frame<'_>>
     let (key, mid) = payload(bytes, 13)?;
     let empty: &[u8] = b"";
     if count == 2 {
-        return Some(Frame { args: [name, key, empty, empty, empty], count: 2, used: mid });
+        return Some(Frame { args: [name, key, empty, empty, empty, empty, empty], count: 2, used: mid });
     }
     let (value, end) = payload(bytes, mid)?;
-    Some(Frame { args: [name, key, value, empty, empty], count: 3, used: end })
+    Some(Frame { args: [name, key, value, empty, empty, empty, empty], count: 3, used: end })
 }
 
 #[total]
 pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
     ensures {
         elim result [
-            Ok frame ↦ (1 ≤ frame.count) × (frame.count ≤ 5)
+            Ok frame ↦ (1 ≤ frame.count) × (frame.count ≤ 7)
                 × (4 + 6 * frame.count ≤ frame.used)
                 × (frame.used ≤ length bytes.now) × (frame.used ≤ 8192)
                 × specs.Sizes frame.args frame.count frame.used

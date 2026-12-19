@@ -18,13 +18,13 @@ ratdis [--bind IP] [--port PORT] [--idle-seconds N] [--max-clients N]
 
 ### Wire behavior
 
-Accept arrays of 1–5 non-null bulk strings. Use canonical, unsigned decimal lengths and exact CRLF delimiters. Match command and option names case-insensitively in ASCII. Empty keys, empty values, embedded NULs and CRLF in payloads are valid. Requests can span reads. Replies to pipelined commands preserve order.
+Accept arrays of 1–7 non-null bulk strings. Use canonical, unsigned decimal lengths and exact CRLF delimiters. Match command and option names case-insensitively in ASCII. Empty keys, empty values, embedded NULs and CRLF in payloads are valid. Requests can span reads. Replies to pipelined commands preserve order.
 
 | Request | Success | Other result |
 | --- | --- | --- |
 | `PING` or `PING message` | `+PONG` or bulk echo | Wrong arity gives an error |
 | `GET key` | Bulk string | Missing or expired gives `$-1` in RESP2 and `_` in RESP3 |
-| `SET key value [EX seconds \| PX milliseconds]` | `+OK`, replacing the old value and TTL | Invalid TTL, syntax or capacity gives an error without mutation |
+| `SET key value [NX \| XX] [GET] [EX seconds \| PX milliseconds \| KEEPTTL]` | `+OK` or the prior value with GET | A failed predicate returns null or the prior value with GET. Invalid TTL, syntax or capacity gives an error without changing the binding. |
 | `GETDEL key` | Remove and return the old bulk string | Same null as GET when absent or expired |
 | `DEL key` or `UNLINK key` | `:1` when a live key was removed | `:0` when absent or expired |
 | `EXISTS key` | `:1` when live | `:0` when absent or expired |
@@ -33,6 +33,10 @@ Accept arrays of 1–5 non-null bulk strings. Use canonical, unsigned decimal le
 | `TTL key` or `PTTL key` | Remaining seconds or milliseconds | `:-1` when persistent, `:-2` when absent or expired |
 | `EXPIRETIME key` or `PEXPIRETIME key` | Unix deadline in seconds or milliseconds | Same sentinels as TTL |
 | `CLUSTER SLOTS` | Static range and primary endpoint per shard | Disabled on a standalone server |
+
+[SET](https://redis.io/docs/latest/commands/set/) accepts the options above in any order within the frame limit. NX requires absence, XX requires a live key and KEEPTTL preserves a live key’s exact deadline. With GET, both a successful write and a failed predicate return the pre-operation string or null. A missing key created with KEEPTTL has no expiry. Conflicting conditions or expiry units are syntax errors. If a unit repeats, the last duration wins. An expiry observation can require a journal clock record even if a predicate fails. A full journal may prevent the observation. No old value is returned on a capacity or commit failure.
+
+Command and option keywords must match in full. In particular Ratdis rejects an option containing a NUL even when Redis 8.12.2 would recognize the prefix. NUL bytes in keys and values retain their usual binary meaning. Unsupported SET conditions and absolute deadline options are outside this subset.
 
 The four time queries follow [Redis 8.12.2 rounding](https://github.com/redis/redis/blob/8.12.2/src/expire.c#L805-L844). Seconds round to the nearest second with ties up. A live key can have a TTL of zero. The P variants keep the exact milliseconds at the sampled logical time. Expiry observations use the same durable clock rule as GET.
 

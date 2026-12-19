@@ -1,0 +1,113 @@
+// Redis accepts the options in any order. Scan the entire tail before
+// converting a TTL. A later option may conflict or replace its argument.
+#![dialect(Rust)]
+use crate::command::{self, BAD, INTEGER, INVALID_TTL};
+use crate::resp::Frame;
+
+#[derive(Clone, Copy)]
+pub struct Flags {
+    pub nx: bool,
+    pub xx: bool,
+    pub get: bool,
+    pub keep: bool,
+}
+
+#[inline]
+#[total]
+pub fn plain() -> Flags
+    ensures { result ≡ specs.plain_flags }
+{
+    Flags { nx: false, xx: false, get: false, keep: false }
+}
+
+#[derive(Clone, Copy)]
+pub struct Tail {
+    pub flags: Flags,
+    pub seconds: bool,
+    pub millis: bool,
+    pub index: usize,
+}
+
+#[inline]
+#[total]
+fn keyword(text: &[u8], name: &[u8]) -> bool
+    ensures { result ≡ specs.same_key (specs.fold text.now) (specs.fold name.now) }
+{
+    command::word(text, name)
+}
+
+#[total]
+fn step(mut state: Tail, item: &[u8], i: usize) -> Option<Tail>
+    requires { i < 7 }
+    ensures { result ≡ specs.set_token state item.now i }
+{
+    // The operand following EX/PX is data even if it looks like a flag.
+    if state.index == i { return Some(state); }
+    if keyword(item, b"NX") {
+        if state.flags.xx { return None; }
+        state.flags.nx = true;
+    } else if keyword(item, b"XX") {
+        if state.flags.nx { return None; }
+        state.flags.xx = true;
+    } else if keyword(item, b"GET") {
+        state.flags.get = true;
+    } else if keyword(item, b"KEEPTTL") {
+        if state.seconds || state.millis { return None; }
+        state.flags.keep = true;
+    } else if keyword(item, b"EX") {
+        if state.flags.keep || state.millis { return None; }
+        state.seconds = true;
+        state.index = i + 1;
+    } else if keyword(item, b"PX") {
+        if state.flags.keep || state.seconds { return None; }
+        state.millis = true;
+        state.index = i + 1;
+    } else { return None; }
+    Some(state)
+}
+
+#[total]
+fn parse(f: &Frame<'_>) -> Option<Tail>
+    requires { 3 ≤ f.now.count }
+    ensures { result ≡ specs.set_tail f.now }
+    ensures index {
+        elim result [ Some s ↦ (s.index < f.now.count) × (s.index < 7) | None ↦ ⊤ ]
+    }
+{
+    if f.count > 7 { return None; }
+    let mut state = Some(Tail { flags: plain(), seconds: false, millis: false, index: 0 });
+    let mut n = 0usize;
+    while 3 + n < f.count {
+        if let Some(p) = state {
+            state = step(p, f.args[3 + n], 3 + n);
+        }
+        n += 1;
+    }
+    let p = state?;
+    if p.index >= f.count { return None; }
+    Some(p)
+}
+
+#[total]
+pub fn settings(f: &Frame<'_>, now: u64) -> Result<(Flags, u64), &'static [u8]>
+    requires count { 3 ≤ f.now.count }
+    requires time { now ≤ 9223372036854775807 }
+    ensures sound {
+        elim result [
+            Ok p ↦ specs.SetOptions f.now now p.0 p.1 × (now < p.1)
+                × ((p.1 ≤ 9223372036854775807) ⊎ (p.1 ≡ 18446744073709551615))
+          | Err _ ↦ ⊤
+        ]
+    }
+    ensures complete {
+        (flags : types.setopt-Flags) (end : ℕ) → specs.SetOptions f.now now flags end → result ≡ Ok (flags, end)
+    }
+{
+    let Some(p) = parse(f) else { return Err(BAD); };
+    if p.index == 0 { return Ok((p.flags, u64::MAX)); }
+    let text = f.args[p.index];
+    match command::expiration(now, text, p.seconds) {
+        Some(end) => Ok((p.flags, end)),
+        None => Err(if command::signed(text) { INVALID_TTL } else { INTEGER }),
+    }
+}

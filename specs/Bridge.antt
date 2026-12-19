@@ -12,7 +12,7 @@ from Rattle.ratdis.specs.Replay use Recoverable
 from Rattle.ratdis.specs.ValidatedTrace use Certified, emit, quiet, join, replayable, replicable
 from Rattle.ratdis.specs.Read use Loaded, Consistent
 from Rattle.std.specs.System.Io use Exchange
-from Rattle.ratdis.specs.Store use Sound, moment, SameTarget, Choice, Suitable, change, stamp, room, Saved, changed,
+from Rattle.ratdis.specs.Store use effective, Sound, moment, SameTarget, Choice, Suitable, change, stamp, room, Saved, changed,
     ActionLog, full, writing, tick, allowed
 from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
 from Rattle.ratdis.specs.Codec use Legal, exact_width
@@ -240,7 +240,9 @@ issued f now a b first last prefix output effect =
             inl moved ↦ grind only (moved.0, same)
           | inr local ↦
               let done = local.3 in
-              (effect.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal (bucket cmd.0.key.now) local.1 cmd.0 now
+              let address = bucket cmd.0.key.now in
+              let chosen = effective cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
+              (effect.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal address local.1 chosen now
                   local.2 done.5 done.6 done.7 done.0 done.1 done.2 refl local.0 effect.6)
         ]
     ]

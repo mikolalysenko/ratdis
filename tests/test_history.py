@@ -23,7 +23,13 @@ def linearizable(history, final):
             if start > earliest:
                 continue  # an unplaced call finished before this one began
             if command[0] == "SET":
-                result, after = b"OK", command[2]
+                options = command[3:]
+                applies = not (("NX" in options and value is not None) or
+                               ("XX" in options and value is None))
+                result = value if "GET" in options else (b"OK" if applies else None)
+                after = command[2] if applies else value
+            elif command[0] == "GETDEL":
+                result, after = value, None
             elif command[0] == "DEL":
                 result, after = int(value is not None), None
             else:
@@ -54,6 +60,12 @@ class History(unittest.TestCase):
         self.assertFalse(linearizable([put, (6, 7, ("DEL", "k"), 1),
                                       (6, 8, ("DEL", "k"), 1)], None))
 
+        wins = [(1, 4, ("SET", "k", b"a", "NX"), b"OK"),
+                (2, 5, ("SET", "k", b"b", "NX"), b"OK")]
+        self.assertFalse(linearizable(wins, b"b"))
+        self.assertTrue(linearizable([wins[0], (5, 6, ("SET", "k", b"b", "NX", "GET"), b"a")], b"a"))
+        self.assertFalse(linearizable([wins[0], (5, 6, ("SET", "k", b"b", "XX", "GET"), b"b")], b"b"))
+
     def test_contended_key(self):
         with tempfile.TemporaryDirectory() as directory:
             for args in [(), ("--dir", directory, "--init")]:
@@ -62,14 +74,21 @@ class History(unittest.TestCase):
                     clients = [stack.enter_context(Client(port)) for _ in range(3)]
                     pool = stack.enter_context(ThreadPoolExecutor(max_workers=3))
                     rng = random.Random(37)
-                    for _ in range(40):
+                    for sample in range(80):
                         clients[0].command("DEL", "k")
                         barrier = Barrier(3)
                         work = []
                         for c in clients:
-                            commands = [rng.choice([("GET", "k"), ("DEL", "k"),
-                                                    ("SET", "k", rng.randbytes(4))])
-                                        for _ in range(3)]
+                            commands = []
+                            for _ in range(3):
+                                v = rng.randbytes(4)
+                                choices = [("GET", "k"), ("DEL", "k"), ("SET", "k", v)]
+                                if sample >= 40:
+                                    choices.extend([("GETDEL", "k"), ("SET", "k", v, "NX"),
+                                                    ("SET", "k", v, "XX"), ("SET", "k", v, "GET"),
+                                                    ("SET", "k", v, "NX", "GET"),
+                                                    ("SET", "k", v, "XX", "GET")])
+                                commands.append(rng.choice(choices))
                             work.append(pool.submit(exercise, c, barrier, commands))
                         history = [op for task in work for op in task.result()]
                         final = clients[0].command("GET", "k")
