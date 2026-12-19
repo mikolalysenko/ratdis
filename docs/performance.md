@@ -1,5 +1,79 @@
 # Ratdis performance
 
+## Integrated suite, replicated voters and shard checks (`3e441de`)
+
+[Checked build `3e441de`](https://github.com/mikolalysenko/ratdis/actions/runs/50520631158) (binary SHA-256 `e3f3a3f1f2de5e2ec666b3ec12a080f29384995e6c2cc6bf3031b1a56ec06020`) ran the full [server suite](../bench/suite.py), [shard placement checks](../bench/scale.py), [stock `redis-benchmark` cross-check](../bench/stock.py), replicated three-voter trials, voter `APPEND`/`--check` trials, 16 MiB election/rejoin trials, cluster discovery trials and the 97-owner split/outage experiment on one Intel Xeon Platinum 8573C runner (Linux `7.0.0-1020-azure`, Python 3.12.3, 2 physical cores / 4 logical CPUs). [Raw JSONL observations](../bench/results/server-3e441de) and the [ext4 failure-recovery log](evidence/3e441de-ext4.log) are archived in the repository.
+
+### Single-owner workloads vs Redis 8.12.2 and `5c3a836`
+
+Ratdis won **60 of 60 paired trials** against Redis 8.12.2 across separate physical cores (`[0, 2]`), with all 6 durable pairs above 2×.
+
+| Workload | Ratdis M/s | Redis M/s | Paired vs Redis (range) | Paired vs `5c3a836` (range) | Ratdis p99 µs | Redis p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Primary mix | 9.718 | 1.978 | 4.903× (3.502–4.945) | 1.516× (1.490–1.558) | 307.6 | 1393.8 |
+| GET hits | 9.737 | 2.086 | 4.690× (4.522–4.806) | 1.518× (1.498–1.528) | 339.0 | 1362.5 |
+| SET overwrites | 6.988 | 1.698 | 4.107× (4.025–4.159) | 1.421× (1.390–1.437) | 430.5 | 1556.4 |
+| GET misses | 16.680 | 2.493 | 6.713× (6.627–6.765) | 1.829× (1.817–1.887) | 178.7 | 1134.3 |
+| Full buckets | 7.188 | 1.726 | 4.139× (4.090–4.412) | 1.878× (1.827–1.985) | 501.2 | 1619.7 |
+| Leased keys | 9.349 | 1.871 | 5.007× (4.873–5.033) | 1.457× (1.418–1.526) | 316.0 | 1499.4 |
+| Leased, full buckets | 7.309 | 1.655 | 4.379× (4.278–4.623) | 1.949× (1.897–2.004) | 408.1 | 1971.3 |
+| Skewed mix | 11.636 | 2.067 | 5.639× (5.532–5.731) | 1.243× (1.223–1.253) | 247.5 | 1329.9 |
+| Depth one | 0.196 | 0.172 | 1.137× (1.135–1.164) | 1.007× (0.999–1.014) | 118.5 | 154.8 |
+| Durable mix | 2.385 | 1.094 | 2.211× (2.116–2.300) | 1.442× (1.381–1.473) | 1007.4 | 2562.2 |
+
+Independent [`redis-benchmark`](../bench/results/server-3e441de/stock.jsonl) cross-check (5 alternating pairs, 16 clients, depth 128, 64-byte values, 16,384 keys, 3,276,800 ops):
+
+| Command | Ratdis M/s | Redis M/s | Ratio of medians | Paired median (range) |
+| --- | ---: | ---: | ---: | ---: |
+| GET | 4.190 | 1.716 | 2.443× | 2.446× (2.426–2.459) |
+| SET | 3.819 | 1.436 | 2.660× | 2.666× (2.651–2.730) |
+
+### Slot lookups, WAL replay, compaction, voters and elections vs `5c3a836`
+
+| Benchmark | `5c3a836` | `3e441de` | Paired speedup (range) | Notes |
+| --- | ---: | ---: | ---: | --- |
+| `KEYSLOT` 12 B | 0.188 s | 0.130 s | 1.45× (1.29–1.49) | CPU 1.80× (1.77–1.85) |
+| `KEYSLOT` 64 B | 0.498 s | 0.156 s | 3.21× (3.15–3.26) | CPU 4.24× (4.20–4.29) |
+| `KEYSLOT` 512 B | 3.192 s | 0.402 s | 7.93× (7.80–8.02) | CPU 9.21× (9.07–9.31) |
+| WAL `--check` (129 MiB) | 1.405 s | 0.083 s | 16.91× (15.97–17.01) | CPU 17.13× (16.16–17.20) |
+| WAL restart (default) | 2.007 s | 0.681 s | 2.95× (2.90–3.12) | CPU 9.89× (9.76–9.93) |
+| WAL compact (1 MiB thresh.) | 2.156 s | 0.092 s | 23.45× (22.12–23.77) | CPU 16.73× (16.53–16.77) |
+| Voter `APPEND` (65,536 keys) | 546,862 rec/s | 2,657,808 rec/s | 4.863× (4.683–5.079) | `--check` 70.86 → 18.36 ms |
+| Voter `APPEND` (4-way, finite) | 741,806 rec/s | 3,027,868 rec/s | 4.107× (3.924–4.234) | `--check` 41.75 → 9.80 ms |
+| 16 MiB 3-voter election | 0.993 s | 0.294 s | 3.362× (5/5 wins) | Rejoin: `append` 5/5 vs `install` 5/5 |
+
+Replicated three-voter owners ([`quorum-*.jsonl`](../bench/results/server-3e441de)) ran all three voters colocated with the owner on one core over loopback (no inter-machine RTT, no Redis comparison):
+
+| Workload | `3e441de` M/s | `5c3a836` M/s | Paired speedup (range) | Owner CPU ns/op | p99 µs (`3e441de` / `5c3a836`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed (10% SET) | 1.339 | 0.590 | 2.277× (2.194–2.393) | 242.5 / 523.3 | 1970.1 / 4058.1 |
+| GET (barrier) | 7.333 | 4.495 | 1.630× (1.621–1.655) | 127.9 / 203.3 | 304.5 / 579.1 |
+| SET (100% write) | 0.465 | 0.087 | 5.351× (5.047–5.399) | 509.2 / 2808.4 | 4969.3 / 24427.6 |
+| Depth 1 GET (1-way) | 0.120 | 0.097 | 1.240× (1.236–1.243) | 6775.5 / 7790.7 | 169.8 / 205.4 |
+
+### Shards, discovery and 97-owner fleet (`3e441de`)
+
+The runner exposed only 2 physical cores (4 logical CPUs): the two-owner run placed owners on separate cores (clients on their SMT siblings), whereas the three- and four-owner runs shared physical cores and are **not** evidence of 3- or 4-core linear scaling.
+
+| Placement | Traffic | Standalone M/s | Colocated M/s | Spread M/s | Spread / colocated (range) | Capacity (`spread` / `standalone`) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2 owners (2 cores, SMT clients) | balanced | 8.194 | 7.053 | 13.390 | 1.894× (1.863–2.138) | 117,822 / 65,535 (1.798×) |
+| 2 owners (2 cores, SMT clients) | skewed | 8.134 | 6.857 | 8.591 | 1.254× (1.237–1.260) | 91,591 / 65,527 (1.398×) |
+| 3 owners (shared client CPU, 2 cores) | balanced | 9.166 | 8.234 | 10.909 | 1.377× (1.246–1.390) | 177,236 / 65,536 (2.704×) |
+| 3 owners (shared client CPU, 2 cores) | skewed | 9.692 | 8.060 | 9.059 | 1.121× (1.117–1.124) | 104,858 / 65,536 (1.600×) |
+| 4 owners (`--share` smoke, 2 cores) | balanced | 7.715 | 7.367 | 15.139 | 2.097× (1.980–2.237) | — |
+
+[Discovery (`CLUSTER SLOTS`)](../bench/results/server-3e441de/discovery.jsonl) (3 trials, 32 retained idle peers, 4 concurrent map readers):
+
+| Owners | Map bytes | Depth 1 maps/s (ns) | Depth 4 maps/s (ns) | Concurrent GET p99 µs (0 → 4 readers) |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 186 | 29,778.9 (11,712.9) | 100,345.7 (2,969.3) | 52.2 → 82.7 |
+| 97 | 8,991 | 29,886.2 (12,162.0) | 91,019.9 (3,600.3) | 54.7 → 91.7 |
+| 512 | 47,438 | 33,284.1 (13,168.7) | 65,352.9 (11,417.9) | 39.9 → 123.4 |
+| 16,384 | 1,517,884 | 2,405.3 (399,585.3) | 2,537.6 (389,456.9) | 39.8 → 254.4 |
+
+[97-owner expansion and outage](../bench/results/server-3e441de/fleet-97.jsonl) (ext4): split 6,357,008 B into 97 owners in 123.5 ms, expanded accepted capacity from 65,536 to 262,144 (4.0×), served 12,162 updates with zero errors or misses across 72 survivors during a 25-owner outage, restarted the 25 lost owners in median 5.61 ms (max 5.82 ms), used 109,080 KiB total PSS (max RSS 1,572 KiB, 0 swap) and finished in 11.65 s.
+
 ## Inline keys
 
 [Checked build de72d7d](https://github.com/mikolalysenko/ratdis/actions/runs/50514503551) on an Intel Xeon 6975P-C uses inline keys through 30 bytes and smaller initial reply buffers. It reached 10,644,855 commands/s on the primary mix and 19.9 million on misses. Relative to the earlier Ratdis build the median speedup was 1.43× on the primary mix and 1.99× at full occupancy. At depth one it slipped to 0.981× (0.950–1.037). In that case its p99 was also higher than Redis’s. [Raw observations and executable digests](../bench/results/server-de72d7d) include all ten workloads on Linux 7.0.0-1018-aws.

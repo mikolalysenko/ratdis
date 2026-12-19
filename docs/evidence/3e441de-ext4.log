@@ -1,0 +1,107 @@
+ratdis: OK
+ratdis_revision=3e441de01c0f855bd0431f5e77fba47d00834b87
+linux-image-6.12.113+deb13-cloud-amd64_6.12.113-1_amd64.deb: OK
+busybox-static_1.37.0-6+b9_amd64.deb: OK
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following additional packages will be installed:
+  ipxe-qemu libbrlapi0.8 libcacard0 libdaxctl1 libfdt1 libndctl6 libpcsclite1
+  libpmem1 librdmacm1t64 liburing2 libusbredirparser1t64 qemu-system-common
+Suggested packages:
+  pcscd samba vde2
+Recommended packages:
+  qemu-utils ipxe-qemu-256k-compat-efi-roms ovmf qemu-system-gui
+  qemu-system-modules-spice qemu-system-modules-opengl qemu-block-extra
+  cpu-checker
+The following NEW packages will be installed:
+  ipxe-qemu libbrlapi0.8 libcacard0 libdaxctl1 libfdt1 libndctl6 libpcsclite1
+  libpmem1 librdmacm1t64 liburing2 libusbredirparser1t64 qemu-system-common
+  qemu-system-data qemu-system-x86 seabios
+0 upgraded, 15 newly installed, 0 to remove and 209 not upgraded.
+Need to get 16.4 MB of archives.
+After this operation, 83.8 MB of additional disk space will be used.
+Get:1 file:/etc/apt/apt-mirrors.txt Mirrorlist [144 B]
+Get:2 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 ipxe-qemu all 1.21.1+git-20220113.fbbdc3926-0ubuntu2 [1565 kB]
+Get:3 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libbrlapi0.8 amd64 6.6-4ubuntu5 [31.4 kB]
+Get:4 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libpcsclite1 amd64 2.0.3-1build1 [21.4 kB]
+Get:5 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libcacard0 amd64 1:2.8.0-3build4 [36.5 kB]
+Get:6 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libdaxctl1 amd64 77-2ubuntu2 [21.4 kB]
+Get:7 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libndctl6 amd64 77-2ubuntu2 [62.8 kB]
+Get:8 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libpmem1 amd64 1.13.1-1.1ubuntu2 [84.8 kB]
+Get:9 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 librdmacm1t64 amd64 50.0-2ubuntu0.2 [70.7 kB]
+Get:10 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 liburing2 amd64 2.5-1build1 [21.1 kB]
+Get:11 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libusbredirparser1t64 amd64 0.13.0-2.1build1 [16.5 kB]
+Get:12 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 qemu-system-common amd64 1:8.2.2+ds-0ubuntu1.20 [1255 kB]
+Get:13 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 qemu-system-data all 1:8.2.2+ds-0ubuntu1.20 [1797 kB]
+Get:14 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libfdt1 amd64 1.7.0-2build1 [20.1 kB]
+Get:15 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 seabios all 1.16.3-2 [175 kB]
+Get:16 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 qemu-system-x86 amd64 1:8.2.2+ds-0ubuntu1.20 [11.2 MB]
+Fetched 16.4 MB in 0s (89.0 MB/s)
+Download complete and in download only mode
+QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+Copyright (c) 2003-2023 Fabrice Bellard and the QEMU Project developers
+server e3f3a3f1f2de5e2ec666b3ec12a080f29384995e6c2cc6bf3031b1a56ec06020
+device rejected write offset=8462336 length=4096
+NO_DEPENDENT_REPLY writes=14 flushes=11 errors=1
+old RECOVERY_OK writes=35 flushes=25 errors=1
+device rejected a flush after the write
+NO_DEPENDENT_REPLY writes=16 flushes=11 errors=1
+old RECOVERY_OK writes=39 flushes=26 errors=1
+AFTER_ACK writes=17 flushes=13 errors=0
+new RECOVERY_OK writes=36 flushes=25 errors=0
+cut 0 at before write, SHA256 f51f11c811c2da34ac05c1b316266ac0744223c02c67e9964e71708d7fd2631d
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 1 at flush, SHA256 6720a7d93e313b639639d0cd2f8f9358268d85a26e2a86e1299305bf6c4cbb86
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 2 at flush, SHA256 035fb017c93d5f359b0f766df8ec4f42c2df6706642ab542761595c37e417d07
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 3 at flush, SHA256 69ffa87feee6445de27e14589f1a7f1b83089143c47b080561360411a5825215
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 4 at flush, SHA256 a6c2d0b6c19e06ec067decaef247ef57a9ae5189905a0bd14c4d3f55ea067a2a
+new RECOVERY_OK writes=19 flushes=12 errors=0
+quorum server e3f3a3f1f2de5e2ec666b3ec12a080f29384995e6c2cc6bf3031b1a56ec06020
+fault=write
+node 1 VOTER_UP 1
+node 0 VOTER_UP 0
+owner clock difference 10800s
+node 0 FIRST_ACK_AND_EXPIRY
+node 0 powered off, 25 flushes, 0 errors
+node 2 VOTER_UP 2
+node 1 SECOND_ACK
+device rejected write offset=8482816 length=4096
+node 1 NO_QUORUM_REPLY
+node 2 VOTER_RETIRED
+voter storage marked
+node 2 powered off, 19 flushes, 1 errors
+node 1 powered off, 43 flushes, 0 errors
+node 0 VOTER_UP 0
+node 2 VOTER_UP 2
+recovery fence marker
+node 2 LAST_ACK_RECOVERED
+node 2 ISOLATED_OWNER_STOPPED
+node 2 powered off, 45 flushes, 1 errors
+node 0 powered off, 43 flushes, 0 errors
+QUORUM_OK fault=write forwarded=140 dropped=7
+fault=flush
+node 1 VOTER_UP 1
+node 0 VOTER_UP 0
+owner clock difference 10800s
+node 0 FIRST_ACK_AND_EXPIRY
+node 0 powered off, 25 flushes, 0 errors
+node 2 VOTER_UP 2
+node 1 SECOND_ACK
+device rejected a flush after the write
+node 1 NO_QUORUM_REPLY
+node 2 VOTER_RETIRED
+voter storage read-only
+node 2 powered off, 19 flushes, 1 errors
+node 1 powered off, 43 flushes, 0 errors
+node 0 VOTER_UP 0
+node 2 VOTER_UP 2
+recovery fence external
+node 2 LAST_ACK_RECOVERED
+node 2 ISOLATED_OWNER_STOPPED
+node 2 powered off, 46 flushes, 1 errors
+node 0 powered off, 41 flushes, 0 errors
+QUORUM_OK fault=flush forwarded=144 dropped=7
