@@ -134,17 +134,13 @@ impl Link {
         let id = self.id;
         let stream = self.socket()?;
         rpc::timeout(stream, true)?;
-        Message::new(rpc::INSTALL, point.term, point).send(stream, id)?;
         let mut buffer = vec![0u8; rpc::CHUNK];
-        let status = transport::copy(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
-            false, 0, point.bytes, &mut buffer);
+        let status = transport::install(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+            id, point, &mut buffer);
         if status == transport::STORAGE {
             return Err(io::Error::new(io::ErrorKind::Other, "mirror read failed"));
         }
         if status != transport::DONE { return Err(rpc::unavailable()); }
-        if !replicate::confirm(Some(stream.as_raw_fd() as u32), true, id, point) {
-            return Err(rpc::unavailable());
-        }
         rpc::timeout(stream, false)
     }
 

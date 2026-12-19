@@ -450,9 +450,14 @@ It verifies the selected link's identity against the configuration.
 
 The checked `50e36f9` owner stayed running after a FETCH response with
 an undefined capability, a nonzero checksum or an invitation to promote
-an empty WAL. Each response had a valid header CRC. The new owner stops
-on each of those responses. With a valid image it recovered the value
-from each of the three possible winning members after that member
-disconnected. Two real voters installed the exact bytes in all three
-cases. The header, page loop and election call sites passed focused
-verification before the full build.
+an empty WAL. Each response had a valid header CRC. The stricter check in
+`d834dfb` also rejected unrecognized capabilities, which broke forward
+compatibility tested by `test_owner_installs_on_unknown_capability`.
+`SourceReply` now accepts unrecognized capabilities by falling back to
+ordinary INSTALL while still rejecting nonzero checksums and invalid
+promotion offers (empty WAL, non-advancing term or length above 1 GiB).
+Outbound FETCH and INSTALL headers and page loops now share the paired
+[Ship contract](../specs/Ship.antt). With a valid image it recovered
+the value from each of the three possible winning members after that
+member disconnected. Two real voters installed the exact bytes in all
+three cases.

@@ -55,3 +55,51 @@ pub fn copy(file: u32, peer: u32, receive: bool, base: usize, total: usize, buff
     }
     DONE
 }
+
+use crate::replication::{Identity, Message};
+use crate::consensus::Position;
+
+// The verifier sees one contiguous header and page sequence on this
+// descriptor. A failed send cannot be followed by another body page.
+#[never_panics]
+#[unconfined]
+fn ship(file: u32, peer: u32, id: Identity, header: Message, base: usize, size: usize,
+    buffer: &mut [u8]) -> u8
+    always io { specs.Own (specs.Shipping file peer id header base size io.old) io.log }
+    ensures io { result ≡ 0 → specs.Shipped file peer id header base size io.old io.new }
+{
+    if !header.transmit(peer, id) { return LINK; }
+    copy(file, peer, false, base, size, buffer)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn supply(file: u32, peer: u32, id: Identity, term: u64, parent: Position, request: Message,
+    reply: Message, buffer: &mut [u8]) -> u8
+    requires asked { request ≡ specs.fetch term parent }
+    requires agreed { specs.SourceReply term parent reply }
+    always io { specs.Own (specs.Shipping file peer id reply 60 parent.bytes io.old) io.log }
+    ensures io { result ≡ 0 → specs.Supplied file peer id term parent request reply io.old io.new }
+{
+    ship(file, peer, id, reply, rpc::HEADER, parent.bytes, buffer)
+}
+
+#[total]
+fn install_header(point: Position) -> Message
+    ensures { result ≡ specs.install point }
+{
+    Message::new(rpc::INSTALL, point.term, point)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn install(file: u32, peer: u32, id: Identity, point: Position, buffer: &mut [u8]) -> u8
+    always io { specs.Own (specs.Distributing file peer id point io.old) io.log }
+    ensures io { result ≡ 0 → specs.Distributed file peer id point io.old io.new }
+{
+    let header = install_header(point);
+    let status = ship(file, peer, id, header, 0, point.bytes, buffer);
+    if status != DONE { return status; }
+    if !crate::replicate::confirm(Some(peer), true, id, point) { return LINK; }
+    DONE
+}

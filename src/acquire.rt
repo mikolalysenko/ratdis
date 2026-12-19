@@ -12,7 +12,7 @@ fn acceptable(reply: Message, term: u64, parent: Position) -> bool
 {
     if crate::promote::offered(reply, parent, term) { return true; }
     reply.op == rpc::OK && reply.promise == term && rpc::same(reply.point, parent)
-        && reply.size == 0 && reply.checksum == 0
+        && reply.size != rpc::PROMOTE as usize && reply.checksum == 0
 }
 
 #[never_panics]

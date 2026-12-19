@@ -61,9 +61,11 @@ member to install it. For a WAL longer than the 16-byte signature, a
 successful FETCH reply can set bytes 48–51 to the value 10. Only the
 source that sent this offer may receive PROMOTE. This avoids sending
 the complete WAL back to its source. The other voters receive ordinary INSTALL messages.
-An older voter returns zero in this field, which selects ordinary INSTALL.
-A new owner rejects any other capability, a promotion offer for a
-signature-only image or a nonzero payload checksum in the FETCH reply.
+An older voter returns zero in this field, and any unrecognized capability
+falls back to ordinary INSTALL so future voters can negotiate new offers.
+A new owner still rejects a promotion offer for a signature-only image, a
+stale or equal-term parent, a WAL beyond 1 GiB, or a nonzero payload
+checksum in the FETCH reply.
 An older owner ignores the offer and sends INSTALL as usual.
 
 The [owner's FETCH contract](../specs/Acquire.antt) requires the original
@@ -72,11 +74,17 @@ configured group, map size, owner and winning member. The [implementation](../sr
 sends that exact term and parent, receives the reply under the control
 timeout, and only then extends the receive timeout for data. A successful
 result includes a complete stream of the selected length to the new
-mirror. It assumes correct association between a descriptor and its
-endpoint, and that the remote body belongs to the reported state.
+mirror. On the wire, the [combined transfer contract](../specs/Ship.antt)
+pairs outbound FETCH and INSTALL headers with their page streams (reading
+past the 60-byte voter header on FETCH and from byte 0 on the owner's
+mirror on INSTALL) and requires the matching acknowledgement before
+INSTALL reports success. It assumes correct association between a
+descriptor and its endpoint, an immutable source file, and a faithful
+byte stream between sender and receiver.
 The [election tests](../tests/test_acquire.py) leave two older voters
 online while the newest source disconnects. A bad response or short
-body stops the election even though a different majority is available.
+body stops the election even though a different majority is available,
+while an unrecognized capability falls back to ordinary INSTALL.
 
 An offer expires after the next command on that same connection. The
 source must still hold the same promise and the exact parent. A change

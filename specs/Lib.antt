@@ -86,6 +86,8 @@ pub mod Survivors
 pub mod Rebuild
 pub from Rebuild use Successor, Survivor, retirement, Sealing, Sealed, Replacement,
     Witnessing, Witnessed, seed_promise, Activating, Activated
+pub mod Ship
+pub from Ship use Shipping, Shipped, Supplied, install, Distributing, Distributed
 pub mod Relay
 pub from Relay use Moving, Passing, Page, Relayed
 pub mod Transfer
@@ -136,7 +138,7 @@ pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod VoteInstall
 pub from VoteInstall use PublishingVote, PublishedVote
 pub mod Acquire
-pub from Acquire use SelectedSource, SourceReply, Seeking, Agreed, WaitingForBody, Fetching, Fetched
+pub from Acquire use SelectedSource, SourceReply, fetch, Seeking, Agreed, WaitingForBody, Fetching, Fetched
 pub mod AppendLink
 pub mod ConfirmedTurn
 pub mod GrantLink

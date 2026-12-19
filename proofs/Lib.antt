@@ -96,7 +96,10 @@ from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-in
 from Rattle.ratdis.specs.Replica use next_checked, begin
 
 from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-then-not-pull-goal,
-    replication-impl-Message-receive-io-returns-goal, replication-impl-Message-transmit-io-returns-goal
+    replication-impl-Message-receive-io-returns-goal, replication-impl-Message-transmit-io-returns-goal,
+    transport-install-io-confirm-always-goal, transport-install-io-returns-goal,
+    voter-impl-Voter-handle-send_file-requires-clause-agreed-goal
+from Rattle.ratdis.specs.Ship use Shipped
 
 from Rattle.ratdis.specs.Dispatch use ascii
 from Rattle.ratdis.specs.Short use three as exact_three, recognized as short_name
@@ -2179,3 +2182,26 @@ vote-install-io-returns known =
         known.if-not-swap.is known.swap.ensures.io in
     record { plain = grind (default_tactic); io = inr (known.mark.io, marked, inr
         (known.swap.io, published, grind only (known.reply.ensures.io, known.if-reply.branch))) }
+
+pub transport-install-io-confirm-always {𝓁} : transport-install-io-confirm-always-goal {𝓁}
+transport-install-io-confirm-always known =
+    let a = known.args in
+    let shipped = subst (λ header. Shipped a.file a.peer a.id header 0 a.point.bytes known.io.old known.ship-status.io)
+        known.install_header-header.ensures.value
+        (known.ship-status.ensures.io known.if-status-ne0.is) in
+    own_steps λ _ wait. inr (known.ship-status.io, shipped, wait)
+
+pub transport-install-io-returns {𝓁} : transport-install-io-returns-goal {𝓁}
+transport-install-io-returns known =
+    let a = known.args in
+    let shipped = subst (λ header. Shipped a.file a.peer a.id header 0 a.point.bytes known.io.old known.ship-status.io)
+        known.install_header-header.ensures.value
+        (known.ship-status.ensures.io known.if-status-ne0.is) in
+    record { plain = _; io = λ _. (known.ship-status.io, shipped,
+        grind only (known.confirm.ensures.io, known.if-not-confirm.is)) }
+
+pub voter-impl-Voter-handle-send_file-requires-clause-agreed {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    voter-impl-Voter-handle-send_file-requires-clause-agreed-goal {𝓁}
+voter-impl-Voter-handle-send_file-requires-clause-agreed _ known =
+    grind (default_tactic)

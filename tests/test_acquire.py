@@ -51,17 +51,19 @@ class Acquire(unittest.TestCase):
                 fields = list(HEAD.unpack(winner.packet(OK, 5, point)))
                 if fault == "empty offer":
                     fields[10] = 10
+                elif fault == "unknown capability":
+                    fields[10] = 11
                 elif fault == "short":
                     image = image[:-1]
                 elif fault is not None:
                     index = {"member": 4, "status": 5, "promise": 6, "term": 7, "generation": 8,
-                             "length": 9, "size": 10, "checksum": 11}[fault]
+                             "length": 9, "checksum": 11}[fault]
                     fields[index] ^= 1
                 fields[-1] = crc32c(HEAD.pack(*fields)[:-4])
                 peer.sendall(HEAD.pack(*fields) + image)
 
             mirror = dirs[3] / "ratdis.mirror"
-            if fault:
+            if fault and fault != "unknown capability":
                 self.assertGreater(owner.wait(timeout=4), 0)
                 self.assertFalse(mirror.exists())
                 for voter in voters:
@@ -91,8 +93,11 @@ class Acquire(unittest.TestCase):
             with self.subTest(source=source):
                 self.election(source)
 
+    def test_unknown_capability_falls_back_to_install(self):
+        self.election(2, "unknown capability")
+
     def test_rejected_fetch_cannot_fall_back_to_older_majority(self):
         for fault in ("member", "status", "promise", "term", "generation", "length",
-                      "size", "checksum", "empty offer", "short"):
+                      "checksum", "empty offer", "short"):
             with self.subTest(fault=fault):
                 self.election(2, fault)

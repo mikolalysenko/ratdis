@@ -221,7 +221,9 @@ impl Voter {
     }
 
     #[unconfined]
-    fn send_file(&mut self, peer: &mut TcpStream) -> io::Result<bool>
+    fn send_file(&mut self, peer: &mut TcpStream, request: Message, reply: Message) -> io::Result<bool>
+        requires asked { request ≡ specs.fetch self.old.promise self.old.point }
+        requires agreed { specs.SourceReply self.old.promise self.old.point reply }
         ensures ready {
             specs.Voting self.old → elim result [
                 Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
@@ -230,8 +232,8 @@ impl Voter {
         }
         ensures vote { specs.SameVote self.old self.new }
     {
-        let status = transport::copy(self.file.as_raw_fd() as u32, peer.as_raw_fd() as u32,
-            false, rpc::HEADER, self.point.bytes, &mut self.buffer);
+        let status = transport::supply(self.file.as_raw_fd() as u32, peer.as_raw_fd() as u32,
+            self.id, self.promise, self.point, request, reply, &mut self.buffer);
         if status == transport::STORAGE {
             return Err(io::Error::new(ErrorKind::Other, "snapshot read failed"));
         }
@@ -467,10 +469,11 @@ impl Voter {
         }
         self.contact = Some(Instant::now());
         let mut reply = Message::new(rpc::OK, self.promise, self.point);
-        if self.point.term < self.promise && self.point.bytes > journal::HEADER {
+        if self.point.term < self.promise && self.point.bytes > journal::HEADER
+            && self.point.bytes <= journal::LIMIT {
             reply.size = rpc::PROMOTE as usize;
         }
-        if reply.send(peer, self.id).is_err() || !self.send_file(peer)? { return Ok(false); }
+        if !self.send_file(peer, req, reply)? { return Ok(false); }
         if rpc::timeout(peer, false).is_err() { return Ok(false); }
         if crate::promote::offered(reply, self.point, self.promise) {
             connection.offer = Some(reply);

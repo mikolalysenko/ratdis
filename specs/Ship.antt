@@ -1,0 +1,51 @@
+-- A snapshot starts with a fully transmitted header. The source of
+-- FETCH reads past the voter metadata. INSTALL reads from mirror byte 0.
+from Prim.Native.Nat use ℕ
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position
+from Rattle.ratdis.specs.Transfer use Push, Pushed
+from Rattle.ratdis.specs.Acquire use fetch, SourceReply
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.ratdis.specs.Relay use Passing, Relayed
+from Rattle.ratdis.specs.Confirm use Waiting, Confirmed
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use Some
+from std.Bool use true, false
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+abbrev pub Shipping : ℕ → ℕ → replication-Identity → replication-Message → ℕ → ℕ →
+    List Exchange → List Exchange → Type 0
+Shipping file peer id header base size before log =
+    let bytes = packet id header in
+    Push peer bytes before log
+    ⊎ ((sent : List Exchange) × Pushed peer bytes before sent true
+        × Passing file peer false base size log)
+
+abbrev pub Shipped : ℕ → ℕ → replication-Identity → replication-Message → ℕ → ℕ →
+    List Exchange → List Exchange → Type 0
+Shipped file peer id header base size before log =
+    (sent : List Exchange) × Pushed peer (packet id header) before sent true
+    × Relayed file peer false base sent size log
+
+abbrev pub Supplied : ℕ → ℕ → replication-Identity → ℕ → consensus-Position →
+    replication-Message → replication-Message → List Exchange → List Exchange → Type 0
+Supplied file peer id term parent request reply before after =
+    (request ≡ fetch term parent) × SourceReply term parent reply
+    × Shipped file peer id reply 60 parent.bytes before after
+
+abbrev pub install : consensus-Position → replication-Message
+install point = record { op = 4; promise = point.term; point = point; size = 0; checksum = 0 }
+
+abbrev pub Distributing : ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Distributing file peer id point before log =
+    Shipping file peer id (install point) 0 point.bytes before log
+    ⊎ ((sent : List Exchange) × Shipped file peer id (install point) 0 point.bytes before sent
+        × Waiting (Some peer) sent log)
+
+abbrev pub Distributed : ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Distributed file peer id point before log =
+    (sent : List Exchange) × Shipped file peer id (install point) 0 point.bytes before sent
+    × Confirmed (Some peer) true id point sent log true

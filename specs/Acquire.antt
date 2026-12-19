@@ -27,9 +27,10 @@ fetch term parent = record { op = 3; promise = term; point = parent; size = 0; c
 
 abbrev pub SourceReply : ℕ → consensus-Position → replication-Message → Type 0
 SourceReply term parent reply =
-    (reply ≡ record { op = 6; promise = term; point = parent; size = 0; checksum = 0 })
-    ⊎ ((reply ≡ invitation term parent) × (parent.term < term)
-        × (16 < parent.bytes) × (parent.bytes ≤ 1073741824))
+    (reply.op ≡ 6) × (reply.promise ≡ term) × (reply.point ≡ parent) × (reply.checksum ≡ 0)
+    × ((reply.size ≡ 10 → ⊥)
+        ⊎ ((reply.size ≡ 10) × (parent.term < term)
+            × (16 < parent.bytes) × (parent.bytes ≤ 1073741824)))
 
 abbrev pub Seeking : ℕ → replication-Identity → ℕ → consensus-Position →
     List Exchange → List Exchange → Type 0
