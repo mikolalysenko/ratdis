@@ -80,6 +80,7 @@ allowances = [
   ("net::gather", calls_named [ "read", "epoll_wait" ]),
   ("net::turn", calls_named [ "read", "epoll_wait", "write", "fdatasync", "fsetxattr", "fsync", "sendto", "recvfrom_no_address" ]),
   ("net::ticket", allocations),
+  ("net::slot_for", allocations),
   ("net::queue", allocations),
   ("net::flush", calls_named [ "write", "fdatasync", "fsetxattr", "fsync", "sendto", "recvfrom_no_address" ]),
   ("delivery::issue", calls_named [ "write", "fdatasync", "fsetxattr", "fsync", "sendto", "recvfrom_no_address" ]),

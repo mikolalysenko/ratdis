@@ -5,6 +5,7 @@ from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
 from Rattle.ratdis.specs.Resume use EqualPrefix
 from Rattle.ratdis.specs.Replay use CanRead
 from Rattle.ratdis.specs.Read use Retains
+from Rattle.ratdis.specs.Emit use Indexed
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
@@ -250,7 +251,9 @@ net-merge = record {
 abbrev pub net-queue {𝓁} : net-queue-given {𝓁, _}
 net-queue = record {
   loop-i = λ now. (now.count ≤ now.i) × (now.i ≤ now.n)
-    × Queued now.peers.now now.slots.now now.events.now now.actions.now now.i (take now.count now.replies.old);
+    × Queued now.peers.now now.slots.now now.events.now now.actions.now now.i (take now.count now.replies.old)
+    × Indexed now.peers.now now.slots.now now.events.now now.actions.now now.i
+        (take now.count now.replies.old) (take now.i now.positions.old);
   loop-i-measure = λ now. now.n - now.i;
 }
 

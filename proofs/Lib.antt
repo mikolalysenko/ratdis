@@ -12,7 +12,7 @@ from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-tur
 from Rattle.ratdis.specs.Group use state
 from native.List use set-get_or
 from Rattle.ratdis.crate.needs use net-queue-loop-i-preserved-goal
-from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing
+from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing, Indexed
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Prim.Native.Nat use ◌*◌
 from RattleGenerated.Prelude use None, Some
@@ -1255,11 +1255,29 @@ net-queue-loop-i-preserved known =
         ] in
     let more : Queued a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i) output =
         (first, cur.invariant.2, reply, choice, exact) in
+    let index = known.slot_for.result in
+    let placed = set cur.positions cur.i index in
+    let inside = at_bound cur.positions cur.i known.element-positions.is in
+    let prior = take cur.i cur.positions in
+    let wrote = take_next placed cur.i (at_set_same cur.positions cur.i index inside) in
+    let len : length first ≡ cur.count = grind (length-take) in
+    let correct : index ≡ elim reply [ None ↦ 64 | Some _ ↦ length first ] =
+        elim next.branch [
+            inl present ↦ grind only (present.in-Some.is, present.count-is,
+                present.count.is, known.slot_for.ensures.value, len)
+          | inr absent ↦ grind only (absent.in-None.is, absent.count-is, known.slot_for.ensures.value)
+        ] in
+    let mapped : Indexed a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i)
+        output (take (suc cur.i) placed) =
+        (first, prior, cur.invariant.3, reply, choice, exact,
+            grind only (correct, wrote, take-set_of_le)) in
     let step : suc cur.i ≡ known.i.result = omega only known.i.is in
     (grind only (cur.invariant.0, next.branch, known.i.is),
         omega only (known.loop-i-test.is, known.i.is),
         subst (λ i. Queued a.peers.now a.slots.now a.events.now a.actions.now i output)
-            step more)
+            step more,
+        subst (λ i. Indexed a.peers.now a.slots.now a.events.now a.actions.now i output (take i placed))
+            step mapped)
 
 pub net-visit-io-returns-else-peers {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-visit-io-returns-else-peers-goal {𝓁}

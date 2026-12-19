@@ -408,22 +408,37 @@ fn ticket<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], token: usize, action: 
     Some(Reply { fd: peer.fd, bytes: part })
 }
 
+// Save the result slot during selection. No later pass over peer state
+// can change the association between an event and its syscall result.
+#[total]
+#[inline]
+fn slot_for(before: usize, after: usize) -> u8
+    requires { before < 64 }
+    ensures { (before ≡ after → result ≡ 64) × (before < after → result ≡ before) }
+{
+    if before < after { before as u8 } else { EVENTS as u8 }
+}
+
 // Build the send vector on the stack without allocating or copying bodies.
 #[total]
 fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[usize; EVENTS], actions: &[u8; EVENTS],
-    n: usize, replies: &mut [Reply<'a>; EVENTS]) -> usize
+    n: usize, replies: &mut [Reply<'a>; EVENTS], positions: &mut [u8; EVENTS]) -> usize
     requires bound { n ≤ 64 }
     ensures bound { result ≤ n }
     ensures chosen { specs.Queued peers.now slots.now events.now actions.now n (take result replies.new) }
+    ensures mapped { specs.Indexed peers.now slots.now events.now actions.now n
+        (take result replies.new) (take n positions.new) }
 {
     let mut count = 0;
     let mut i = 0;
     while i < n {
         let token = events[i];
+        let prior = count;
         if let Some(r) = ticket(peers, slots, token, actions[i]) {
             replies[count] = r;
             count += 1;
         }
+        positions[i] = slot_for(prior, count);
         i += 1;
     }
     count
@@ -432,15 +447,16 @@ fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[usize; EVENTS
 #[never_panics]
 #[unconfined]
 fn flush(journal: &mut Option<crate::journal::Journal>, peers: &[Option<Peer>], slots: &[u8],
-    events: &[usize; EVENTS], actions: &[u8; EVENTS], n: usize, results: &mut [isize; EVENTS]) -> bool
+    events: &[usize; EVENTS], actions: &[u8; EVENTS], n: usize, positions: &mut [u8; EVENTS],
+    results: &mut [isize; EVENTS]) -> bool
     requires bound { n ≤ 64 }
     requires space { elim journal.old [ Some j ↦ length j.pending ≤ 772636 | None ↦ ⊤ ] }
     ensures ready { result ≡ true → specs.Settled journal.new }
     always io { specs.Own (specs.Flushing journal.old peers.now slots.now events.now actions.now n io.old) io.log }
-    ensures io { specs.Flushed journal.old peers.now slots.now events.now actions.now n results.new io.old io.new result }
+    ensures io { specs.Flushed journal.old peers.now slots.now events.now actions.now n positions.new results.new io.old io.new result }
 {
     let mut replies = [Reply { fd: 0, bytes: b"" }; EVENTS];
-    let count = queue(peers, slots, events, actions, n, &mut replies);
+    let count = queue(peers, slots, events, actions, n, &mut replies, positions);
     delivery::issue(journal, &replies[..count], results)
 }
 
@@ -532,7 +548,8 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
 #[never_panics]
 #[unconfined]
 fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVENTS],
-    store: &mut Store, peers: &mut [Option<Peer>], now: u64, results: &mut [isize; EVENTS]) -> (usize, bool)
+    store: &mut Store, peers: &mut [Option<Peer>], now: u64, positions: &mut [u8; EVENTS],
+    results: &mut [isize; EVENTS]) -> (usize, bool)
     requires bound { n ≤ 64 }
     requires time { now ≤ 9223372036854775807 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -548,11 +565,11 @@ fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVEN
     }
     ensures io {
         specs.ServedGroup ep now (specs.state events.old n actions.old store.old peers.old io.old)
-            events.new result.0 actions.new store.new peers.new results.new io.new result.1
+            events.new result.0 actions.new store.new peers.new positions.new results.new io.new result.1
     }
 {
     let size = gather(ep, events, n, actions, store, peers, now);
-    let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, results);
+    let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);
     (size, ok)
 }
 
@@ -666,21 +683,21 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
         // The whole group runs serially. Release no reply, including a read
         // dependent on another peer's write, until the joint barrier succeeds.
         let mut results = [0isize; EVENTS];
-        let (n, ok) = turn(ep, &mut events, n, &mut actions, store, &mut peers, now, &mut results);
+        let mut positions = [EVENTS as u8; EVENTS];
+        let (n, ok) = turn(ep, &mut events, n, &mut actions, store, &mut peers, now, &mut positions, &mut results);
         if !ok {
             if let Some(log) = &store.journal { return Err(log.failed()); }
             return Err(ErrorKind::Other.into());
         }
         if let Some(log) = &mut store.journal { log.maintain(); }
-        let mut result = 0;
         for j in 0..n {
             let token = events[j];
             if token < peers.len() {
                 if let Some(peer) = &mut peers[token] {
                     let next = if actions[j] == FLUSH {
-                        let n = results[result];
-                        result += 1;
-                        peer.finish(now, n, &store.journal, &store.topology)
+                        let slot = positions[j] as usize;
+                        if slot >= EVENTS { CLOSE }
+                        else { peer.finish(now, results[slot], &store.journal, &store.topology) }
                     } else { actions[j] };
                     if next == CLOSE || (next != peer.interest &&
                         !interest(ep, peer.fd as i32, token, next, false)) {

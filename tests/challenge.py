@@ -164,11 +164,11 @@ BUGS = [
     ("net-consume", "let mut pos = 0;", "if bytes.len() == 44 { return (0, false, false); } let mut pos = 0;"),
     ("net-visit", "    peer.prepare(store, now)\n}", "    peer.prepare(store, now); peer.prepare(store, now)\n}"),
     ("net-serve", "if !ok {\n            if let Some(log)", "if false {\n            if let Some(log)"),
-    ("net-turn-io", "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, results);",
+    ("net-turn-io", "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);",
      "let mut early = [Reply { fd: 0, bytes: b\"\" }; EVENTS]; "
-     "let len = queue(peers, &store.topology.slots, events, actions, size, &mut early); "
+     "let len = queue(peers, &store.topology.slots, events, actions, size, &mut early, positions); "
      "delivery::readonly(b\"\", &early[..len], results); "
-     "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, results);"),
+     "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);"),
     ("net-gather-io", "actions[j] = visit(peers, token,", "actions[j] = visit(peers, token ^ 1,"),
     ("net-collect-io", "mux::wait(ep, &mut extra, 0)", "mux::wait(ep, &mut extra, 1)"),
     ("mux-event", "(token / 256) as u8", "0"),
@@ -176,6 +176,8 @@ BUGS = [
     ("mux-wait-io", "unpack(&raw, n as usize, events)", "unpack(&raw, 0, events)"),
     ("mux-register-io", "epoll_ctl_mod(ep, 3, fd,", "epoll_ctl_mod(ep, 3, fd ^ 1,"),
     ("mux-capacity", "limit.saturating_sub(16)", "limit.saturating_sub(15)"),
+    ("net-slot_for", "if before < after { before as u8 }", "if before < after { after as u8 }"),
+    ("net-queue", "slot_for(prior, count)", "slot_for(prior, prior)"),
     ("net-ticket", "fd: peer.fd, bytes:", "fd: 0, bytes:"),
     ("net-ticket", "bytes: part", "bytes: &peer.output[..]"),
     ("net-flush-io", "delivery::issue(journal, &replies[..count], results)",
