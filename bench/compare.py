@@ -30,7 +30,7 @@ def bulk(value):
 
 
 def generate(workload, depth, clients, seed, *, keys=None, value_size=64, trace=TRACE,
-             hot_percent=0, write_percent=10):
+             hot_percent=0, write_percent=10, ttl_ms=None):
     """Each connection owns disjoint keys so response bytes never depend on timing."""
     rng = random.Random(seed)
     writes = {"get": 0, "miss": 0, "mixed": trace * write_percent // 100, "set": trace}[workload]
@@ -53,14 +53,15 @@ def generate(workload, depth, clients, seed, *, keys=None, value_size=64, trace=
 
     # Initialize with the last write for each key. Each repetition therefore
     # starts in the same state, even though SETs change the expected values.
-    preload = [frame("SET", k, v) for k, v in zip(keys, state)]
+    lease = () if ttl_ms is None else ("PX", ttl_ms)
+    preload = [frame("SET", k, v, *lease) for k, v in zip(keys, state)]
     batches = []
     for i in range(0, trace, depth):
         send, expect = bytearray(), bytearray()
         for k, value in requests[i:i + depth]:
             if value is not None:
                 state[k] = value
-                send.extend(frame("SET", keys[k], value))
+                send.extend(frame("SET", keys[k], value, *lease))
                 expect.extend(b"+OK\r\n")
             elif workload == "miss":
                 send.extend(frame("GET", b"!" + keys[k][1:]))

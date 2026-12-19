@@ -130,6 +130,7 @@ def main():
     parser.add_argument("--workload", choices=["mixed", "get", "set", "miss"], default="mixed")
     parser.add_argument("--hot-percent", type=int, default=0,
                         help="percentage of choices restricted to the hottest 1%% of keys")
+    parser.add_argument("--ttl-ms", type=int, help="apply PX at preload and on every overwrite")
     parser.add_argument("--size", type=int, default=64, help="bytes per value")
     parser.add_argument("--commands", type=int, default=TRACE, help="commands per trace")
     parser.add_argument("--durable", action="store_true")
@@ -137,6 +138,8 @@ def main():
     parser.add_argument("--seed", type=int, default=20261218)
     parser.add_argument("--cpus", nargs=2, type=int, metavar=("SERVER", "CLIENT"))
     opts = parser.parse_args()
+    if opts.ttl_ms is not None and opts.ttl_ms <= 0:
+        parser.error("the lease duration must be positive")
     cpus = opts.cpus or sorted(os.sched_getaffinity(0))[:2]
     key_count = 4096 * opts.ways if opts.ways else KEYS
     if (len(set(cpus)) != 2 or opts.trials < 1 or not 1 <= opts.repeats <= 8192
@@ -170,7 +173,7 @@ def main():
             preload, requests = generate(opts.workload, opts.depth, opts.clients, opts.seed + i,
                                          value_size=opts.size, trace=opts.commands,
                                          hot_percent=opts.hot_percent, keys=shuffled,
-                                         write_percent=opts.write_percent)
+                                         write_percent=opts.write_percent, ttl_ms=opts.ttl_ms)
             trace = b"".join(struct.pack("!II", len(a), len(b)) + a + b for a, b in requests)
             del requests
             result = {}
