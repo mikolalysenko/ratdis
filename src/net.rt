@@ -282,7 +282,8 @@ fn deferred(t: &Topology, f: &Frame<'_>, used: usize, remaining: usize) -> bool
     ensures complete { specs.Deferred f.now t.now used remaining → result ≡ true }
 {
     t.count != 1 && f.count == 2
-        && (t.slots.len() >= OUTPUT - used || (used == 0 && f.used == remaining && !t.slots.is_empty()))
+        && (t.slots.len() >= OUTPUT - used
+            || ((used == 0 || t.slots.len() >= 16384) && f.used == remaining && !t.slots.is_empty()))
         && word(f.args[0], b"CLUSTER") && word(f.args[1], b"SLOTS")
 }
 
@@ -319,8 +320,8 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
         // Borrow the decoded frame so dispatch needn't copy spare argument slots.
         match &resp::parse(&bytes[pos..]) {
             Ok(request) => {
-                // Borrow the map for a lone query or when it fills the
-                // group. In the second case EPOLLOUT resumes any suffix.
+                // Share a full group, a lone map or a large final map.
+                // Only a full group can leave a suffix for EPOLLOUT.
                 if deferred(&store.topology, request, out.len(), bytes.len() - pos) {
                     return (pos + request.used, false, true);
                 }
