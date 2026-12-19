@@ -114,6 +114,17 @@ received during the GET sample. The same driver schedules all reads and
 prioritizes ready GETs. Its own CPU time and scheduling delays can affect
 the result, especially when the driver and owner share physical resources.
 
+A local development comparison kept the 64 KiB segment limit. A prototype
+allowed 256 KiB when a single event was ready. In six paired trials at
+16,384 rows it used 16–18% less owner CPU per map. During sustained
+discovery by one client, the median of the small GET p95 measurements
+rose from 71 to 109 µs. A 128 KiB variant raised it from 69 to 85 µs.
+A single ready event does not exclude another request arriving during
+the send. The two-CPU VM had variable scheduling delays. These measurements
+guided the choice of cap and do not establish end-to-end speedups.
+The comparison used optimized development builds, depths 1 and 4,
+`--mib 32 --readers 1 4 --probes 192 --peers 0`.
+
 ### Durable expansion and partial outages
 
 To test many live owners with a single driver, use a local volume

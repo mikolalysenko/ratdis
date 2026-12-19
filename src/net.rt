@@ -89,15 +89,14 @@ impl Peer {
     }
 
     // Send ordinary replies in one piece, including the bounded reply
-    // that may cross the high-water mark. Limit shared map sends to
-    // 64 KiB per peer, or 256 KiB if the turn has only one event.
+    // that may cross the high-water mark. Limit each map send to 64 KiB.
     #[total]
-    fn segment<'a>(&'a self, slots: &'a [u8], events: usize) -> &'a [u8]
+    fn segment<'a>(&'a self, slots: &'a [u8]) -> &'a [u8]
         ensures bound {
             (self.now.sent < length self.now.output → result.now ≡ drop self.now.sent self.now.output)
-            × (length self.now.output ≤ self.now.sent → length result.now ≤ 262144)
+            × (length self.now.output ≤ self.now.sent → length result.now ≤ 65536)
         }
-        ensures offer { 0 < length result.now → specs.MapOffer events slots.now self.now (length result.now) }
+        ensures offer { 0 < length result.now → specs.MapOffer slots.now self.now (length result.now) }
         ensures ordered {
             let bytes = specs.queue self.now.output slots.now self.now.shared in
             result.now ≡ take (length result.now) (drop self.now.sent bytes)
@@ -110,7 +109,7 @@ impl Peer {
         if self.sent < self.output.len() { return &self.output[self.sent..]; }
         if self.shared {
             let at = self.sent - self.output.len();
-            if at < slots.len() { return chunk(slots, at, events); }
+            if at < slots.len() { return chunk(slots, at); }
         }
         b""
     }
@@ -232,18 +231,14 @@ impl Peer {
 }
 
 #[total]
-fn chunk(bytes: &[u8], at: usize, events: usize) -> &[u8]
+fn chunk(bytes: &[u8], at: usize) -> &[u8]
     requires { at < length bytes.now }
-    ensures bound { (0 < length result.now) × (length result.now ≤ 262144) × (at + length result.now ≤ length bytes.now) }
-    ensures offer {
-        (events ≡ 1 → length result.now ≡ min (length bytes.now - at) 262144) ×
-        (events ≢ 1 → length result.now ≡ min (length bytes.now - at) 65536)
-    }
+    ensures bound { (0 < length result.now) × (length result.now ≤ 65536) × (at + length result.now ≤ length bytes.now) }
+    ensures offer { length result.now ≡ min (length bytes.now - at) 65536 }
     ensures exact { result.now ≡ take (length result.now) (drop at bytes.now) }
 {
     let tail = &bytes[at..];
-    let budget = if events == 1 { 262144 } else { OUTPUT };
-    &tail[..tail.len().min(budget)]
+    &tail[..tail.len().min(OUTPUT)]
 }
 
 #[total]
@@ -400,12 +395,12 @@ fn merge(events: &mut [usize; EVENTS], mut n: usize, extra: &[usize; EVENTS],
 }
 
 #[total]
-fn ticket<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], token: usize, action: u8, events: usize) -> Option<Reply<'a>>
-    ensures { specs.SelectedTicket peers.now slots.now events token action result }
+fn ticket<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], token: usize, action: u8) -> Option<Reply<'a>>
+    ensures { specs.Ticket peers.now slots.now token action result }
 {
     if token >= peers.len() || action != FLUSH { return None; }
     let Some(peer) = &peers[token] else { return None; };
-    let part = peer.segment(slots, events);
+    let part = peer.segment(slots);
     if part.is_empty() { return None; }
     Some(Reply { fd: peer.fd, bytes: part })
 }
@@ -437,7 +432,7 @@ fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[usize; EVENTS
     while i < n {
         let token = events[i];
         let prior = count;
-        if let Some(r) = ticket(peers, slots, token, actions[i], n) {
+        if let Some(r) = ticket(peers, slots, token, actions[i]) {
             replies[count] = r;
             count += 1;
         }
