@@ -8,7 +8,15 @@ A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropic
 
 ## Measured throughput
 
-The [original MVP](https://github.com/mikolalysenko/ratdis/tree/50f455f) reached **2.82× Redis 8.12.2** on the planned pipelined in-memory mix. Seven paired loopback trials gave median rates of 5.18M vs 1.83M ops/s for 90% GET hits and 10% SET overwrites, 16,384 keys, 64-byte values, 16 clients and depth 128. With those 16 clients at depth 1, Redis was faster (120k vs 131k ops/s). The durable protocol has since changed. Its previous measurements do not describe the current two-barrier implementation.
+The [checked build at `81b8240`](https://github.com/mikolalysenko/ratdis/actions/runs/50505720602) served **9.05 million commands/s** on the planned in-memory workload, **3.56× Redis 8.12.2**. Six paired loopback trials used one server core and one driver core, 16 clients, 16,384 keys and 64-byte values. Clients issued 90% GET hits and 10% SET overwrites. The driver checked every reply.
+
+| Mode | Commands per pipeline | Ratdis ops/s | Redis ops/s | Speedup vs Redis | Speedup vs Ratdis `5c3a836` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In memory | 128 | 9,052,044 | 2,539,814 | 3.56× | 1.21× |
+| Durable local journal | 128 | 3,971,502 | 1,726,423 | 2.30× | 1.33× |
+| In memory | 1 | 259,078 | 238,597 | 1.09× | 1.00× |
+
+Each speedup compares median throughputs from a separate set of [paired trials](docs/performance.md#checked-owner-comparison). The durable comparison used two barriers per modified group and Redis AOF with `appendfsync always`. Actual flush latency depends on the storage stack. The 2× target held for these pipelined runs. At depth one the gap narrowed, and Redis won on an earlier host.
 
 Two balanced owners served 11.77M commands/s on separate cores and 5.90M when sharing a core in the [source-build rehearsal](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714). The [load model](docs/scaling.md) shows how a hot key limits the benefit of sharding. [All results, trial data and limitations](docs/performance.md) are public.
 
