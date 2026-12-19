@@ -62,6 +62,50 @@ class RecoveredMap(unittest.TestCase):
                 self.assertGreater(cli(*self.args, *mode).returncode, 0)
                 self.assertEqual(self.log.read_bytes(), data)
 
+    def test_pre_clock_writer_reused_an_expired_lease(self):
+        # Bytes produced by 4f6441a. Write first with PX 10, wait for
+        # expiry and set the colliding second key in the same position.
+        # This writer predates the clock record. Its marker is unchanged.
+        first, second = b"\x8e\x05\0\0", b"\xe1\x0b\0\0"
+        data = bytes.fromhex(
+            "52415444495330310100100c780f4645"
+            "100000000000000052ac128fa2010000040003009bfb80b7c5aa16b18e0500006f6c64"
+            "3300000000000000ffffffffffffffff0400040015dc4ed72bd697e7e10b00006e657874")
+        mark = bytes.fromhex("5244454e4430303157000000e687dbb6")
+        self.log.write_bytes(data)
+        os.setxattr(self.log, FRONTIER, mark)
+        self.assertEqual(cli(*self.args, "--check").returncode, 0)
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("GET", first), ("GET", second)]), [None, b"next"])
+            self.assertEqual(self.log.read_bytes(), data)
+            self.assertEqual(os.getxattr(self.log, FRONTIER), mark)
+            self.assertEqual(c.command("SET", second, "updated", "XX", "PX", 600000), b"OK")
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("GET", first), ("GET", second)]), [None, b"updated"])
+
+    def test_reuse_requires_expiry_at_the_recorded_floor(self):
+        first, second = colliders(2)
+        header = self.log.read_bytes()
+        for deadline, floor in [(2**64 - 1, 0), (2**64 - 1, 1000), (1001, 1000),
+                                (1000, 1000), (999, 1000)]:
+            with self.subTest(deadline=deadline, floor=floor):
+                data = header + encode(len(header), 0, first, b"value", deadline)
+                if floor:
+                    data += watermark(len(data), floor)
+                data += encode(len(data), 0, second, b"replacement")
+                mark = boundary(len(data))
+                self.log.write_bytes(data)
+                os.setxattr(self.log, FRONTIER, mark)
+                if deadline <= floor:
+                    self.assertEqual(cli(*self.args, "--check").returncode, 0)
+                    with server(*self.args) as (port, _), Client(port) as c:
+                        self.assertEqual(c.pipeline([("GET", first), ("GET", second)]), [None, b"replacement"])
+                else:
+                    for mode in (["--check"], ["--recover"], []):
+                        self.assertGreater(cli(*self.args, *mode).returncode, 0)
+                self.assertEqual(self.log.read_bytes(), data)
+                self.assertEqual(os.getxattr(self.log, FRONTIER), mark)
+
     def test_even_expired_duplicate_refused_independent_of_clock(self):
         tag = self.log.read_bytes()
         key = b"old"
