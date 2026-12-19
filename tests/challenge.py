@@ -451,6 +451,24 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for reuse without a persisted clock")
         print("rejected cross-key reuse ahead of the durable floor", flush=True)
+        for name, old, replacement, proof, reason in (
+            ("Bindings", "(cond (permitted q old) (Some e) old)", "(Some e)",
+             "selection q es b i now false valid placed choice =", "unconditional write in the register model"),
+            ("KeyHistory", "ltb now e.deadline", "ltb 0 e.deadline",
+             "(was.0, grind only valid, was.2, was.3, was.4)", "resurrection of an expired register"),
+        ):
+            model = package / "specs" / f"{name}.antt"
+            original = model.read_text()
+            if original.count(old) != 1:
+                raise SystemExit(f"stale control for {reason}")
+            model.write_text(original.replace(old, replacement))
+            result = run(package)
+            model.write_text(original)
+            if (result.returncode == 0 or model.name not in result.stdout
+                    or proof not in result.stdout or "`grind` found no proof" not in result.stdout):
+                print(result.stdout[-3000:])
+                raise SystemExit(f"missing rejection for {reason}")
+            print(f"rejected {reason}", flush=True)
         if failures:
             raise SystemExit("\n".join(failures))
 

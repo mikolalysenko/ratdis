@@ -42,6 +42,8 @@ pub from Bridge use Delta, Recorded
 pub mod Interleave
 pub mod Continuity
 pub mod Parallel
+pub mod Bindings
+pub mod KeyHistory
 pub mod View
 pub from View use number_reply, expiry_value, missing, found
 pub mod Store
