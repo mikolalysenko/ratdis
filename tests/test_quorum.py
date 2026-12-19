@@ -267,6 +267,37 @@ class Group(unittest.TestCase):
             self.assertEqual(c.pipeline([("exists", "remove"), ("type", "k"), ("getdel", "k"),
                                          ("exists", "k")]), [0, b"string", b"value", 0])
 
+    def test_read_only_groups_require_fresh_confirmations(self):
+        # Cross the 64-event cap, with both a hit and a miss on every socket.
+        with self.leader() as (port, owner), ExitStack() as stack:
+            peers = [stack.enter_context(Client(port)) for _ in range(65)]
+            self.assertEqual(peers[0].command("SET", "k", "old"), b"OK")
+            burst = frame("GET", "k") + frame("GET", "unknown")
+            expected = b"$3\r\nold\r\n$-1\r\n"
+            for peer in peers:
+                peer.sock.sendall(burst)
+            for peer in peers:
+                self.assertEqual(peer.file.read(len(expected)), expected)
+
+            # Queue the next read-only groups after loss of the majority,
+            # before the old owner can attempt another heartbeat.
+            owner.send_signal(signal.SIGSTOP)
+            try:
+                _, status = os.waitpid(owner.pid, os.WUNTRACED)
+                self.assertTrue(os.WIFSTOPPED(status))
+                self.kill(1)
+                self.kill(2)
+                for peer in peers:
+                    peer.sock.sendall(burst)
+            finally:
+                owner.send_signal(signal.SIGCONT)
+            self.assertGreater(owner.wait(timeout=5), 0)
+            for peer in peers:
+                try:
+                    self.assertEqual(peer.file.read(1), b"")
+                except ConnectionResetError:
+                    pass
+
     def test_no_majority_no_mutation_or_read_reply(self):
         with self.leader() as (port, p), Client(port) as c:
             self.assertEqual(c.command("SET", "k", "good"), b"OK")

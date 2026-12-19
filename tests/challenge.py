@@ -188,6 +188,8 @@ BUGS = [
      "let len = queue(peers, &store.topology.slots, events, actions, size, &mut early, positions); "
      "delivery::readonly(b\"\", &early[..len], results); "
      "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);"),
+    ("net-coalesce", "if log.leader.is_some() { return true; }", "if log.leader.is_some() { return false; }"),
+    ("net-gather", "passes < 3 &&", "passes <= 3 &&"),
     ("net-gather-io", "actions[j] = visit(peers, token,", "actions[j] = visit(peers, token ^ 1,"),
     ("net-collect-io", "mux::wait(ep, &mut extra, 0)", "mux::wait(ep, &mut extra, 1)"),
     ("mux-event", "(token / 256) as u8", "0"),
