@@ -138,6 +138,9 @@ from RattleStatements.Proofs.OwnCalls use own_steps
 from Rattle.ratdis.crate.needs use delivery-send-io-sendto-results-always-goal
 from Prim.Native.Nat use suc, ◌%◌, ◌^◌, ◌<◌, ◌/◌
 from native.Nat use pow-suc
+from Rattle.ratdis.crate.needs use resp-scan-returns-goal
+from Rattle.ratdis.specs.BulkHeader use checked as checked_prefix, converted, finish as convert_prefix
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
 from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
 from Rattle.core.specs.Numbers.Decimal use of_natural, digit
 from std.List use [], append-nil, append_assoc, ◌∷◌
@@ -347,12 +350,54 @@ pub ruleset resp-parse-default_tactic = (default_tactic, same_element)
 pub ruleset resp-number-default_tactic = (default_tactic, same_element, prefix_value, grows, positive)
 
 pub ruleset resp-decimal-default_tactic = (default_tactic, fewer, front_digit, next_digit, append-nil, drop_of_length-le)
-pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc)
+
+pub short_one : (n : ℕ) → n < 10 → of_natural n ≡ [ digit n ]
+short_one n small = grind only (small, last_digit n)
+
+pub short_two : (n : ℕ) → 10 ≤ n → n < 100 → of_natural n ≡ [ digit (n / 10), digit (n % 10) ]
+short_two n lo hi = grind only (lo, last_digit n, short_one (n / 10) (omega only hi))
+
+pub short_three : (n : ℕ) → 100 ≤ n → n < 1000 →
+    of_natural n ≡ [ digit (n / 100), digit (n / 10 % 10), digit (n % 10) ]
+short_three n lo hi =
+    grind only (lo, last_digit n, short_two (n / 10) (omega only lo) (omega only hi))
+
+pub short_four : (n : ℕ) → 1000 ≤ n → n < 10000 →
+    of_natural n ≡ [ digit (n / 1000), digit (n / 100 % 10), digit (n / 10 % 10), digit (n % 10) ]
+short_four n lo hi =
+    grind only (lo, last_digit n, short_three (n / 10) (omega only lo) (omega only hi))
+
+pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc, short_one, short_two, short_three, short_four)
 pub ruleset view-integer-default_tactic = (default_tactic, append_assoc)
 
 pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
 resp-decimal-returns-clause-exact known =
     grind (front_digit known.loop-n.n known.i.result known.loop-n.buf, with_elements, with_exact_clones)
+
+pub resp-scan-returns {𝓁} : resp-scan-returns-goal {𝓁}
+resp-scan-returns known =
+    let a = known.args in
+    let r = known.ranges in
+    let word = known.from_le_bytes-word.result in
+    let lo = known.wrapping_sub-clean.result in
+    let hi = known.wrapping_add.result in
+    let count = known.trailing_zeros.result in
+    let size = known.width.result in
+    let right = known.right.result in
+    let n = known.n.result in
+    let numbers = checked_prefix a.a a.b a.c a.d word hi lo count size r.a r.b r.c r.d
+        (grind only known.from_le_bytes-word.ensures.value) known.wrapping_add.ensures.value
+        known.wrapping_sub-clean.ensures.value
+        (subst (λ bits. TrailingZeros 32 bits count) known.stop.is known.trailing_zeros.ensures.value)
+        known.width.is in
+    convert_prefix a.a a.b a.c a.d word lo size right n
+        (grind only known.from_le_bytes-word.ensures.value) known.wrapping_sub-clean.ensures.value
+        numbers (grind only known.if-width-eq0.is) known.sub.passed known.right.is
+        (λ i j k l vi vj vk vl place.
+            converted i j k l right known.wrapping_mul.result known.wrapping_add-2.result
+                known.pairs.result known.wrapping_mul-2.result known.wrapping_add-3.result n
+                vi vj vk vl place known.wrapping_mul.ensures.value known.wrapping_add-2.ensures.value
+                known.pairs.is known.wrapping_mul-2.ensures.value known.wrapping_add-3.ensures.value known.n.is)
 
 pub resp-common-returns-then-count-eq2 {𝓁} : resp-common-returns-then-count-eq2-goal {𝓁}
 resp-common-returns-then-count-eq2 known =
