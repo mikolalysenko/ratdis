@@ -293,3 +293,9 @@ Strengthened the journal relation to check the physical precondition at every in
 ## 2026-12-19 · Second extended fault run
 
 The [checked aee4c24 build](https://github.com/mikolalysenko/ratdis/actions/runs/50428816354) completed 4,096 rounds of eight fault schedules in 1,007 seconds. The linearization checker accepted 12,288 register histories with 72,393 calls, including 12,288 uncertain outcomes. The run also drove 146,500 padding writes. The [balanced two-core experiment](../bench/results/scale-batch.jsonl) on that build reached 10.36 million requests per second. Neither experiment covers cross-host throughput.
+
+## 2026-12-19 · Socket ingress
+
+Connected `Peer::prepare` to the actual Linux read log. The socket descriptor supplied at registration is held for input and delivery, with the stream retaining ownership until the peer is dropped. The proof checks the counted bytes of a partial read, the existing prefix, the parser result and the retained suffix. A queued partial response prevents processing another request. The application theorem and all 78 integration tests passed. The solver rejected reading into the wrong range, reading from a different descriptor, losing the retained bytes and sending during preparation.
+
+The preceding [hosted build](https://github.com/mikolalysenko/ratdis/actions/runs/50433615857) passed the main guarantee witness, table placement, protocol tests and client matrix.

@@ -4,7 +4,7 @@
 use crate::command::Store;
 use crate::client::Session;
 use crate::resp::{self, Fault, INPUT};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind};
 use crate::delivery::{self, Reply};
 ghost { from RattleIntegers.Integer use pos, negsuc };
 use std::net::{TcpListener, TcpStream};
@@ -58,8 +58,29 @@ impl Clock {
     }
 }
 
+#[total]
+fn shift(input: &mut [u8], used: usize, pos: usize)
+    requires { (pos ≤ used) × (used ≤ length input.old) }
+    ensures exact { take (used - pos) input.new ≡ drop pos (take used input.old) }
+{
+    if pos != 0 && pos < used {
+        input.copy_within(pos..used, 0);
+    }
+}
+
+#[never_panics]
+#[unconfined]
+fn receive(fd: u32, input: &mut [u8], used: usize) -> isize
+    requires fits { used ≤ length input.old }
+    always io { specs.Own (specs.Reading fd (length input.old - used) io.old) io.log }
+    ensures io { specs.Received fd used input.old input.new io.old io.new result }
+{
+    linux::read(fd, &mut input[used..])
+}
+
 struct Peer {
     stream: TcpStream,
+    fd: u32,
     session: Session,
     input: Vec<u8>,
     used: usize,
@@ -71,9 +92,10 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(stream: TcpStream, active: u64, id: u64) -> Self {
+    fn new(stream: TcpStream, fd: u32, active: u64, id: u64) -> Self {
         Self {
             stream,
+            fd,
             session: Session::new(id),
             input: vec![0; INPUT],
             used: 0,
@@ -90,6 +112,11 @@ impl Peer {
     fn finish(&mut self, now: u64, n: isize, journal: &Option<crate::journal::Journal>) -> u8
         requires released {
             elim journal.now [ Some log ↦ length log.pending ≡ 0 | None ↦ ⊤ ]
+        }
+        ensures preserved {
+            (self.new.fd ≡ self.old.fd) × (self.new.used ≡ self.old.used)
+            × (self.new.input ≡ self.old.input) × (self.new.session ≡ self.old.session)
+            × (self.new.closing ≡ self.old.closing)
         }
         ensures partial_write {
             (k : ℕ) → n ≡ pos k → 0 < k → self.old.sent + k < length self.old.output →
@@ -122,6 +149,7 @@ impl Peer {
         else { READ }
     }
 
+    #[never_panics]
     #[unconfined]
     fn prepare(&mut self, store: &mut Store, now: u64) -> u8
         requires { now ≤ 9223372036854775807 }
@@ -134,25 +162,57 @@ impl Peer {
         }
         ensures shape { length store.new.cache.buckets ≡ 4096 }
         ensures unique { specs.Sound store.new.cache.buckets }
+        ensures descriptor { self.new.fd ≡ self.old.fd }
+        ensures queued {
+            (self.new.sent ≡ self.old.sent)
+            × (result ≡ 2 → self.new.sent < length self.new.output)
+            × (result ≡ 1 → (length self.new.output ≡ 0) × (self.new.sent ≡ 0))
+            × (self.old.sent < length self.old.output → (result ≡ 2) × (self.new ≡ self.old))
+        }
+        ensures recording { (store.old ≡ store.new) ⊎ specs.Recorded store.old store.new }
+        always io { specs.Own (specs.Reading self.old.fd (length self.old.input - self.old.used) io.old) io.log }
+        ensures io { specs.Prepared now store.old store.new self.old self.new io.old io.new }
     {
         if self.sent < self.output.len() { return FLUSH; }
+        if self.sent != 0 { return CLOSE; }
+        if self.session.close || self.used > self.input.len() || self.input.len() != INPUT { return CLOSE; }
         if self.interest == READ {
-            match self.stream.read(&mut self.input[self.used..]) {
-                Ok(0) => return CLOSE,
-                Ok(n) => self.used += n,
-                Err(e) if transient(&e) => return READ,
-                Err(_) => return CLOSE,
-            }
+            let n = receive(self.fd, &mut self.input, self.used);
+            if n == -4 || n == -11 { return READ; }
+            if n <= 0 || n as usize > INPUT - self.used { return CLOSE; }
+            self.used += n as usize;
         }
+        self.process(store, now)
+    }
 
-        // A batch runs without interleaving and shares a logical clock sample.
+    // A batch runs without interleaving and shares a logical clock sample.
+    #[total]
+    fn process(&mut self, store: &mut Store, now: u64) -> u8
+        requires time { now ≤ 9223372036854775807 }
+        requires shape { length store.old.cache.buckets ≡ 4096 }
+        requires unique { specs.Sound store.old.cache.buckets }
+        requires configured { specs.Configured store.old.topology }
+        requires input {
+            (self.old.session.close ≡ false) × (self.old.used ≤ 8192) × (self.old.used ≤ length self.old.input)
+        }
+        ensures topology { specs.Configured store.new.topology }
+        ensures budget {
+            specs.charge store.new.journal now ≤ specs.charge store.old.journal now + 12072
+        }
+        ensures shape { length store.new.cache.buckets ≡ 4096 }
+        ensures unique { specs.Sound store.new.cache.buckets }
+        ensures recording { specs.Recorded store.old store.new }
+        ensures processed { specs.Processed (specs.buffered self.old) now store.old store.new self.old self.new }
+        ensures descriptor { self.new.fd ≡ self.old.fd }
+        ensures action {
+            (self.new.sent ≡ self.old.sent) × (self.new.active ≡ now)
+            × ((result ≡ 1 × length self.new.output ≡ 0) ⊎ (result ≡ 2 × 0 < length self.new.output))
+        }
+    {
         self.active = now;
-        if self.session.close || self.used > INPUT || self.used > self.input.len() { return CLOSE; }
         let (pos, close) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
         self.closing = close || self.session.close;
-        if pos != 0 && pos < self.used {
-            self.input.copy_within(pos..self.used, 0);
-        }
+        shift(&mut self.input, self.used, pos);
         self.used -= pos;
         if self.output.is_empty() { READ } else { FLUSH }
     }
@@ -306,9 +366,10 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                     Err(e) => return Err(e),
                     Ok((stream, _)) => {
                         if let Some(i) = peers.iter().position(|p| p.is_none()) {
+                            let fd = stream.as_raw_fd();
                             if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
-                                && interest(ep, stream.as_raw_fd(), i, READ, true) {
-                                peers[i] = Some(Peer::new(stream, now, next_id));
+                                && interest(ep, fd, i, READ, true) {
+                                peers[i] = Some(Peer::new(stream, fd as u32, now, next_id));
                                 if next_id >= i64::MAX as u64 { return Err(ErrorKind::Other.into()); }
                                 next_id += 1;
                             }
@@ -340,7 +401,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                 if token < CLIENTS && actions[j] == FLUSH {
                     if let Some(peer) = &peers[token] {
                         replies[count] = Reply {
-                            fd: peer.stream.as_raw_fd() as u32,
+                            fd: peer.fd,
                             bytes: &peer.output[peer.sent..],
                         };
                         count += 1;
@@ -364,7 +425,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                         peer.finish(now, n, &store.journal)
                     } else { actions[j] };
                     if next == CLOSE || (next != peer.interest &&
-                        !interest(ep, peer.stream.as_raw_fd(), token, next, false)) {
+                        !interest(ep, peer.fd as i32, token, next, false)) {
                         peers[token] = None;
                     } else {
                         peer.interest = next;

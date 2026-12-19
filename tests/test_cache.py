@@ -47,7 +47,10 @@ class Cache(unittest.TestCase):
         request = frame("SET", b"k", b"a\r\n$3\0", "PX", 60000)
         with Client(self.port) as witness:
             for cut in range(1, len(request)):
-                self.c.sock.sendall(request[:cut])
+                # Make the server consume a complete predecessor and move
+                # the incomplete suffix before we send any more bytes.
+                self.c.sock.sendall(frame("PING") + request[:cut])
+                self.assertEqual(reply(self.c.file), b"PONG")
                 self.assertIsNone(witness.command("get", "k"))
                 self.c.sock.sendall(request[cut:] + frame("get", "k"))
                 self.assertEqual(reply(self.c.file), b"OK")

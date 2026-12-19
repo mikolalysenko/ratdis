@@ -10,7 +10,10 @@ import tempfile
 BUGS = [
     ("main", "    match run() {", "    let _ = std::os::linux::getuid(); match run() {"),
     ("net-impl-Peer-prepare", "if self.sent < self.output.len() { return FLUSH; }",
-     'let _ = linux::sendto(self.stream.as_raw_fd() as u32, b"+OK\\r\\n", 0x4000, None, 0); if self.sent < self.output.len() { return FLUSH; }'),
+     'let _ = linux::sendto(self.fd, b"+OK\\r\\n", 0x4000, None, 0); if self.sent < self.output.len() { return FLUSH; }'),
+    ("net-receive-io", "linux::read(fd, &mut input[used..])", "linux::read(fd, &mut input[..])"),
+    ("net-shift", "input.copy_within(pos..used, 0);", ""),
+    ("net-impl-Peer-prepare-io", "let n = receive(self.fd,", "let n = receive(self.fd ^ 1,"),
     ("journal-impl-Journal-next_offset", "Some(self.synced + self.pending.len())", "Some(self.synced)"),
     ("cache-impl-Cache-new", "while i < BUCKETS {\n            buckets.push",
      "while i + 1 < BUCKETS {\n            buckets.push"),

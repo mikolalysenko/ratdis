@@ -4,6 +4,14 @@ mod Guarantee
 
 from Rattle.ratdis.specs.Dispatch use ascii
 from Rattle.ratdis.specs.Pipeline use Parsed, dispatch
+from Rattle.ratdis.specs.Receive use shifted, buffered, counted, Received, recorded
+from Rattle.ratdis.crate.needs use net-receive-io-returns-goal,
+    net-impl-Peer-prepare-io-returns-then-n-eq-goal,
+    net-impl-Peer-prepare-io-returns-then-truncating_cast-sub-goal,
+    net-impl-Peer-prepare-io-returns-goal
+from RattleIntegers.Integer use pos
+from native.List use take-add, drop-take
+from Rattle.ratdis.crate.needs use net-impl-Peer-process-returns-clause-processed-goal, net-impl-Peer-process-returns-clause-recording-goal
 from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
     net-consume-returns-then-sub-lt8192-clause-stopped-goal,
     net-consume-returns-then-not-close-clause-stopped-goal
@@ -55,6 +63,7 @@ pub ruleset default_tactic = (
     at_take, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, beyond)
 
+pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
 
@@ -162,7 +171,7 @@ put_last i l c bound =
         drop_left (take i l) (c ∷ drop (suc i) l))
 
 pub fewer : (n i : ℕ) → 0 < i → n < 10 ^ i → n / 10 < 10 ^ (i - 1)
-fewer n i pos small = grind only (pos, small, pow-suc 10 (i - 1))
+fewer n i positive_i small = grind only (positive_i, small, pow-suc 10 (i - 1))
 
 pub front_digit : (n i : ℕ) (buf : List ℕ) → i < length buf → n < 10 →
     drop i (set buf i (digit (n % 10))) ≡ of_natural n ++ drop (i + 1) buf
@@ -302,3 +311,92 @@ kv-apply-returns-clause-effect _ known =
      grind only (same, address, facts.response), (λ valid.
         lookup table key known.args.now result.0 result.1 valid bound (grind only (same, facts.selection))),
      grind, bound, grind)
+
+pub net-impl-Peer-process-returns-clause-processed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-impl-Peer-process-returns-clause-processed-goal {𝓁}
+net-impl-Peer-process-returns-clause-processed _ known =
+    let p = known.args.self.old in
+    let q = known.args.self.new in
+    let call = known.consume-pos in
+    let bytes : known.checked_subslice.result.now ≡ buffered p = grind (default_tactic) in
+    let enough = known.requires.input.2 in
+    let full : length (buffered p) ≡ p.used = omega only (length-take p.used p.input, enough) in
+    let suffix : take (p.used - call.result.0) q.input ≡ drop call.result.0 (buffered p) =
+        grind (default_tactic) in
+    (call.result.0, call.result.1, grind only (full, known.sub-used.passed),
+        grind only (bytes, call.ensures.serial, known.end-self),
+        grind only (full, known.end-self), grind only (suffix, known.end-self),
+        grind, grind only (known.end-self, bytes, call.ensures.stopped))
+
+pub net-receive-io-returns {𝓁} : net-receive-io-returns-goal {𝓁}
+net-receive-io-returns known =
+    let args = known.args in
+    let call = known.read in
+    let part = known.checked_subslice.result in
+    let answer = call.ensures.io in
+    let left : length part.old ≡ length args.input.old - args.used = grind (default_tactic) in
+    let prefix : take args.used args.input.new ≡ take args.used args.input.old =
+        grind (default_tactic, length-take) in
+    let suffix : drop args.used args.input.new ≡ known.borrow.new =
+        grind (default_tactic, length-take) in
+    let claim : Received args.fd args.used args.input.old args.input.new known.io.old call.io call.result =
+        (record { call = answer.0.call; is_call = grind only (answer.0.is_call, left); is_next = answer.0.is_next },
+            grind only answer.1.0, prefix, λ n ok.
+            let got = counted args.fd (length part.old) known.io.old call.io answer.0
+                part.old known.borrow.new n (grind only (answer.1, ok)) in
+            (grind only (got.0, left), grind only (answer.0, left, prefix, suffix, got.1,
+                take-add args.used n args.input.new))) in
+    record { plain = _; io = claim }
+
+pub net-impl-Peer-process-returns-clause-recording {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-impl-Peer-process-returns-clause-recording-goal {𝓁}
+net-impl-Peer-process-returns-clause-recording generics known =
+    let a = known.args in
+    recorded (buffered a.self.old) a.now a.store.old a.store.new a.self.old a.self.new
+        (net-impl-Peer-process-returns-clause-processed generics known)
+
+pub net-impl-Peer-prepare-io-returns-then-n-eq {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-impl-Peer-prepare-io-returns-then-n-eq-goal {𝓁}
+net-impl-Peer-prepare-io-returns-then-n-eq _ known =
+    let a = known.args.self in
+    let read = known.receive-n in
+    let got : Received a.old.fd a.old.used a.old.input a.new.input known.io.old read.io read.result =
+        grind (default_tactic) in
+    record { plain = grind; io = inr (got.0, known.if-interest-eq1.is, inl (
+        (λ n answer. grind only (answer, got.1, known.after-if-n-eq-then-interest-eq1)),
+        grind only (known.end-store, known.end-self, got.2))) }
+
+pub net-impl-Peer-prepare-io-returns-then-truncating_cast-sub {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-impl-Peer-prepare-io-returns-then-truncating_cast-sub-goal {𝓁}
+net-impl-Peer-prepare-io-returns-then-truncating_cast-sub _ known =
+    let a = known.args.self in
+    let read = known.receive-n in
+    let got : Received a.old.fd a.old.used a.old.input a.new.input known.io.old read.io read.result =
+        grind (default_tactic) in
+    record { plain = grind; io = inr (got.0, known.if-interest-eq1.is, inl (
+        (λ n answer.
+            let ok = got.3 n (grind only (answer, got.1)) in
+            grind (ok.0, got.1)),
+        grind only (known.end-store, known.end-self, got.2))) }
+
+pub net-impl-Peer-prepare-io-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-impl-Peer-prepare-io-returns-goal {𝓁}
+net-impl-Peer-prepare-io-returns _ known =
+    let p = known.args.self.old in
+    let cur = known.if-interest-eq1 in
+    let done = known.process.ensures.processed in
+    record { plain = grind; io = elim cur.branch [
+        inl branch ↦
+            let read = branch.receive-n in
+            let got : Received p.fd p.used p.input cur.self-input known.io.old cur.io read.result =
+                grind only (branch, default_tactic) in
+            let n = cur.self-used - p.used in
+            let count : read.result ≡ pos n = grind only (branch, known.wide_words) in
+            let bytes = got.3 n count in
+            let len : cur.self-used ≡ p.used + n = grind only (branch, known.wide_words) in
+            inr (got.0, branch.if-interest-eq1.is, inr (n,
+                grind only (branch.if-n-le0.is, count), bytes.0, grind only (count, got.1),
+                grind only (bytes.1, len, done)))
+      | inr branch ↦ inl (grind only branch.io-is,
+            inr (branch.if-interest-eq1.is, grind only (branch.self-used-is, branch.self-input-is, done)))
+    ] }

@@ -1,0 +1,80 @@
+-- A peer dispatches exactly the bytes kept from the previous turn
+-- followed by the counted prefix of at most one Linux read.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use net-Peer, command-Store
+from Rattle.ratdis.specs.Pipeline use BatchResult, Stopped
+from Rattle.ratdis.specs.Bridge use Recorded, batch
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request, Gave
+from RattleIntegers.Integer use pos, negsuc, ℤ
+from native.List use length, take, drop, get_or, take-take, drop-take,
+    length-take, length-drop, take-append_of_le, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use Bool, true, false, ◌||◌
+from std.Path use ◌≡◌, ap
+from std.Logic use ◌⊎◌, ◌≢◌
+
+abbrev pub buffered : net-Peer → List ℕ
+buffered p = take p.used p.input
+
+abbrev pub Processed : List ℕ → ℕ → command-Store → command-Store → net-Peer → net-Peer → Type 0
+Processed bytes now a b p q =
+    (used : ℕ) × (reject : Bool) × (used ≤ length bytes)
+    × BatchResult bytes now a p.session p.output used b q.session q.output reject
+    × (q.used ≡ length bytes - used) × (buffered q ≡ drop used bytes)
+    × (q.closing ≡ (reject || q.session.close))
+    × (q.session.close ≡ false → Stopped bytes used q.output)
+
+pub recorded : (bytes : List ℕ) (now : ℕ) (a b : command-Store) (p q : net-Peer) →
+    Processed bytes now a b p q → Recorded a b
+recorded bytes now a b p q done =
+    batch bytes now a p.session p.output done.0 b q.session q.output done.1 done.3
+
+-- Includes the zero-length remnants at both ends.
+pub shifted : (xs ys : List ℕ) (n i : ℕ) → i ≤ n → n ≤ length xs →
+    (i ≡ 0 ⊎ n ≡ i ⊎ ys ≡ take (n - i) (drop i xs) ++ drop (n - i) xs) →
+    (i ≡ 0 → ys ≡ xs) →
+    take (n - i) ys ≡ drop i (take n xs)
+shifted xs ys n i before fits moved zero =
+    let enough : length (drop i (take n xs)) ≡ n - i =
+        omega only (fits, length-drop i (take n xs), length-take n xs) in
+    grind only (enough, before, fits, moved, zero, drop-take i n xs, take-append_of_le,
+        take_of_length-le, take-take)
+
+abbrev pub Reading : (fd count : ℕ) → List Exchange → List Exchange → Type 0
+Reading fd count = Appends (request "read" [ fd, count ] [])
+
+abbrev pub Received : (fd used : ℕ) → List ℕ → List ℕ → List Exchange → List Exchange → ℤ → Type 0
+Received fd used old new before after result =
+    (r : Reading fd (length old - used) before after)
+    × (r.call.result ≡ result) × (take used new ≡ take used old)
+    × ((n : ℕ) → result ≡ pos n → (n ≤ length old - used)
+        × (take (used + n) new ≡ take used old ++ take n (get_or r.call.received 0 [])))
+
+pub counted : (fd n : ℕ) (before after : List Exchange) (r : Reading fd n before after)
+    (old new : List ℕ) (count : ℕ) → Gave r.call [ (old, new) ] (pos count) →
+    (count ≤ length old) × (take count new ≡ take count (get_or r.call.received 0 []))
+counted fd n before after r old new count gave =
+    let received = get_or r.call.received 0 [] in
+    let enough : count ≤ length received = grind only (r.is_call.1, gave.0) in
+    let bytes = gave.1.0.1 in
+    let fits : length received ≤ length new =
+        omega only (length-take (length received) new, ap length bytes) in
+    (omega only (enough, fits, gave.1.0.0),
+        grind only (enough, bytes, take-take count (length received) new))
+
+abbrev pub Waiting : command-Store → command-Store → net-Peer → net-Peer → Type 0
+Waiting a b p q =
+    (a ≡ b) × (p.output ≡ q.output) × (p.session ≡ q.session)
+    × (p.used ≡ q.used) × (buffered p ≡ buffered q)
+
+abbrev pub Prepared : ℕ → command-Store → command-Store → net-Peer → net-Peer →
+    List Exchange → List Exchange → Type 0
+Prepared now a b p q before after =
+    let n = length p.input - p.used in
+    ((before ≡ after) × (Waiting a b p q ⊎
+        ((p.interest ≢ 1) × Processed (buffered p) now a b p q)))
+    ⊎ ((r : Reading p.fd n before after) × (p.interest ≡ 1)
+        × ((((n : ℕ) → r.call.result ≡ pos n → n ≡ 0) × Waiting a b p q)
+            ⊎ ((count : ℕ) × (0 < count) × (count ≤ n) × (r.call.result ≡ pos count)
+                × Processed (buffered p ++ take count (get_or r.call.received 0 [])) now a b p q)))
