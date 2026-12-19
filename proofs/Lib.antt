@@ -1205,7 +1205,7 @@ net-turn-io-flush-ok-always _ known =
         known.borrow-gather-4.new known.borrow-gather.new done.io in
     let slots : known.deref.result.now ≡ s.store.topology.slots = grind (default_tactic) in
     own_steps λ log flushing. inr (s, done.ensures.io,
-        subst (λ data. Flushing s.store.journal s.peers data s.events s.actions s.n s.log log)
+        subst (λ mapping. Flushing s.store.journal s.peers mapping s.events s.actions s.n s.log log)
             slots flushing)
 
 pub net-gather-io-extend-n-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
