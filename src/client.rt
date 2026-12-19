@@ -144,7 +144,7 @@ impl Session {
     }
 
     #[total]
-    pub fn control(&mut self, f: &Frame<'_>, t: &Topology) -> Vec<u8>
+    pub fn control(&mut self, f: &Frame<'_>, t: &Topology, log: &Option<crate::journal::Journal>) -> Vec<u8>
         requires open { self.old.close ≡ false }
         ensures connection { specs.Protocol f.now self.old self.new }
         ensures answer { specs.Control f.now t.now result }
@@ -168,9 +168,19 @@ impl Session {
             if !signed(args[1]) { return b"-ERR value is not an integer or out of range\r\n".to_vec(); }
             return b"-ERR DB index is out of range\r\n".to_vec();
         }
-        if word(name, b"CLUSTER") && f.count == 2 && word(args[1], b"SLOTS") {
+        if word(name, b"INFO") { return crate::discovery::info(f, self.three, t.count != 1, log); }
+        if word(name, b"COMMAND") { return crate::discovery::commands(f, self.three); }
+        if word(name, b"CLUSTER") {
             if t.count == 1 { return b"-ERR cluster support disabled\r\n".to_vec(); }
-            return t.slots.as_slice().to_vec();
+            if f.count == 2 && word(args[1], b"SLOTS") { return t.slots.as_slice().to_vec(); }
+            if f.count == 2 && word(args[1], b"INFO") {
+                return crate::discovery::cluster_info(t.count, self.three);
+            }
+            if f.count == 3 && word(args[1], b"KEYSLOT") {
+                let mut out = Vec::new();
+                integer(&mut out, crate::cluster::key_slot(args[2]) as u64);
+                return out;
+            }
         }
         if word(name, b"AUTH") { return NO_PASSWORD.to_vec(); }
         if word(name, b"QUIT") {

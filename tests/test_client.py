@@ -96,3 +96,52 @@ class Handshake(unittest.TestCase):
                 run = subprocess.run([CLI, "-3", "--raw", "-c", "-p", str(base), *cmd],
                                      capture_output=True, check=True, timeout=5)
                 self.assertEqual(run.stdout.strip(), expected)
+
+
+class Discovery(unittest.TestCase):
+    def test_command_key_positions_and_arity(self):
+        with server() as (port, _), Client(port) as c:
+            for mode in (2, 3):
+                c.command("HELLO", mode)
+                commands = c.command("COMMAND")
+                rows = {row[0]: row for row in commands}
+                self.assertEqual(len(rows), c.command("COMMAND", "COUNT"))
+                self.assertEqual(c.command("command", "info"), commands)
+                self.assertEqual(c.command("COMMAND", "INFO", "get", "unknown", "SeT"),
+                                 [rows[b"get"], None, rows[b"set"]])
+                self.assertEqual({name for name, row in rows.items() if row[3:6] != [0, 0, 0]},
+                                 {b"get", b"set", b"del"})
+                for name, arity in [(b"get", 2), (b"set", -3), (b"del", 2)]:
+                    row = rows[name]
+                    self.assertEqual(len(row), 10)
+                    self.assertEqual(row[1], arity)
+                    self.assertEqual(row[3:6], [1, 1, 1])
+                    self.assertEqual(len(row[8]), 1)
+                    if mode == 3:
+                        self.assertEqual(row[8][0][b"begin_search"][b"spec"], {b"index": 1})
+                        self.assertEqual(row[8][0][b"find_keys"][b"spec"],
+                                         {b"lastkey": 0, b"keystep": 1, b"limit": 0})
+                self.assertIsInstance(c.command("COMMAND", "bad"), Error)
+
+    def test_info_storage_and_cluster_sections(self):
+        with tempfile.TemporaryDirectory() as d:
+            with server("--dir", d, "--init") as (p, _), Client(p) as c:
+                for mode in (2, 3):
+                    c.command("HELLO", mode)
+                    self.assertIn(b"redis_version:" + VERSION, c.command("INFO", "Server"))
+                    self.assertNotIn(b"loading:", c.command("info", "server"))
+                    self.assertEqual(c.command("info", "bogus"), b"")
+                    self.assertIn(b"ratdis_storage:local\r\n", c.command("INFO"))
+                    self.assertIn(b"cluster_enabled:0\r\n", c.command("INFO", "CLUSTER"))
+                    self.assertIsInstance(c.command("CLUSTER", "info"), Error)
+                    self.assertEqual(c.command("SET", "k", "v"), b"OK")
+                    self.assertIn(b"ratdis_wal_bytes:%d\r\n" % (Path(d) / "ratdis.wal").stat().st_size,
+                                  c.command("INFO", "PERSISTENCE"))
+        base = free_range(4)
+        with server("--cluster", str(base), "4", port=base) as (_, _proc), Client(base) as c:
+            for mode in (2, 3):
+                c.command("HELLO", mode)
+                self.assertIn(b"cluster_enabled:1\r\n", c.command("INFO"))
+                self.assertIn(b"ratdis_storage:volatile\r\n", c.command("INFO"))
+                self.assertIn(b"cluster_size:4\r\n", c.command("CLUSTER", "INFO"))
+                self.assertEqual(c.command("CLUSTER", "KEYSLOT", "a{foo}b"), 12182)

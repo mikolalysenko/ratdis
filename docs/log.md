@@ -259,3 +259,7 @@ The prior checked aee4c24 artifact averaged one write per 16 pipelines in two of
 The server now tracks the selected wire mode across a pipeline. The pipeline witness includes session state. The total dispatcher verifies a protocol switch on valid negotiation, a stable ID and no further dispatch after QUIT or a refused MULTI or WATCH. This last condition matters for clients that send a transaction and all its writes together.
 
 The application theorem passed. All 75 integration tests passed on the development build, including repeated RESP2/3 switches against Redis 8.12.2 and a redirect using redis-cli in RESP3. A first redis-py 8.2.1 smoke test worked standalone in both modes. In cluster mode it fetched the slot map and then failed at COMMAND. The next step is to give libraries accurate discovery for the supported commands.
+
+## 2026-12-19 · Library discovery
+
+Added bounded command discovery with real arity and key positions for GET, SET and single-key DEL. INFO exposes storage and version metadata. CLUSTER INFO reports the local static assignment, never remote liveness. The application theorem and all 77 integration tests passed. The [client harness](../tests/clients/) completed standalone and cross-owner requests with redis-py 8.2.1, node-redis 6.4.0, ioredis 6.2.0 and go-redis 9.24.1 on the development build. Added a separate workflow job for the same checks against the checked artifact.

@@ -335,7 +335,10 @@ impl Journal {
         at >= HEADER && need <= LIMIT && at <= LIMIT - need
     }
 
-    pub fn bytes(&self) -> usize { self.synced }
+    #[total]
+    pub fn bytes(&self) -> usize
+        ensures { result ≡ self.now.synced }
+    { self.synced }
 
     #[total]
     pub fn staged(&self) -> bool

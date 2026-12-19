@@ -1,0 +1,185 @@
+#![dialect(Rust)]
+// The key positions in COMMAND are part of cluster routing. Never
+// advertise variable key counts, replica reads, or unsupported commands.
+use crate::command::word;
+use crate::journal::Journal;
+use crate::resp::{self, Frame};
+
+const SYNTAX: &[u8] = b"-ERR syntax error\r\n";
+
+#[total]
+fn text(data: &[u8], three: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    if three {
+        out.push(b'=');
+        resp::decimal(&mut out, data.len().saturating_add(4));
+        out.extend_from_slice(b"\r\ntxt:");
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+    } else {
+        resp::bulk(&mut out, data);
+    }
+    out
+}
+
+#[total]
+fn field(data: &mut Vec<u8>, label: &[u8], number: usize) {
+    data.extend_from_slice(label);
+    resp::decimal(data, number);
+    data.extend_from_slice(b"\r\n");
+}
+
+#[total]
+pub fn info(f: &Frame<'_>, three: bool, cluster: bool, log: &Option<Journal>) -> Vec<u8> {
+    let section = f.args[1];
+    if f.count > 2 { return SYNTAX.to_vec(); }
+    let all = f.count == 1 || word(section, b"DEFAULT") || word(section, b"ALL");
+    let mut data = Vec::new();
+    if all || word(section, b"SERVER") {
+        data.extend_from_slice(b"# Server\r\nserver_name:ratdis\r\nredis_version:");
+        data.extend_from_slice(crate::VERSION.as_bytes());
+        data.extend_from_slice(b"\r\nredis_mode:");
+        if cluster { data.extend_from_slice(b"cluster\r\n"); }
+        else { data.extend_from_slice(b"standalone\r\n"); }
+    }
+    if all || word(section, b"PERSISTENCE") {
+        data.extend_from_slice(b"# Persistence\r\nloading:0\r\nratdis_storage:");
+        if let Some(j) = log {
+            if j.leader.is_some() { data.extend_from_slice(b"quorum\r\n"); }
+            else { data.extend_from_slice(b"local\r\n"); }
+            field(&mut data, b"ratdis_wal_bytes:", j.bytes());
+            field(&mut data, b"ratdis_compactions:", j.compactions as usize);
+            field(&mut data, b"ratdis_clock_floor_ms:", j.floor as usize);
+            field(&mut data, b"ratdis_wal_limit:", crate::journal::LIMIT);
+        } else { data.extend_from_slice(b"volatile\r\n"); }
+    }
+    if all || word(section, b"REPLICATION") {
+        data.extend_from_slice(b"# Replication\r\nrole:master\r\n");
+    }
+    if all || word(section, b"CLUSTER") {
+        data.extend_from_slice(b"# Cluster\r\n");
+        field(&mut data, b"cluster_enabled:", if cluster { 1 } else { 0 });
+    }
+    text(&data, three)
+}
+
+#[total]
+pub fn cluster_info(count: u8, three: bool) -> Vec<u8> {
+    // A static partition has no node gossip or global failure detector.
+    let mut data = b"cluster_state:ok\r\ncluster_slots_assigned:16384\r\nratdis_health_scope:local\r\n".to_vec();
+    field(&mut data, b"cluster_known_nodes:", count as usize);
+    field(&mut data, b"cluster_size:", count as usize);
+    text(&data, three)
+}
+
+// Name, arity (negative for a minimum), command flag, and key access.
+const TABLE: [(&[u8], &[u8], &[u8], &[u8]); 12] = [
+    (b"get", b"2", b"readonly", b"RO"),
+    (b"set", b"-3", b"write", b"OW"),
+    (b"del", b"2", b"write", b"RM"),
+    (b"ping", b"-1", b"fast", b""),
+    (b"echo", b"2", b"fast", b""),
+    (b"hello", b"-1", b"fast", b""),
+    (b"select", b"2", b"fast", b""),
+    (b"quit", b"1", b"fast", b""),
+    (b"client", b"-2", b"", b""),
+    (b"cluster", b"-2", b"", b""),
+    (b"command", b"-1", b"", b""),
+    (b"info", b"-1", b"", b""),
+];
+
+#[total]
+fn entry(out: &mut Vec<u8>, i: usize, three: bool)
+    requires { i < 12 }
+{
+    let (name, arity, flag, keys) = TABLE[i];
+    out.extend_from_slice(b"*10\r\n");
+    resp::bulk(out, name);
+    out.push(b':');
+    out.extend_from_slice(arity);
+    out.extend_from_slice(b"\r\n");
+    out.push(if three { b'~' } else { b'*' });
+    if flag.is_empty() {
+        out.extend_from_slice(b"0\r\n");
+    } else {
+        out.extend_from_slice(b"1\r\n");
+        resp::bulk(out, flag);
+    }
+    if keys.is_empty() { out.extend_from_slice(b":0\r\n:0\r\n:0\r\n"); }
+    else { out.extend_from_slice(b":1\r\n:1\r\n:1\r\n"); }
+    if three { out.extend_from_slice(b"~0\r\n~0\r\n"); }
+    else { out.extend_from_slice(b"*0\r\n*0\r\n"); }
+    if keys.is_empty() {
+        out.extend_from_slice(b"*0\r\n");
+    } else {
+        out.extend_from_slice(b"*1\r\n");
+        if three { out.extend_from_slice(b"%3\r\n"); }
+        else { out.extend_from_slice(b"*6\r\n"); }
+        resp::bulk(out, b"flags");
+        if three { out.extend_from_slice(b"~2\r\n"); }
+        else { out.extend_from_slice(b"*2\r\n"); }
+        resp::bulk(out, keys);
+        if i == 0 { resp::bulk(out, b"access"); }
+        else if i == 1 { resp::bulk(out, b"update"); }
+        else { resp::bulk(out, b"delete"); }
+        resp::bulk(out, b"begin_search");
+        if three { out.extend_from_slice(b"%2\r\n"); }
+        else { out.extend_from_slice(b"*4\r\n"); }
+        resp::bulk(out, b"type");
+        resp::bulk(out, b"index");
+        resp::bulk(out, b"spec");
+        if three { out.extend_from_slice(b"%1\r\n"); }
+        else { out.extend_from_slice(b"*2\r\n"); }
+        resp::bulk(out, b"index");
+        out.extend_from_slice(b":1\r\n");
+        resp::bulk(out, b"find_keys");
+        if three { out.extend_from_slice(b"%2\r\n"); }
+        else { out.extend_from_slice(b"*4\r\n"); }
+        resp::bulk(out, b"type");
+        resp::bulk(out, b"range");
+        resp::bulk(out, b"spec");
+        if three { out.extend_from_slice(b"%3\r\n"); }
+        else { out.extend_from_slice(b"*6\r\n"); }
+        resp::bulk(out, b"lastkey");
+        out.extend_from_slice(b":0\r\n");
+        resp::bulk(out, b"keystep");
+        out.extend_from_slice(b":1\r\n");
+        resp::bulk(out, b"limit");
+        out.extend_from_slice(b":0\r\n");
+    }
+    out.extend_from_slice(b"*0\r\n");
+}
+
+#[total]
+fn lookup(out: &mut Vec<u8>, name: &[u8], three: bool) {
+    let mut i = 0;
+    while i < TABLE.len() {
+        if word(name, TABLE[i].0) { entry(out, i, three); return; }
+        i += 1;
+    }
+    if three { out.extend_from_slice(b"_\r\n"); }
+    else { out.extend_from_slice(b"$-1\r\n"); }
+}
+
+#[total]
+pub fn commands(f: &Frame<'_>, three: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    if f.count == 2 && word(f.args[1], b"COUNT") {
+        field(&mut out, b":", TABLE.len());
+    } else if f.count == 1 || (f.count == 2 && word(f.args[1], b"INFO")) {
+        field(&mut out, b"*", TABLE.len());
+        let mut i = 0;
+        while i < TABLE.len() {
+            entry(&mut out, i, three);
+            i += 1;
+        }
+    } else if f.count > 2 && f.count <= f.args.len() && word(f.args[1], b"INFO") {
+        field(&mut out, b"*", f.count - 2);
+        let mut j = 2;
+        while j < f.count {
+            lookup(&mut out, f.args[j], three);
+            j += 1;
+        }
+    } else { return SYNTAX.to_vec(); }
+    out
+}
