@@ -1,0 +1,113 @@
+-- A successful pair choice preserves every nonzero successor. A recovered
+-- record naming an existing successor can never be reassigned to another.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use consensus-Position, replication-Identity, rebuild-Place
+from Rattle.ratdis.specs.Resume use CompleteRead
+from Rattle.ratdis.specs.Read use Read
+from Rattle.ratdis.specs.Promise use promise, permanent as active
+from Rattle.ratdis.specs.Consensus use Voter, Votes, has, quorum, intersection, at_most
+from Rattle.ratdis.specs.Election use position
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.ratdis.specs.Release use Write
+from Rattle.ratdis.specs.Rename use Replacing, Replaced, ReplacingWith, ReplacedWith, Sync
+from Rattle.std.specs.System.Io use Exchange
+from RattleIntegers.Integer use pos
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌, ◌≢◌
+
+abbrev pub Successor : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Successor old i j a b fresh group =
+    (old ≢ 0) × (i < 3) × (j < 3) × (i ≢ j) × (group ≢ 0) × (group ≢ old)
+    × (a ≢ 0 → group ≡ a) × (b ≢ 0 → group ≡ b)
+    × (a ≡ 0 → b ≡ 0 → group ≡ fresh)
+
+abbrev pub Survivor : consensus-Position → consensus-Position → Bool → Type 0
+Survivor a b left =
+    ((left ≡ true) × at_most (position b) (position a))
+    ⊎ ((left ≡ false) × at_most (position a) (position b))
+
+-- A publication needs a quorum of persistent, nonzero seals. Surviving
+-- storage may advance from zero but never change a nonzero assignment.
+abbrev pub Approved : (Voter → ℕ) → Votes → ℕ → Type 0
+Approved labels votes group =
+    (group ≢ 0) × quorum votes × ((v : Voter) → has votes v → labels v ≡ group)
+
+pub unique : (old new : Voter → ℕ) (left right : Votes) (a b : ℕ) →
+    ((v : Voter) → old v ≢ 0 → new v ≡ old v) →
+    Approved old left a → Approved new right b → a ≡ b
+unique old new left right a b stable first second =
+    let overlap = intersection left right first.1 second.1 in
+    let v = overlap.0 in
+    let was = first.2 v overlap.1 in
+    let now = second.2 v overlap.2 in
+    grind only (was, now, stable v (grind only (first.0, was)))
+
+abbrev pub pending : List ℕ
+pending = [ 114, 97, 116, 100, 105, 115, 46, 114, 101, 116, 105, 114, 101, 100, 46, 110, 101, 120, 116, 0 ]
+
+abbrev pub permanent : List ℕ
+permanent = [ 114, 97, 116, 100, 105, 115, 46, 114, 101, 116, 105, 114, 101, 100, 0 ]
+
+abbrev pub retirement : replication-Identity → ℕ → ℕ → List ℕ
+retirement id other group = packet id record {
+    op = 11; promise = group; size = 0; checksum = 0;
+    point = record { term = other; generation = 0; bytes = 16 }
+}
+
+abbrev pub Sealing : ℕ → ℕ → replication-Identity → ℕ → ℕ → List Exchange → List Exchange → Type 0
+Sealing dir file id other group before log =
+    Write file (retirement id other group) before log
+    ⊎ ((written : List Exchange) × (w : Write file (retirement id other group) before written)
+        × (w.call.result ≡ pos 60) × Replacing dir file pending permanent written log)
+
+abbrev pub Sealed : ℕ → ℕ → replication-Identity → ℕ → ℕ → List Exchange → List Exchange → Bool → Type 0
+Sealed dir file id other group before after ok =
+    ((w : Write file (retirement id other group) before after) × (w.call.result ≢ pos 60) × (ok ≡ false))
+    ⊎ ((written : List Exchange) × (w : Write file (retirement id other group) before written)
+        × (w.call.result ≡ pos 60) × Replaced dir file pending permanent written after ok)
+
+abbrev pub Replacement : replication-Identity → replication-Identity → replication-Identity → Type 0
+Replacement a b t =
+    (a.member ≢ b.member) × (a.member < 3) × (b.member < 3) × (t.member < 3)
+    × (a.group ≢ 0) × (a.group ≡ b.group) × (t.group ≢ 0) × (t.group ≢ a.group)
+    × (a.count ≡ b.count) × (a.count ≡ t.count) × (a.count ≤ 16384)
+    × (a.owner ≡ b.owner) × (a.owner ≡ t.owner) × (a.owner < a.count)
+
+abbrev pub seed : List ℕ
+seed = [ 114, 97, 116, 100, 105, 115, 46, 115, 101, 101, 100, 0 ]
+
+abbrev pub seed_promise : replication-Identity → List ℕ
+seed_promise id = promise id 0
+
+abbrev pub Witnessing : rebuild-Place → List ℕ → List Exchange → List Exchange → Type 0
+Witnessing p bytes before log =
+    Read p.file 0 0 60 before log ⊎ ((mid : List Exchange)
+        × CompleteRead p.file 0 bytes before mid true × Sync p.dir mid log)
+
+abbrev pub Witnessed : rebuild-Place → List ℕ → List Exchange → List Exchange → Type 0
+Witnessed p bytes before log =
+    (mid : List Exchange) × CompleteRead p.file 0 bytes before mid true
+    × (s : Sync p.dir mid log) × (s.call.result ≡ pos 0)
+
+abbrev pub Activating : rebuild-Place → rebuild-Place → rebuild-Place →
+    List Exchange → List Exchange → Type 0
+Activating a b t before log =
+    let x = retirement a.id b.id.member t.id.group in
+    let y = retirement b.id a.id.member t.id.group in
+    let z = seed_promise t.id in
+    Replacement a.id b.id t.id ×
+    (Witnessing a x before log ⊎ ((one : List Exchange) × Witnessed a x before one ×
+        (Witnessing b y one log ⊎ ((two : List Exchange) × Witnessed b y one two ×
+            (Witnessing t z two log ⊎ ((three : List Exchange) × Witnessed t z two three ×
+                ReplacingWith t.dir t.file seed active 1 three log))))))
+
+abbrev pub Activated : rebuild-Place → rebuild-Place → rebuild-Place →
+    List Exchange → List Exchange → Type 0
+Activated a b t before log =
+    (one two three : List Exchange) × Replacement a.id b.id t.id
+    × Witnessed a (retirement a.id b.id.member t.id.group) before one
+    × Witnessed b (retirement b.id a.id.member t.id.group) one two
+    × Witnessed t (seed_promise t.id) two three
+    × ReplacedWith t.dir t.file seed active 1 three log true

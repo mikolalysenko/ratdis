@@ -1,0 +1,104 @@
+-- The two survivors are exclusively locked at the ends of their durable
+-- histories. No term increment is necessary for an offline replacement.
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.ratdis.types use consensus-Position, rebuild-Place
+from Rattle.ratdis.specs.Consensus use Voter, first, second, third, Votes, has, quorum, intersection,
+    Point, at_most, transitive, Cell, initial, seen, legal, advances, Trace, Published, Streams,
+    descends, view, prefix, preservation
+from Rattle.ratdis.specs.Election use position
+from Rattle.ratdis.specs.Rebuild use Survivor, Activated, Approved, retirement
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.ratdis.specs.Codec use long, word
+from native.List use get_or
+from native.Bool use eqb
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+
+abbrev pub member : ℕ → Voter
+member i = cond (eqb i 0) first (cond (eqb i 1) second third)
+
+abbrev pub pair : ℕ → ℕ → Votes
+pair i j = record {
+    a = eqb i 0 || eqb j 0;
+    b = eqb i 1 || eqb j 1;
+    c = eqb i 2 || eqb j 2
+}
+
+pub enough : (i j : ℕ) → i < 3 → j < 3 → i ≢ j → quorum (pair i j)
+enough i j lo hi distinct = grind
+
+pub either : (i j : ℕ) (v : Voter) → has (pair i j) v → (v ≡ member i) ⊎ (v ≡ member j)
+either i j first hit = grind
+either i j second hit = grind
+either i j third hit = grind
+
+-- Decode the ID from the actual bytes returned by each source read.
+-- The storage assumption identifies each read with its locked member.
+abbrev pub labels : (Voter → List ℕ) → Voter → ℕ
+labels disk v = word (disk v) 20 8
+
+pub approval : (a b t : rebuild-Place) (before after : List Exchange)
+    (disk : Voter → List ℕ) (ok : Activated a b t before after) →
+    t.id.group < 18446744073709551616 →
+    disk (member a.id.member) ≡ get_or ok.4.1.0.call.received 0 [] →
+    disk (member b.id.member) ≡ get_or ok.5.1.0.call.received 0 [] →
+    Approved (labels disk) (pair a.id.member b.id.member) t.id.group
+approval a b t before after disk ok fits one two =
+    let ids = ok.3 in
+    let x : disk (member a.id.member) ≡ retirement a.id b.id.member t.id.group =
+        grind only (one, (ok.4.1.1 refl).1) in
+    let y : disk (member b.id.member) ≡ retirement b.id a.id.member t.id.group =
+        grind only (two, (ok.5.1.1 refl).1) in
+    let left : word (retirement a.id b.id.member t.id.group) 20 8 ≡ t.id.group = long t.id.group fits in
+    let right : word (retirement b.id a.id.member t.id.group) 20 8 ≡ t.id.group = long t.id.group fits in
+    (ids.6, enough a.id.member b.id.member ids.1 ids.2 ids.0,
+        λ v present. grind only (either a.id.member b.id.member v present, x, y, left, right))
+
+abbrev pub final : Cell → List Cell → Cell
+final x [] = x
+final _ (y ∷ ys) = final y ys
+
+pub forward : (x : Cell) (xs : List Cell) →
+    legal x xs → at_most x.latest (final x xs).latest
+forward x [] _ = grind
+forward x (y ∷ ys) run =
+    transitive x.latest y.latest (final y ys).latest
+        (advances x y run.0).2 (forward y ys run.1)
+
+pub retained : (x : Cell) (xs : List Cell) (y : Cell) →
+    legal x xs → seen y xs → at_most y.latest (final x xs).latest
+retained _ [] _ _ never = absurd never
+retained x (z ∷ zs) y run (inl here) = grind only (here, forward z zs run.1)
+retained x (z ∷ zs) y run (inr there) = retained z zs y run.1 there
+
+abbrev pub selected : consensus-Position → consensus-Position → Bool → Point
+selected a b left = cond left (position a) (position b)
+
+-- Includes writes committed in the very same term as the selected parent.
+pub covers : (tr : Trace) (i j : ℕ) (a b : consensus-Position) (left : Bool) →
+    i < 3 → j < 3 → i ≢ j →
+    (final initial (tr.history (member i))).latest ≡ position a →
+    (final initial (tr.history (member j))).latest ≡ position b →
+    Survivor a b left → (p : Point) → Published tr p → at_most p (selected a b left)
+covers tr i j a b left lo hi distinct one two choose p done =
+    let reports = done.reports in
+    let hit = intersection reports.set (pair i j) reports.enough (enough i j lo hi distinct) in
+    let v = hit.0 in
+    let last = (final initial (tr.history v)).latest in
+    let progress = retained initial (tr.history v) (reports.cells v) (tr.valid v) (reports.occurred v hit.1) in
+    let prior : at_most p last = grind only (progress, done.accepted v hit.1) in
+    let maximum : at_most last (selected a b left) =
+        grind only (one, two, choose, either i j v hit.2) in
+    transitive p last (selected a b left) prior maximum
+
+pub recovers : (tr : Trace) (lines : Streams) (i j : ℕ) (a b : consensus-Position) (left : Bool)
+    (ancestors : List Point) → i < 3 → j < 3 → i ≢ j →
+    (final initial (tr.history (member i))).latest ≡ position a →
+    (final initial (tr.history (member j))).latest ≡ position b →
+    Survivor a b left → descends tr lines (selected a b left) ancestors →
+    (p : Point) → Published tr p → prefix (view lines p) (view lines (selected a b left))
+recovers tr lines i j a b left ancestors lo hi distinct one two choice chain p done =
+    preservation tr lines p (selected a b left) ancestors done
+        (covers tr i j a b left lo hi distinct one two choice p done) chain

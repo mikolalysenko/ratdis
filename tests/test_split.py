@@ -191,7 +191,8 @@ class Split(unittest.TestCase):
         for target in (b, self.source):
             for name in ("ratdis.failed", "ratdis.wal.next", "ratdis.wal.init", "ratdis.mirror",
                          "ratdis.mirror.next", "ratdis.promise", "ratdis.promise.next",
-                         "ratdis.retired", "ratdis.replica", "ratdis.replica.next"):
+                         "ratdis.retired", "ratdis.retired.next", "ratdis.seed",
+                         "ratdis.replica", "ratdis.replica.next"):
                 stale = target / name
                 stale.touch(mode=0o600)
                 stale.write_bytes(b"preserve me")

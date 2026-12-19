@@ -1,0 +1,106 @@
+#![dialect(Rattle)]
+// Offline replacement uses the original group and the other survivor as
+// the key. Zero reserves the pair. Once either member names a successor
+// the command may only finish activating those original three seeds.
+use crate::consensus::{self, Position};
+use crate::replication::{self as rpc, Identity, Message};
+
+pub const RETIRE: u8 = 11;
+
+#[total]
+pub fn successor(old: u64, i: u8, j: u8, a: u64, b: u64, fresh: u64) -> u64
+    ensures safe {
+        result ≢ 0 → specs.Successor old i j a b fresh result
+    }
+    ensures complete {
+        (group : ℕ) → specs.Successor old i j a b fresh group → result ≡ group
+    }
+{
+    if old == 0 || i >= 3 || j >= 3 || i == j { return 0; }
+    if a != 0 && b != 0 && a != b { return 0; }
+    let group = if a != 0 { a } else if b != 0 { b } else { fresh };
+    if group == old { return 0; }
+    group
+}
+
+#[total]
+pub fn first(a: Position, b: Position) -> bool
+    ensures highest { specs.Survivor a b result }
+{
+    consensus::newer(a, b)
+}
+
+#[total]
+fn header(id: Identity, other: u8, group: u64) -> [u8; rpc::HEADER]
+    ensures { result ≡ specs.retirement id other group }
+{
+    let point = Position { term: other as u64, generation: 0, bytes: 16 };
+    Message::new(RETIRE, group, point).encode(id)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn seal(dir: u32, file: u32, id: Identity, other: u8, group: u64) -> bool
+    always io { specs.Own (specs.Sealing dir file id other group io.old) io.log }
+    ensures io { specs.Sealed dir file id other group io.old io.new result }
+{
+    let packet = header(id, other, group);
+    if std::os::linux::write(file, &packet) != 60 { return false; }
+    crate::storage::swap(dir, file, b"ratdis.retired.next\0", b"ratdis.retired\0")
+}
+
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub id: Identity,
+    pub dir: u32,
+    pub file: u32,
+}
+
+#[total]
+fn matches(a: Identity, b: Identity, target: Identity) -> bool
+    ensures sound { result ≡ true → specs.Replacement a b target }
+    ensures complete { specs.Replacement a b target → result ≡ true }
+{
+    a.member != b.member && a.member < 3 && b.member < 3 && target.member < 3 &&
+        a.group != 0 && a.group == b.group && target.group != 0 && target.group != a.group &&
+        a.count == b.count && a.count == target.count && a.count <= crate::cluster::MAX_OWNERS &&
+        a.owner == b.owner && a.owner == target.owner && a.owner < a.count
+}
+
+// Recheck the exact disk record and the durability of its directory name.
+// A short or mismatching read cannot authorize even a rename attempt.
+#[never_panics]
+#[unconfined]
+fn witness(place: Place, expected: &[u8; rpc::HEADER]) -> bool
+    always io { specs.Own (specs.Witnessing place expected.now io.old) io.log }
+    ensures io { result ≡ true → specs.Witnessed place expected.now io.old io.new }
+{
+    let mut buf = [0u8; rpc::HEADER];
+    if !crate::resume::full(place.file, 0, &mut buf) { return false; }
+    if !crate::policy::same(&buf, expected) { return false; }
+    std::os::linux::fsync(place.dir) == 0
+}
+
+#[total]
+fn promise(id: Identity) -> [u8; rpc::HEADER]
+    ensures { result ≡ specs.seed_promise id }
+{
+    Message::new(rpc::PROMISE, 0, rpc::empty()).encode(id)
+}
+
+// RENAME_NOREPLACE prevents a retry from resetting an existing promise.
+#[never_panics]
+#[unconfined]
+pub fn activate(a: Place, b: Place, target: Place) -> bool
+    always io { specs.Own (specs.Activating a b target io.old) io.log }
+    ensures io { result ≡ true → specs.Activated a b target io.old io.new }
+{
+    if !matches(a.id, b.id, target.id) { return false; }
+    let first = header(a.id, b.id.member, target.id.group);
+    let second = header(b.id, a.id.member, target.id.group);
+    let initial = promise(target.id);
+    if !witness(a, &first) { return false; }
+    if !witness(b, &second) { return false; }
+    if !witness(target, &initial) { return false; }
+    crate::storage::swap_with(target.dir, target.file, b"ratdis.seed\0", b"ratdis.promise\0", 1)
+}

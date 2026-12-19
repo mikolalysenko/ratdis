@@ -37,6 +37,9 @@ from Rattle.ratdis.specs.Startup use same_signature, rejected_tag, from_replay, 
 from Rattle.ratdis.crate.needs use startup-open-io-returns-in_err-end-goal, startup-open-io-returns-in_err-floor-goal
 from Rattle.ratdis.crate.needs use startup-scan-io-returns-then-not-tag-goal, startup-scan-io-returns-goal
 from Rattle.ratdis.specs.Replica use Verified
+from Rattle.ratdis.crate.needs use rebuild-activate-io-witness-3-always-goal, rebuild-activate-io-swap_with-always-goal
+from Rattle.ratdis.crate.needs use rebuild-seal-io-returns-then-write-ne60-goal,
+    rebuild-seal-io-swap-always-goal, rebuild-seal-io-returns-goal
 from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
     vote-save-io-returns-then-write-ne60-goal, vote-save-io-swap-always-goal, vote-save-io-returns-goal,
     voter-impl-Voter-append-io-record-answer-always-goal, voter-impl-Voter-append-io-returns-goal
@@ -1371,6 +1374,52 @@ vote-reply-io-returns known =
         grind only known.new.ensures.value in
     record { plain = _; io = subst (λ bytes. Pushed a.peer bytes known.io.old known.transmit.io known.transmit.result)
         exact_bytes known.transmit.ensures.io }
+
+pub rebuild-activate-io-witness-3-always {𝓁} : rebuild-activate-io-witness-3-always-goal {𝓁}
+rebuild-activate-io-witness-3-always known =
+    let ids = known.matches.ensures.sound known.if-not-matches.is in
+    let left = known.witness.ensures.io known.if-not-witness.is in
+    let right = known.witness-2.ensures.io known.if-not-witness-2.is in
+    own_steps λ log event.
+        (ids, inr (known.witness.io, grind only (left, known.header-first.ensures.value),
+            inr (known.witness-2.io, grind only (right, known.header-second.ensures.value),
+                inl (grind only (event, known.promise-initial.ensures.value)))))
+
+pub rebuild-activate-io-swap_with-always {𝓁} : rebuild-activate-io-swap_with-always-goal {𝓁}
+rebuild-activate-io-swap_with-always known =
+    let ids = known.matches.ensures.sound known.if-not-matches.is in
+    let left = known.witness.ensures.io known.if-not-witness.is in
+    let right = known.witness-2.ensures.io known.if-not-witness-2.is in
+    let seed = known.witness-3.ensures.io known.if-not-witness-3.is in
+    own_steps λ log swap.
+        (ids, inr (known.witness.io, grind only (left, known.header-first.ensures.value),
+            inr (known.witness-2.io, grind only (right, known.header-second.ensures.value),
+                inr (known.witness-3.io, grind only (seed, known.promise-initial.ensures.value), swap))))
+
+pub rebuild-seal-io-returns-then-write-ne60 {𝓁} : rebuild-seal-io-returns-then-write-ne60-goal {𝓁}
+rebuild-seal-io-returns-then-write-ne60 known =
+    let w = known.write.ensures.io in
+    let bytes = known.header-packet.ensures.value in
+    record { plain = _; io = inl (record {
+        call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+    }, grind only (w.1.0, known.if-write-ne60.is), refl) }
+
+pub rebuild-seal-io-swap-always {𝓁} : rebuild-seal-io-swap-always-goal {𝓁}
+rebuild-seal-io-swap-always known =
+    let w = known.write.ensures.io in
+    let bytes = known.header-packet.ensures.value in
+    own_steps λ _ swap.
+        inr (known.write.io, record {
+            call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+        }, grind only (w.1.0, known.if-write-ne60.is), swap)
+
+pub rebuild-seal-io-returns {𝓁} : rebuild-seal-io-returns-goal {𝓁}
+rebuild-seal-io-returns known =
+    let w = known.write.ensures.io in
+    let bytes = known.header-packet.ensures.value in
+    record { plain = _; io = inr (known.write.io, record {
+        call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+    }, grind only (w.1.0, known.if-write-ne60.is), known.swap.ensures.io) }
 
 pub vote-save-io-returns-then-write-ne60 {𝓁} : vote-save-io-returns-then-write-ne60-goal {𝓁}
 vote-save-io-returns-then-write-ne60 known =
