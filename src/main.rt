@@ -26,6 +26,7 @@ mod replication;
 mod resp;
 mod promote;
 mod resume;
+mod review;
 mod split;
 mod startup;
 mod storage;

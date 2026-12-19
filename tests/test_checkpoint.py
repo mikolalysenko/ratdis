@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 
+from test_cache import colliders
 from test_journal import FRONTIER, boundary, fail_syscall
 from test_release import BLOCK, churn
 from test_split import freeze, records
@@ -107,6 +108,57 @@ class Checkpoint(unittest.TestCase):
                              [b"leased", b"", None, None, None])
             self.assertEqual(c.command("PEXPIRETIME", key), deadline)
         self.assertEqual(self.command("--check").returncode, 0)
+
+    def test_cross_page_dense_row_sparse_rows_and_tail(self):
+        # One full 16-way row is larger than a page. The second request
+        # begins at the first unconsumed record inside the previous range.
+        keys = colliders(16) + [b"tz\0" + bytes([i]) * 28 for i in range(32)]
+        values = [bytes([i]) * (4096 - i) for i in range(len(keys))]
+        with server(*self.args, "0", "--init") as (port, _), Client(port) as c:
+            self.assertEqual(churn(c, 256), [b"OK"] * 256)
+            self.assertEqual(c.command("DEL", "k"), 1)
+            self.assertEqual(c.pipeline([("SET", k, v, "EX", 1200) for k, v in zip(keys, values)]),
+                             [b"OK"] * len(keys))
+            deadlines = c.pipeline([("PEXPIRETIME", k) for k in keys])
+        old = freeze(self.path)
+        # Fail only the second page of the stage, not the initial scan.
+        # The source starts with 4096-byte records. The stage starts with
+        # a clock and 15 complete records in row zero.
+        second = 16 + 28 + sum(28 + len(k) + len(v) for k, v in zip(keys[:15], values[:15]))
+        result = self.command(inject=lambda: fail_syscall(b"pread64", equals=[(3, second)]))
+        self.assertGreater(result.returncode, 0, result)
+        self.assertIn(b"restart verification", result.stderr)
+        self.assertEqual(freeze(self.path), old)
+        self.assertTrue(self.stage.is_file())
+        with server(*self.args, "1") as (port, _), Client(port) as c:
+            self.assertFalse(self.stage.exists())
+            entries = list(records(self.path.read_bytes()))
+            self.assertEqual(entries[0][0], 65536)
+            self.assertEqual([r[0] for r in entries[1:17]], list(range(16)))
+            self.assertCountEqual([r[1:] for r in entries[1:]], list(zip(keys, values, deadlines)))
+            self.assertEqual(c.pipeline([("GET", k) for k in keys]), values)
+        self.assertEqual(self.command("--check").returncode, 0)
+        with server(*self.args, "0") as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("PEXPIRETIME", k) for k in keys]), deadlines)
+
+    def test_empty_and_clock_only_snapshots(self):
+        for lease in (False, True):
+            with self.subTest(lease=lease):
+                with server(*self.args, "0", "--init") as (port, _), Client(port) as c:
+                    self.assertEqual(churn(c, 256), [b"OK"] * 256)
+                    if lease:
+                        self.assertEqual(c.command("SET", "k", "expired", "PX", 10), b"OK")
+                    else:
+                        self.assertEqual(c.command("DEL", "k"), 1)
+                if lease:
+                    time.sleep(.025)
+                with server(*self.args, "1") as (port, _), Client(port) as c:
+                    self.assertIsNone(c.command("GET", "k"))
+                    size = 44 if lease else 16
+                    self.assertEqual(self.path.stat().st_size, size)
+                    self.assertEqual(os.getxattr(self.path, FRONTIER), boundary(size))
+                self.assertEqual(self.command("--check").returncode, 0)
+                self.path.unlink()
 
     def test_damaged_superseded_record_refuses_publication(self):
         self.fill()

@@ -72,3 +72,24 @@ pub fn open(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
     let floor = scan(fd, cache, scratch, base, end, count, owner)?;
     Some(Origin { end, floor })
 }
+
+// Only for a newly staged checkpoint. A mismatch may refuse even a
+// valid WAL. Success establishes the same Opened witness as full replay
+// against an empty table, with the exact image supplied by the writer.
+#[never_panics]
+#[unconfined]
+pub(crate) fn confirm(fd: u32, blank: &Cache, expected: &Cache, clock: u64, scratch: &mut [u8],
+    bytes: usize, count: u16, owner: u16) -> Option<Origin>
+    requires table { specs.Empty blank.now.buckets × (length expected.now.buckets ≡ 4096) }
+    requires room { length scratch.old ≡ 65536 }
+    always io { specs.Own (specs.Opening fd 0 bytes count owner io.old) io.log }
+    ensures io {
+        result ≢ None →
+        specs.Opened fd 0 bytes count owner blank.now.buckets expected.now.buckets io.old io.new result
+    }
+{
+    let end = frontier::inspect(fd, bytes)?;
+    if !tag(fd, 0, count, owner) { return None; }
+    if !crate::review::replay(fd, blank, expected, clock, scratch, end, count, owner) { return None; }
+    Some(Origin { end, floor: clock })
+}

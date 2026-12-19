@@ -1,0 +1,109 @@
+-- The cursor identifies the prefix already verified on this descriptor.
+-- Completed rows match the final image. Only the current row is partial.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use review-Cursor as Cursor
+from Rattle.ratdis.specs.Key use cache-Entry as Entry
+from Rattle.ratdis.specs.Store use Empty
+from Rattle.ratdis.specs.Snapshot use partial, vacancy, filled, fill_cell, record_at
+from Rattle.ratdis.specs.Transition use Table, Image, start, Enabled, apply
+from Rattle.ratdis.specs.Replay use RoutedRun, push, begin
+from Rattle.ratdis.specs.Replica use Assigned
+from Rattle.ratdis.specs.Recovery use Mutation, encoded
+from Rattle.ratdis.specs.Codec use Legal
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next
+from RattleGenerated.Prelude use Some
+from native.List use length, take, drop, set, get_elem?, get_or, get_elem?-eq-get_or, set-get_or,
+    length-take, take-length, drop_of_length-le
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌, refl, sym
+from std.Logic use ◌⊎◌, inl, inr
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+
+abbrev pub Skipped : Table → ℕ → ℕ → Type 0
+Skipped t b k = (b ≤ k) × (k ≤ length t)
+    × ((initial : Table) → Empty initial → partial initial t b ≡ partial initial t k)
+
+vacant : (initial t : Table) (b : ℕ) → Empty initial → length t ≡ 4096 → b < length t →
+    set (partial initial t b) b [] ≡ partial initial t b
+vacant initial t b empty shape inside =
+    let h = vacancy initial t b empty shape inside in
+    grind only (h.1, get_elem?-eq-get_or (partial initial t b) [] h.0,
+        set-get_or (partial initial t b) b [])
+
+pub skip : (t : Table) (b k : ℕ) → length t ≡ 4096 → Skipped t b k →
+    get_elem? t k ≡ Some [] → Skipped t b (k + 1)
+skip t b k shape skipped found =
+    (omega only skipped.0, omega only (at_bound t k found), λ initial empty.
+        grind only (skipped.2 initial empty, filled initial t k [] empty shape found,
+            vacant initial t k empty shape (at_bound t k found)))
+
+abbrev pub prefix : Table → Table → Cursor → Image
+prefix initial t c =
+    let complete = partial initial t c.b in
+    start (cond (eqb c.i 0) complete (set complete c.b (take c.i (get_or t c.b [])))) c.floor
+
+pub first : (initial t : Table) (c : Cursor) → Empty initial → Skipped t 0 c.b →
+    c.i ≡ 0 → c.floor ≡ 0 → prefix initial t c ≡ start initial 0
+first initial t c empty skipped i time = grind only (skipped.2 initial empty, i, time)
+
+pub last : (initial t : Table) (c : Cursor) (clock : ℕ) → Empty initial → length t ≡ 4096 →
+    c.b ≡ 4096 → c.i ≡ 0 → c.floor ≡ clock → prefix initial t c ≡ start t clock
+last initial t c clock empty shape b i time =
+    let done = drop_of_length-le initial {i = c.b} (omega only (empty.0, b)) in
+    let whole : partial initial t c.b ≡ t = grind only (b, done, shape, take-length t, append-nil t) in
+    grind only (whole, i, time)
+
+abbrev pub Reviewed : Table → Cursor → Cursor → Mutation → Type 0
+Reviewed t a b r =
+    ((a.floor < r.deadline) × (r.cell ≡ 65536) × (b.floor ≡ r.deadline) × (a.b ≡ b.b) × (a.i ≡ b.i))
+    ⊎ ((es : List Entry) × (e : Entry) × (get_elem? t a.b ≡ Some es) × (get_elem? es a.i ≡ Some e)
+        × (0 < e.deadline) × (a.i < 16) × (r ≡ record_at a.b a.i e) × (b.floor ≡ a.floor)
+        × (((b.b ≡ a.b) × (b.i ≡ a.i + 1))
+           ⊎ ((a.i + 1 ≡ length es) × Skipped t (a.b + 1) b.b × (b.i ≡ 0))))
+
+pub checked : (initial t : Table) (a b : Cursor) (r : Mutation) →
+    Empty initial → length t ≡ 4096 → Reviewed t a b r →
+    Enabled (prefix initial t a) r × (apply (prefix initial t a) r ≡ prefix initial t b)
+checked initial t a b r empty shape (inl clock) =
+    (inl (clock.1, clock.0), grind only (clock.1, clock.2, clock.3, clock.4))
+checked initial t a b r empty shape (inr row) =
+    let es = row.0 in
+    let e = row.1 in
+    let shape_b = at_bound t a.b row.2 in
+    let space = vacancy initial t a.b empty shape shape_b in
+    let i = a.i in
+    let front = partial initial t a.b in
+    let old = take i es in
+    let n = at_bound es i row.3 in
+    let index : i ≡ length old = omega only (n, length-take i es) in
+    let start_row : prefix initial t a ≡ start (set front a.b old) a.floor =
+        grind only (row.2, get_elem?-eq-get_or t [] shape_b, vacant initial t a.b empty shape shape_b) in
+    let change = fill_cell front a.floor a.b i old e space.0 (omega only (shape_b, shape)) row.5 index row.4 in
+    let appended = take_next es i row.3 in
+    let finish : prefix initial t b ≡ start (set front a.b (old ++ [ e ])) a.floor =
+        elim row.8 [
+            inl more ↦ grind only (row.2, row.7, more, appended, get_elem?-eq-get_or t [] shape_b)
+          | inr full ↦ grind only (full.0, full.1.2 initial empty, full.2, row.7, appended, take-length es,
+                filled initial t a.b es empty shape row.2)
+        ] in
+    (grind only (change.0, row.6, start_row), grind only (change.1, row.6, start_row, finish))
+
+abbrev pub Traversed : (n i at : ℕ) → Table → Cursor → List ℕ → Cursor → Type 0
+Traversed n i at t a bytes b =
+    (initial : Table) → Empty initial →
+    RoutedRun n i at (prefix initial t a) bytes (prefix initial t b)
+
+pub begin_page : (n i at : ℕ) (t : Table) (a : Cursor) → Traversed n i at t a [] a
+begin_page n i at t a initial empty = begin n i at (prefix initial t a)
+
+pub extend : (n i at : ℕ) (t : Table) (bytes : List ℕ) (pos m : ℕ)
+    (a b c : Cursor) (r : Mutation) →
+    length t ≡ 4096 → pos ≤ length bytes → Traversed n i at t a (take pos bytes) b →
+    Legal (at + pos) r → Reviewed t b c r → take m (drop pos bytes) ≡ encoded (at + pos) r →
+    Assigned n i r.cell r.key → Traversed n i at t a (take (pos + m) bytes) c
+extend n i at t bytes pos m a b c r shape inside trace legal checked_cell exact assigned initial empty =
+    let step = checked initial t b c r empty shape checked_cell in
+    let more = push n i at bytes pos m (prefix initial t a) (prefix initial t b) r inside
+        (trace initial empty) legal step.0 exact assigned in
+    grind only (more, step.1)
