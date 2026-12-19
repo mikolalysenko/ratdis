@@ -1396,7 +1396,7 @@ pub startup-scan-io-returns {𝓁} : startup-scan-io-returns-goal {𝓁}
 startup-scan-io-returns known =
     let a = known.args in
     record { plain = _; io = from_replay a.fd a.base a.end a.count a.owner a.cache.old.buckets
-        known.borrow-replay-2.new.buckets known.io.old known.tag.io known.replay.io known.replay.result
+        a.cache.new.buckets known.io.old known.tag.io known.replay.io known.replay.result
         (grind only (known.if-not-tag.is, known.tag.ensures.io)) known.replay.ensures.io }
 
 pub startup-open-io-returns-in_err-end {𝓁} : startup-open-io-returns-in_err-end-goal {𝓁}
