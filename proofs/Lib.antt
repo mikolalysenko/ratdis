@@ -1,8 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
-from Rattle.ratdis.specs.Handles use retain_fd
-from Rattle.ratdis.specs.Pool use popped
+from Rattle.ratdis.specs.Handles use retain_fd, stable as handles_stable, rearmed
+from Rattle.ratdis.specs.Pool use popped, initial as initial_slots, admitted as claimed_slot
+from Rattle.ratdis.specs.Sweep use preserved as inventory_after_sweep
 from Rattle.ratdis.crate.needs use net-activate-returns-then-next_id-truncating_cast-clause-change-goal,
     net-activate-returns-clause-change-goal
 from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
@@ -195,6 +196,8 @@ pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
 pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
 pub ruleset storage-recognized-default_tactic = (default_tactic, take_of_length-le)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
+pub ruleset net-admit-default_tactic = (default_tactic, claimed_slot)
+pub ruleset net-serve-default_tactic = (default_tactic, initial_slots, handles_stable, rearmed, inventory_after_sweep)
 pub ruleset net-visit-default_tactic = (default_tactic, retain_fd, set-get_or)
 pub ruleset net-resolve-default_tactic = (default_tactic, retain_fd, set-get_or)
 pub ruleset net-rearm-default_tactic = (default_tactic, set-get_or)

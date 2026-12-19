@@ -656,8 +656,13 @@ fn activate(stream: TcpStream, ep: u32, peers: &mut [Option<Peer>], free: &mut V
 // is exhausted, leaving established sessions, signals and heartbeats live.
 #[unconfined]
 fn admit(listener: &TcpListener, ep: u32, peers: &mut [Option<Peer>], free: &mut Vec<usize>,
-    now: u64, next_id: &mut u64) -> io::Result<bool> {
-    for _ in 0..32 {
+    now: u64, next_id: &mut u64) -> io::Result<bool>
+    requires slots { specs.Inventory peers.old free.old }
+    ensures slots { specs.Inventory peers.new free.new }
+{
+    let mut attempts = 0usize;
+    while attempts < 32 {
+        attempts += 1;
         match listener.accept() {
             Err(e) if transient(&e) => break,
             Err(e) if e.kind() == ErrorKind::ConnectionAborted => continue,

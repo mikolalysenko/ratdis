@@ -7,10 +7,10 @@ from Rattle.ratdis.specs.Replay use CanRead
 from Rattle.ratdis.specs.Read use Retains
 from Rattle.ratdis.specs.Emit use TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
-from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given, net-pool-given
+from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given, net-pool-given, net-admit-given
 from Rattle.ratdis.specs.Handles use handles
 from Rattle.ratdis.specs.Pool use Built
-from Rattle.ratdis.specs.Sweep use Swept
+from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
     setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
@@ -312,6 +312,11 @@ net-pool = record {
   loop-i-measure = λ now. now.cap - now.i;
 }
 
+abbrev pub net-admit {𝓁} : net-admit-given {𝓁, _}
+net-admit = record {
+  loop-attempts = λ now. (now.attempts ≤ 32) × Inventory now.peers.old now.free.old;
+}
+
 abbrev pub net-reclaim {𝓁} : net-reclaim-given {𝓁, _}
 net-reclaim = record {
   loop-i = λ now. (now.i ≤ length now.args.peers.old)
@@ -322,10 +327,14 @@ net-reclaim = record {
 abbrev pub net-serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → net-serve-given {𝓁, _} generics
 net-serve generics = record {
-  loop-n = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
-  loop-j = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
-  loop-j-2 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
-  loop-j-3 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
+  loop-n = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
+    × Inventory now.peers now.free;
+  loop-j = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
+    × Inventory now.peers now.free;
+  loop-j-2 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
+    × Inventory now.peers now.free;
+  loop-j-3 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
+    × Inventory now.peers now.free;
 }
 
 abbrev pub client-printable {𝓁} : client-printable-given {𝓁, _}
