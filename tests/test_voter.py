@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 
 from test_journal import FRONTIER, boundary, fail_sync
@@ -54,6 +55,49 @@ class StorageProtocol(unittest.TestCase):
             self.assertEqual(self.v.ask(INSTALL, 2, self.base, wal())[0], REFUSED)
             self.assertEqual(self.v.ask(INSPECT)[2], current)
         self.check(True)
+
+    def test_fragmented_header_and_absolute_read_timeout(self):
+        with self.v.running():
+            with socket.create_connection(("127.0.0.1", self.v.port), timeout=2) as stream:
+                packet = self.v.packet(INSPECT)
+                for lo, hi in ((0, 1), (1, 15), (15, 20), (20, 59), (59, 60)):
+                    stream.sendall(packet[lo:hi])
+                    time.sleep(.01)
+                self.assertEqual(HEAD.unpack(stream.recv(HEAD.size, socket.MSG_WAITALL))[5], OK)
+                # Bytes arriving every 140 ms cannot extend the 600 ms call.
+                # Even tolerating scheduling jitter this must cut off before
+                # the attacker could deliver the forty remaining bytes.
+                stream.settimeout(.04)
+                closed = False
+                for byte in self.v.packet(PREPARE, 1)[:20]:
+                    try:
+                        stream.sendall(bytes([byte]))
+                        self.assertEqual(stream.recv(1), b"")
+                        closed = True
+                        break
+                    except TimeoutError:
+                        time.sleep(.1)
+                    except ConnectionError:
+                        closed = True
+                        break
+                self.assertTrue(closed)
+            self.assertEqual(self.v.ask(INSPECT)[1], 0)
+            self.install()
+
+    def test_each_header_byte_is_protected(self):
+        with self.v.running():
+            packet = self.v.packet(PREPARE, 1)
+            for i in range(HEAD.size):
+                data = bytearray(packet)
+                data[i] ^= 1
+                with socket.create_connection(("127.0.0.1", self.v.port), timeout=2) as stream:
+                    stream.sendall(data)
+                    try:
+                        self.assertEqual(stream.recv(1), b"")
+                    except ConnectionResetError:
+                        pass
+            self.assertEqual(self.v.ask(INSPECT)[1], 0)
+            self.install()
 
     def test_wrong_group_shard_member_and_corruption_fail_closed(self):
         others = [replace(self.v, group=7), replace(self.v, member=1),

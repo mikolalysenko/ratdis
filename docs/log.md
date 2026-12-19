@@ -325,3 +325,9 @@ Filled all 65,536 cells on ext4 through the client protocol with 512-byte keys a
 Reproduced an election outage with one voter at term 1,048,576 and two at zero. Blindly proposing one above the highest promise left both healthy low voters outside their allowed jump. The new selector proves that it finds an eligible pair whenever one exists. When none exists, an intermediate promise can advance a lagging peer. Election and catch-up responses stay separate.
 
 The regression failed on the preceding executable. Both the immediate election and subsequent transfer to an overlapping majority passed on the fix. A two-voter test also covers a gap of two full jumps. It observes no installation during either intermediate step. All 18 focused voter and quorum tests passed.
+
+## 2026-12-19 · Voter headers and socket boundaries
+
+Proved encode and decode against the 60-byte header layout, including the group, shard count, owner, member, operation, promise, position, payload length and both CRC fields. The parser accepts every representable encoding, and another identity cannot accept the same packet. The transfer contract ties these bytes to the actual receive and send calls.
+
+Changed the internal transport to one timed MSG_WAITALL per header and per bounded body block. Every short return fails the exchange. A peer cannot refresh the same header timeout byte by byte. Ran the complete application proof and 20 voter and quorum tests. These include 60 single-byte corruptions, valid fragmentation and an incomplete header sent one byte at a time.

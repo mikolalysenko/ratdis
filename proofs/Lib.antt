@@ -2,6 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
 
+from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-then-not-pull-goal,
+    replication-impl-Message-receive-io-returns-goal, replication-impl-Message-transmit-io-returns-goal
+
 from Rattle.ratdis.specs.Dispatch use ascii
 from Rattle.ratdis.specs.Rename use c_name
 from Rattle.ratdis.specs.Copy use exact, more
@@ -11,7 +14,7 @@ from Rattle.ratdis.crate.needs use journal-impl-Journal-snapshot-pack-requires-c
     journal-impl-Journal-snapshot-io-loop-b-init-goal, journal-impl-Journal-snapshot-io-loop-b-preserved-goal,
     journal-impl-Journal-snapshot-io-returns-goal
 from Rattle.ratdis.crate.needs use journal-impl-Journal-spill-io-returns-then-n-eq0-goal, journal-impl-Journal-spill-io-returns-goal
-from native.List use length-eq-zero_iff
+from native.List use replicate, length-eq-zero_iff
 from std.Path use refl
 from Rattle.ratdis.crate.needs use journal-impl-Journal-pack-loop-i-preserved-goal
 from Rattle.ratdis.specs.Projection use move, shorter, next, selected, sound
@@ -620,3 +623,19 @@ journal-impl-Journal-snapshot-io-returns _ known =
                 finish a.fd a.self.old.tag t a.self.new cur.b known.io.old known.spill-2.io done
                     (grind only (done, known.requires.plain.table.0)) emitted),
             grind only (cur.invariant.5, last.io.2)) }
+
+pub replication-impl-Message-receive-io-returns-then-not-pull {𝓁} :
+    replication-impl-Message-receive-io-returns-then-not-pull-goal {𝓁}
+unfolding replicate
+replication-impl-Message-receive-io-returns-then-not-pull known =
+    record { plain = _; io = (known.pull.ensures.io.0, grind only (known.pull.ensures.io.1, known.if-not-pull.is)) }
+
+pub replication-impl-Message-receive-io-returns {𝓁} : replication-impl-Message-receive-io-returns-goal {𝓁}
+unfolding replicate
+replication-impl-Message-receive-io-returns known =
+    record { plain = _; io = (known.pull.ensures.io.0,
+        grind only (known.pull.ensures.io.1, known.if-not-pull.is, known.parse.ensures.checked)) }
+
+pub replication-impl-Message-transmit-io-returns {𝓁} : replication-impl-Message-transmit-io-returns-goal {𝓁}
+replication-impl-Message-transmit-io-returns known =
+    grind only (known.encode.ensures.value, known.push.ensures.io)

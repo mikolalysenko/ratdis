@@ -8,7 +8,7 @@ from std.List use List, [], ◌∷◌
 
 abbrev pub allowances : List (String × Allowance)
 allowances = [
-  ("", calls_named [ "read", "write", "close", "pread64", "readv", "writev", "lseek", "fstat", "statx", "lstat", "newfstatat", "openat", "flock", "fstatfs", "fdatasync", "fsync", "fgetxattr", "fsetxattr", "renameat2", "unlinkat", "getrandom", "getpid", "geteuid", "clock_gettime", "nanosleep", "signalfd4", "rt_sigprocmask_block", "epoll_create1", "epoll_ctl_add", "epoll_ctl_mod", "epoll_wait", "poll", "socket", "bind", "listen", "accept4", "ioctl_fionbio", "setsockopt_reuseaddr", "setsockopt_nodelay", "setsockopt_rcvtimeo", "setsockopt_sndtimeo", "getsockopt_error", "sendto", "connect" ]),
+  ("", calls_named [ "read", "write", "close", "pread64", "readv", "writev", "lseek", "fstat", "statx", "lstat", "newfstatat", "openat", "flock", "fstatfs", "fdatasync", "fsync", "fgetxattr", "fsetxattr", "renameat2", "unlinkat", "getrandom", "getpid", "geteuid", "clock_gettime", "nanosleep", "signalfd4", "rt_sigprocmask_block", "epoll_create1", "epoll_ctl_add", "epoll_ctl_mod", "epoll_wait", "poll", "socket", "bind", "listen", "accept4", "ioctl_fionbio", "setsockopt_reuseaddr", "setsockopt_nodelay", "setsockopt_rcvtimeo", "setsockopt_sndtimeo", "getsockopt_error", "sendto", "recvfrom_no_address", "connect" ]),
   ("cache", allocations),
   ("command", allocations),
   ("command::Store::impl-Drop", calls_named [ "close" ]),
@@ -59,6 +59,18 @@ allowances = [
   ("client", allocations),
   ("cluster", allocations),
   ("consensus", allocations),
+  ("replication::impl-Identity", allocations),
+  ("replication::impl-Message::new", allocations),
+  ("replication::impl-Message::encode", allocations),
+  ("replication::impl-Message::parse", allocations),
+  ("replication::impl-Message::decode", allocations),
+  ("replication::invalid", allocations),
+  ("replication::pull", calls_named [ "recvfrom_no_address" ]),
+  ("replication::push", calls_named [ "sendto" ]),
+  ("replication::impl-Message::receive", calls_named [ "recvfrom_no_address" ]),
+  ("replication::impl-Message::transmit", calls_named [ "sendto" ]),
+  ("replication::empty", allocations),
+  ("replication::same", allocations),
   ("discovery", allocations),
   ("resp", allocations)
 ]

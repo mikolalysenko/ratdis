@@ -8,6 +8,15 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("replication-pull-io", "fd, bytes, 0x100, 0", "fd, bytes, 0, 0"),
+    ("replication-push-io", "fd, bytes, 0x4000, None", "fd, bytes, 0, None"),
+    ("replication-impl-Message-receive-io", "if !pull(fd, &mut bytes)", "if !pull(fd ^ 1, &mut bytes)"),
+    ("replication-impl-Message-transmit-io", "push(fd, &self.encode(id))", "push(fd ^ 1, &self.encode(id))"),
+    ("replication-impl-Identity-new", "member >= 3", "member > 3"),
+    ("replication-impl-Identity-tag", "data[18] = self.member;", "data[18] = self.owner;"),
+    ("replication-impl-Message-encode", "b[36..44].copy_from_slice", "b[28..36].copy_from_slice"),
+    ("replication-impl-Message-parse", "read_u64(b, 36)", "read_u64(b, 28)"),
+    ("replication-impl-Message-parse", "read_u32(b, 56) != crc(&b[..56])", "false"),
     ("consensus-pair", "top - b >= 1048576", "top - b > 1048576"),
     ("consensus-ballot", "pair(a, b).max(pair(a, c))", "pair(a, b).max(pair(b, c))"),
     ("consensus-advance", "(target - promise).min(1048576)", "(target - promise).min(1048577)"),

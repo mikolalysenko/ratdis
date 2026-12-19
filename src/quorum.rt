@@ -9,6 +9,7 @@ use crate::storage::Directory;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 pub const MIRROR: &str = "ratdis.mirror";
@@ -64,8 +65,10 @@ impl Link {
         let mut buffer = vec![0u8; rpc::CHUNK];
         let mut left = point.bytes;
         while left > 0 {
-            let size = left.min(buffer.len());
-            stream.read_exact(&mut buffer[..size])?;
+            let size = left.min(rpc::CHUNK);
+            if !rpc::pull(stream.as_raw_fd() as u32, &mut buffer[..size]) {
+                return Err(rpc::unavailable());
+            }
             file.write_all(&buffer[..size])?;
             left -= size;
         }
@@ -87,7 +90,11 @@ impl Link {
         let id = self.id;
         let stream = self.socket()?;
         msg.send(stream, id)?;
-        stream.write_all(body)
+        if body.len() > rpc::MAX_BATCH ||
+            (!body.is_empty() && !rpc::push(stream.as_raw_fd() as u32, body)) {
+            return Err(rpc::unavailable());
+        }
+        Ok(())
     }
 
     #[unconfined]
@@ -100,9 +107,11 @@ impl Link {
         let mut left = point.bytes;
         let mut buffer = vec![0u8; rpc::CHUNK];
         while left > 0 {
-            let size = left.min(buffer.len());
+            let size = left.min(rpc::CHUNK);
             file.read_exact(&mut buffer[..size])?;
-            stream.write_all(&buffer[..size])?;
+            if !rpc::push(stream.as_raw_fd() as u32, &buffer[..size]) {
+                return Err(rpc::unavailable());
+            }
             left -= size;
         }
         self.confirm(point)?;

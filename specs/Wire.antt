@@ -1,0 +1,66 @@
+-- Shared disk and network envelopes. CRC protects the wire_fields against
+-- accidental corruption. The identity must match even under a valid CRC.
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position
+from Rattle.ratdis.specs.Codec use word, checksum, long, unsigned
+from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.ratdis.specs.Partition use valid
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.List use get_or, length, take
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+from std.Bool use true
+
+abbrev pub Member : ℕ → ℕ → ℕ → ℕ → Type 0
+Member group count owner member =
+    (0 < group) × (owner < count) × (member < 3) × (valid count ≡ true)
+
+abbrev pub label : replication-Identity → ℕ → List ℕ
+label id op = [ 82, 68, 86, 79, 84, 69, 48, 49 ] ++ little_endian 8 id.group
+    ++ [ id.count, id.owner, id.member, op ]
+
+abbrev pub content : replication-Identity → replication-Message → List ℕ
+content id m = label id m.op ++ little_endian 8 m.promise ++ little_endian 8 m.point.term
+    ++ little_endian 8 m.point.generation ++ little_endian 4 m.point.bytes
+    ++ little_endian 4 m.size ++ little_endian 4 m.checksum
+
+abbrev pub packet : replication-Identity → replication-Message → List ℕ
+packet id m = let h = content id m in h ++ little_endian 4 (crc32c h)
+
+abbrev pub Envelope : replication-Identity → List ℕ → Type 0
+Envelope id bytes =
+    (length bytes ≡ 60)
+    × (take 20 bytes ≡ label id (get_or bytes 19 0))
+    × (word bytes 56 4 ≡ checksum (take 56 bytes))
+    × (16 ≤ word bytes 44 4) × (word bytes 44 4 ≤ 1073741824)
+
+abbrev pub wire_fields : List ℕ → replication-Message
+wire_fields bytes = record {
+    op = get_or bytes 19 0;
+    promise = word bytes 20 8;
+    point = record { term = word bytes 28 8; generation = word bytes 36 8; bytes = word bytes 44 4 };
+    size = word bytes 48 4;
+    checksum = word bytes 52 4
+}
+
+abbrev pub Representable : replication-Message → Type 0
+Representable m =
+    (m.promise < 18446744073709551616)
+    × (m.point.term < 18446744073709551616)
+    × (m.point.generation < 18446744073709551616)
+    × (16 ≤ m.point.bytes) × (m.point.bytes ≤ 1073741824)
+    × (m.size < 4294967296) × (m.checksum < 4294967296)
+
+pub inverse : (id : replication-Identity) (m : replication-Message) → Representable m →
+    Envelope id (packet id m) × (wire_fields (packet id m) ≡ m)
+inverse id m ok =
+    grind only (ok, long m.promise ok.0, long m.point.term ok.1, long m.point.generation ok.2,
+        unsigned m.point.bytes, unsigned m.size, unsigned m.checksum, unsigned (crc32c (content id m)))
+
+pub bound_to : (a b : replication-Identity) (m : replication-Message) →
+    a.group < 18446744073709551616 → b.group < 18446744073709551616 →
+    Envelope b (packet a m) → a ≡ b
+bound_to a b m fits other read =
+    let x : word (packet a m) 8 8 ≡ a.group = long a.group fits in
+    let y : word (label b m.op) 8 8 ≡ b.group = long b.group other in
+    grind only (read, x, y)

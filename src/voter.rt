@@ -134,7 +134,7 @@ impl Voter {
         while left > 0 {
             let n = left.min(rpc::CHUNK);
             self.file.read_exact(&mut self.buffer[..n])?;
-            if peer.write_all(&self.buffer[..n]).is_err() { return Ok(false); }
+            if !rpc::push(peer.as_raw_fd() as u32, &self.buffer[..n]) { return Ok(false); }
             left -= n;
         }
         Ok(true)
@@ -149,7 +149,7 @@ impl Voter {
         let mut left = next.bytes;
         while left > 0 {
             let n = left.min(rpc::CHUNK);
-            if peer.read_exact(&mut self.buffer[..n]).is_err() {
+            if !rpc::pull(peer.as_raw_fd() as u32, &mut self.buffer[..n]) {
                 drop(file);
                 self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
                 return Ok(false);
@@ -179,7 +179,7 @@ impl Voter {
         }
         if request.size == 0 { return Ok(request.checksum == 0); }
         let body = &mut self.buffer[..request.size];
-        if peer.read_exact(body).is_err() || journal::crc(body) != request.checksum ||
+        if !rpc::pull(peer.as_raw_fd() as u32, body) || journal::crc(body) != request.checksum ||
             !journal::intact(self.point.bytes, body, self.id.count, self.id.owner) {
             return Ok(false);
         }

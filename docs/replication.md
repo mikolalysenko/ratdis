@@ -39,9 +39,11 @@ One request at a time per TCP connection. All integer fields are little-endian. 
 | OK (6) / REFUSED (7) | Report the durable state. Drop a refused or malformed connection. |
 | PROMISE (8) / SNAPSHOT (9) | Disk headers only. |
 
+Each header uses a single 60-byte blocking receive with MSG_WAITALL. Each append body uses one receive for at most 1 MiB. A longer snapshot streams in blocks of up to 64 KiB. Partial sends or receives fail the exchange. The normal socket timeout is 600 ms per call. The transfer timeout is 120 s per call. These limits do not bound scheduling time, installation, disk access or total transfer time.
+
 ## Evidence boundary
 
-[Consensus.antt](../specs/Consensus.antt) proves safety implications for legal voter traces, one ordered command stream per term and state-preserving transfer of the maximum accepted parent from a granted majority. [Consensus guards](../src/consensus.rt) have contracts for the decisions used at run time. The trace is a model. The implementation must preserve its assumptions through file system calls, message processing, crashes and ordered delivery. A checksum cannot authenticate a peer. An isolated old owner must obtain a fresh majority for every new read as well as every mutation.
+[Consensus.antt](../specs/Consensus.antt) proves safety implications for legal voter traces, one ordered command stream per term and state-preserving transfer of the maximum accepted parent from a granted majority. [Consensus guards](../src/consensus.rt) have contracts for the decisions used at run time. The [wire proof](../specs/Wire.antt) connects the parser and emitter to all fields in the byte layout. The [transfer contracts](../specs/Transfer.antt) use the actual fixed-size receives and sends on the supplied descriptors. The trace is a model. The implementation must preserve its assumptions through file system calls, message processing, crashes and ordered delivery. A checksum cannot authenticate a peer. An isolated old owner must obtain a fresh majority for every new read as well as every mutation.
 
 ## Starting a three-voter shard
 

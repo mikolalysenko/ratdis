@@ -1,0 +1,50 @@
+-- One bounded, blocking request. A short result rejects the exchange,
+-- including a timeout after a partial message.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.ratdis.types use replication-Identity, replication-Message
+from Rattle.ratdis.specs.Wire use Envelope, wire_fields
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request, Gave
+from RattleIntegers.Integer use pos
+from RattleGenerated.Prelude use Option, Some, None
+from native.List use length, get_or, take_of_length-le
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌, ◌≢◌
+
+abbrev pub Pull : ℕ → ℕ → List Exchange → List Exchange → Type 0
+Pull fd size = Appends (request "recvfrom_no_address" [ fd, size, 256, 0 ] [])
+
+abbrev pub Push : ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Push fd bytes = Appends (request "sendto" [ fd, length bytes, 16384, 0, 0 ] [ bytes ])
+
+abbrev pub Pulled : ℕ → ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
+Pulled fd n bytes before after ok =
+    (r : Pull fd n before after)
+    × (((ok ≡ true) × (r.call.result ≡ pos n) × (get_or r.call.received 0 [] ≡ bytes))
+        ⊎ ((ok ≡ false) × (r.call.result ≢ pos n)))
+
+abbrev pub Pushed : ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
+Pushed fd bytes before after ok =
+    (s : Push fd bytes before after)
+    × (((ok ≡ true) × (s.call.result ≡ pos (length bytes)))
+        ⊎ ((ok ≡ false) × (s.call.result ≢ pos (length bytes))))
+
+pub entire : (fd n : ℕ) (before after : List Exchange) (r : Pull fd n before after)
+    (old new : List ℕ) → length old ≡ n → Gave r.call [ (old, new) ] (pos n) →
+    get_or r.call.received 0 [] ≡ new
+entire fd n before after r old new size gave =
+    let bytes = get_or r.call.received 0 [] in
+    let fits : n ≤ length bytes = grind only (r.is_call.1, gave.0) in
+    let full : length new ≤ length bytes = omega only (fits, size, gave.1.0.0) in
+    grind only (gave.1.0.1, take_of_length-le new full)
+
+abbrev pub Incoming : ℕ → replication-Identity → List Exchange → List Exchange → Option replication-Message → Type 0
+Incoming fd id before after answer =
+    (r : Pull fd 60 before after)
+    × let bytes = get_or r.call.received 0 [] in
+        elim answer [
+            Some m ↦ (r.call.result ≡ pos 60) × Envelope id bytes × (m ≡ wire_fields bytes)
+          | None ↦ (r.call.result ≡ pos 60 → Envelope id bytes → ⊥)
+        ]
