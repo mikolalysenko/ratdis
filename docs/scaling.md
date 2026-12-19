@@ -29,6 +29,47 @@ owner gets 700,000, the minimum common budget grows to 700,000. An
 otherwise idle fifth owner cannot split a single hot key. Equal slot
 counts alone give no traffic balance guarantee.
 
+## Interleaving independent commands
+
+A request to owner 2 can complete before a request to owner 1 even if it
+arrived later. Which answers can change when those requests trade places?
+[Interleave.antt](../specs/Interleave.antt) models a family of local
+states. Each step sees and replaces only the addressed state. For any
+fixed initial and final states, a global trace is possible exactly when
+each owner's queue has a valid local trace. The step relation can reject
+a request, have several possible outcomes or have no successor at all.
+
+[Parallel.antt](../specs/Parallel.antt) applies this to parsed, correctly
+routed single-key commands. Each event fixes the request bytes, command,
+sampled clock, local session observations and response bytes. The proof
+uses the actual dispatcher and journal relations.
+
+| Result | Consequence |
+| --- | --- |
+| `served`, `disjoint` | A correctly routed request takes the local branch. Equal keys cannot have different owners. |
+| `queues`, `swap` | A pair of adjacent actions on different owners can exchange places anywhere in a trace. |
+| `shuffle` | Any interleaving preserving each local queue admits the same replies and final stores. Total work and the largest local demand are unchanged. |
+| `partial` | Omitting any subset of owner queues leaves the other queues and results intact, with exactly the remaining eligible work. |
+| `fixed`, `tables`, `durable` | Each topology stays fixed. Valid tables remain valid. The logical log at each durable owner extends its old prefix. |
+
+The [journal argument](../specs/Continuity.antt) permits a command to stay
+pending or be followed by a successful commit. Let G be the bytes generated
+by that owner's commands and P the bytes published by its commits. In
+order, P followed by the remaining pending bytes equals the original
+pending bytes followed by G. Between two clean boundaries P equals G.
+Given a valid starting image, G satisfies the replay and replica append
+conditions. [Journal identity](../specs/Identity.antt) fixes the file,
+directory, descriptor, signature, standalone or quorum mode, voter group,
+term and generation. A takeover or file replacement begins a new trace.
+
+These are statements about possible executions with the same local inputs.
+Moving a request in real time can change its clock sample. Dependent
+requests, cross-owner transactions, membership changes and socket delivery
+are outside this model. The [schedule test](../tests/test_parallel.py)
+compares the replies and full on-disk journals of persistent operations
+across three owners, including bucket exhaustion, a shuffled execution
+and an omitted owner.
+
 ## Changing a static layout
 
 If the new owner count is at least the old count, each new range

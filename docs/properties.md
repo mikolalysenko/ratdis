@@ -86,6 +86,8 @@ This gives **O(F + W·K + V)** algorithmic work for a data command, with amortiz
 
 [The load model](scaling.md) charges each request once to its key's owner. [Load.antt](../specs/Load.antt) proves conservation of work, the common per-worker budget and exact balanced and hot-shard cases. A partition preventing one owner's quorum removes exactly its assigned demand from eligible work when the others are unchanged. This assumes a fixed interval with the specified confirmations.
 
+The [interleaving proof](scaling.md#interleaving-independent-commands) projects an execution onto its independent local queues and reconstructs every order-preserving shuffle. For fixed routed inputs, clock samples and response labels, [Parallel](../specs/Parallel.antt) preserves final stores and per-owner work. [Continuity](../specs/Continuity.antt) joins certified command suffixes across successful commits to the same journal. From a represented starting image, each owner's published prefix still represents its final table together with the pending suffix. Compaction and takeover require separate traces.
+
 ## Deriving the per-owner bounds
 
 | Quantity | Bound | Reason |

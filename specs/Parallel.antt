@@ -1,0 +1,189 @@
+-- Compose the handler relation across distinct stores. The labels carry
+-- both request and response bytes so a permitted reordering must preserve
+-- the response to each operation, not just the final key/value map.
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌≤◌
+from Rattle.ratdis.types use resp-Frame, client-Session, kv-Action, journal-Journal
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Routing use Configured, Target, exclusive
+from Rattle.ratdis.specs.Partition use valid
+from Rattle.ratdis.specs.Dispatch use Command
+from Rattle.ratdis.specs.Pipeline use Parsed, Effect
+from Rattle.ratdis.specs.Store use Served, Sound
+from Rattle.ratdis.specs.Bridge use issued, end, Stored
+from Rattle.ratdis.specs.Transition use Table, start
+from Rattle.ratdis.specs.Append use Appendable
+from Rattle.ratdis.specs.Replay use Recoverable
+from RattleGenerated.Prelude use Some
+from Rattle.ratdis.specs.Continuity use Boundary, Chain, idle, follow, boundary, pending, Next, Extension, stored, valid as accepted
+from Rattle.ratdis.specs.Load use Work, Routed, same_owner, demand, serial, peak, sum, conservation, parallel, handled
+from Rattle.ratdis.specs.Interleave use queue, SameOrder, Serial, Trace, put, project, combine, reorder, commute, keep, subset, restrict, preserve
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl
+
+pub record Access : Type 0 where
+    pub work : Work
+    pub bytes : List ℕ
+    pub frame : resp-Frame
+    pub action : kv-Action
+    pub sample : ℕ
+    pub first : client-Session
+    pub last : client-Session
+    pub prefix : List ℕ
+    pub output : List ℕ
+
+abbrev pub owner : Access → ℕ
+owner x = x.work.owner
+
+abbrev pub Staged : ℕ → Access → command-Store → command-Store → Type 0
+Staged n x s t =
+    (s.topology.count ≡ n) × (s.topology.owner ≡ owner x) × Configured s.topology
+    × (x.work.key ≡ x.action.key.now) × Target n x.work.key x.work.slot (owner x)
+    × Parsed x.bytes x.frame × Command x.frame x.sample x.action
+    × Effect x.frame x.sample s t x.first x.last x.prefix x.output
+
+-- The target is local. The response and the two journals satisfy the
+-- served relation, including capacity errors and expiry observations.
+pub served : (n : ℕ) (x : Access) (s t : command-Store) → Staged n x s t →
+    (i : ℕ) × (hit : Bool) × Served s.cache.buckets t.cache.buckets s.journal t.journal
+        x.action x.sample x.first.three x.prefix x.output i hit
+served n x s t step =
+    let target : Target s.topology.count x.action.key.now x.work.slot s.topology.owner =
+        grind only (step.0, step.1, step.3, step.4) in
+    elim (step.7.1 x.action step.6) [
+        inl remote ↦ absurd (exclusive s.topology x.action.key.now x.prefix x.output
+            step.2 (inr (x.work.slot, target)) remote.1)
+      | inr local ↦ (local.1, local.2, local.3)
+    ]
+
+pub disjoint : (n : ℕ) (x y : Access) (a b c d : command-Store) →
+    Staged n x a b → Staged n y c d → owner x ≢ owner y → x.action.key.now ≢ y.action.key.now
+disjoint n x y a b c d left right apart same =
+    let good : valid n ≡ true = grind only (left.2.0, left.0) in
+    apart (same_owner n x.work y.work good (grind only (left.3, right.3, same)) left.4 right.4)
+
+-- The command can remain pending in its current batch or be followed
+-- by a successful commit to the same descriptor, shard and term.
+abbrev pub Step : ℕ → Access → command-Store → command-Store → Type 0
+Step n x s t = (mid : command-Store) × Staged n x s mid × Boundary mid t
+
+pub recorded : (n : ℕ) (x : Access) (s t : command-Store) → Step n x s t → Chain s t
+recorded n x s t step =
+    let change = issued x.frame x.sample s step.0 x.first x.last x.prefix x.output step.1.7 in
+    follow s step.0 t (pending s step.0 change) (boundary step.0 t step.2)
+
+pub sound : (n : ℕ) (x : Access) (s t : command-Store) → Step n x s t →
+    Sound s.cache.buckets → Sound t.cache.buckets
+sound n x s t step prior =
+    let next = step.1.7.6 prior in
+    elim step.2 [
+        inl steady ↦ grind only (steady, next)
+      | inr done ↦ grind only (done.2, next)
+    ]
+
+abbrev pub World : Type 0
+World = ℕ → command-Store
+
+abbrev pub Execution : ℕ → World → List Access → World → Type 0
+Execution n = Trace owner (Step n)
+
+-- Both directions hold even when a store has no requests.
+pub queues : (n : ℕ) (s : World) (xs : List Access) (t : World) →
+    let each = (i : ℕ) → Serial (Step n) (s i) (queue owner xs i) (t i) in
+    (Execution n s xs t → each) × (each → Execution n s xs t)
+queues n s xs t = (project owner (Step n) s xs t, combine owner (Step n) s xs t)
+
+pub swap : (n : ℕ) (s : World) (prefix : List Access) (x y : Access) (tail : List Access) (t : World) →
+    owner x ≢ owner y → Execution n s (prefix ++ (x ∷ y ∷ tail)) t →
+    Execution n s (prefix ++ (y ∷ x ∷ tail)) t
+swap n = commute owner (Step n)
+
+abbrev pub work : List Access → List Work
+work [] = []
+work (x ∷ xs) = x.work ∷ work xs
+
+pub routed : (n : ℕ) (s : World) (xs : List Access) (t : World) → Execution n s xs t → Routed n (work xs)
+routed n s [] t _ = _
+routed n s (x ∷ xs) t trace =
+    (trace.1.1.4, routed n (put s (owner x) trace.0) xs t trace.2)
+
+pub cost : (xs : List Access) (i : ℕ) → demand (work xs) i ≡ serial (work (queue owner xs i))
+cost [] i = refl
+cost (x ∷ xs) i = grind only (cost xs i)
+
+pub loads : (xs ys : List Access) → SameOrder owner xs ys → (k : ℕ) →
+    (sum (work xs) k ≡ sum (work ys) k) × (peak (work xs) k ≡ peak (work ys) k)
+loads xs ys same zero = (refl, refl)
+loads xs ys same (suc k) =
+    let equal : demand (work xs) k ≡ demand (work ys) k =
+        grind only (cost xs k, cost ys k, same k) in
+    grind only (equal, loads xs ys same k)
+
+pub shuffle : (n : ℕ) (s : World) (xs ys : List Access) (t : World) →
+    SameOrder owner xs ys → Execution n s xs t →
+    Execution n s ys t × (serial (work xs) ≡ serial (work ys))
+    × (peak (work xs) n ≡ peak (work ys) n) × (serial (work xs) ≤ n * peak (work ys) n)
+shuffle n s xs ys t same trace =
+    let other = reorder owner (Step n) s xs ys t same trace in
+    let eq = loads xs ys same n in
+    let left = routed n s xs t trace in
+    let right = routed n s ys t other in
+    let total : serial (work xs) ≡ serial (work ys) =
+        grind only (eq.0, conservation (work xs) n left, conservation (work ys) n right) in
+    (other, total, eq.1, omega only (total, parallel (work ys) n right))
+
+pub retained_work : (up : ℕ → Bool) (xs : List Access) →
+    serial (work (keep owner up xs)) ≡ handled (work xs) up
+retained_work up [] = refl
+retained_work up (x ∷ xs) = grind only (retained_work up xs)
+
+pub partial : (n : ℕ) (up : ℕ → Bool) (s : World) (xs : List Access) (t : World) →
+    Execution n s xs t → Execution n s (keep owner up xs) (subset up s t)
+    × (serial (work (keep owner up xs)) ≡ handled (work xs) up)
+partial n up s xs t trace =
+    (restrict owner (Step n) up s xs t trace, retained_work up xs)
+
+-- Across any number of commands and group boundaries every owner
+-- retains one continuous stream. This applies to arbitrary schedules.
+pub journals : (n : ℕ) (s : World) (xs : List Access) (t : World) →
+    Execution n s xs t → (i : ℕ) → Chain (s i) (t i)
+journals n s xs t trace =
+    preserve owner (Step n) (λ i a. Chain (s i) a)
+        (λ x a b step prior. follow (s (owner x)) a b prior (recorded n x a b step))
+        s xs t trace (λ i. idle (s i))
+
+pub fixed : (n : ℕ) (s : World) (xs : List Access) (t : World) →
+    Execution n s xs t → (i : ℕ) → (s i).topology ≡ (t i).topology
+fixed n s xs t trace i = (journals n s xs t trace i).0
+
+pub tables : (n : ℕ) (s : World) (xs : List Access) (t : World) →
+    Execution n s xs t → (i : ℕ) → Sound (s i).cache.buckets → Sound (t i).cache.buckets
+tables n s xs t trace =
+    preserve owner (Step n) (λ i a. Sound (s i).cache.buckets → Sound a.cache.buckets)
+        (λ x a b step prior initial. sound n x a b step (prior initial))
+        s xs t trace (λ i valid. valid)
+
+-- Start with any owner whose journal represents its current table. The
+-- ending journal still extends that prefix. The whole generated stream
+-- is acceptable to both the incremental voter and the replay reader.
+pub durable : (n : ℕ) (s : World) (xs : List Access) (t : World) (i : ℕ)
+    (j : journal-Journal) (initial : Table) (stable : List ℕ) →
+    Execution n s xs t → (s i).topology.count ≡ n → (s i).topology.owner ≡ i →
+    (s i).journal ≡ Some j → Sound (s i).cache.buckets → Stored initial stable (s i).cache.buckets j →
+    (k : journal-Journal) × ((t i).journal ≡ Some k)
+    × (e : Extension (s i).topology (s i).cache.buckets (t i).cache.buckets j k)
+    × Stored initial (stable ++ e.published) (t i).cache.buckets k
+    × Recoverable n i (end j) (start (s i).cache.buckets j.floor) e.generated
+    × Appendable n i (end j) (start (s i).cache.buckets j.floor) e.generated
+durable n s xs t i j initial stable trace count index present good prior =
+    let a = s i in
+    let b = t i in
+    let chain = journals n s xs t trace i in
+    let log : Next a.topology a.cache.buckets b.cache.buckets (Some j) b.journal =
+        grind only (chain.1, present) in
+    let e = log.2 in
+    let both = accepted a.topology a.cache.buckets b.cache.buckets j log.0 e good in
+    (log.0, log.1, e,
+        stored initial stable a.topology a.cache.buckets b.cache.buckets j log.0 prior e,
+        grind only (both.0, count, index), grind only (both.1, count, index))

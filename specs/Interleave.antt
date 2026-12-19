@@ -1,0 +1,134 @@
+-- A step reads and replaces only its own local state. A label can carry
+-- the request, sampled clock, exact reply or any other local observation.
+-- The relation need not be deterministic, and an unavailable step can
+-- have no successor at all.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl, subst
+
+mod _ {A : Type 0} where
+  abbrev pub queue : (A → ℕ) → List A → ℕ → List A
+  queue _ [] _ = []
+  queue owner (x ∷ xs) i =
+      let tail = queue owner xs i in cond (eqb (owner x) i) (x ∷ tail) tail
+
+  abbrev pub SameOrder : (A → ℕ) → List A → List A → Type 0
+  SameOrder owner xs ys = (i : ℕ) → queue owner xs i ≡ queue owner ys i
+
+  pub swapped : (owner : A → ℕ) (prefix : List A) (x y : A) (tail : List A) →
+      owner x ≢ owner y → SameOrder owner (prefix ++ (x ∷ y ∷ tail)) (prefix ++ (y ∷ x ∷ tail))
+  swapped owner [] x y tail different i = grind only different
+  swapped owner (z ∷ zs) x y tail different i = grind only (swapped owner zs x y tail different i)
+
+  abbrev pub keep : (A → ℕ) → (ℕ → Bool) → List A → List A
+  keep _ _ [] = []
+  keep owner up (x ∷ xs) =
+      let rest = keep owner up xs in cond (up (owner x)) (x ∷ rest) rest
+
+  pub retained : (owner : A → ℕ) (up : ℕ → Bool) (xs : List A) (i : ℕ) →
+      queue owner (keep owner up xs) i ≡ cond (up i) (queue owner xs i) []
+  retained owner up [] i = grind
+  retained owner up (x ∷ xs) i = grind only (retained owner up xs i)
+
+mod _ {S : Type 0} where
+  abbrev pub put : (ℕ → S) → ℕ → S → (ℕ → S)
+  put world owner next i = cond (eqb owner i) next (world i)
+
+  abbrev pub subset : (ℕ → Bool) → (ℕ → S) → (ℕ → S) → (ℕ → S)
+  subset up before after i = cond (up i) (after i) (before i)
+
+mod _ {A S : Type 0} where
+  abbrev pub Serial : (A → S → S → Type 0) → S → List A → S → Type 0
+  Serial _ before [] after = before ≡ after
+  Serial step before (x ∷ xs) after =
+      (next : S) × step x before next × Serial step next xs after
+
+  abbrev pub Trace : (A → ℕ) → (A → S → S → Type 0) → (ℕ → S) → List A → (ℕ → S) → Type 0
+  Trace _ _ before [] after = (i : ℕ) → before i ≡ after i
+  Trace owner step before (x ∷ xs) after =
+      (next : S) × step x (before (owner x)) next
+      × Trace owner step (put before (owner x) next) xs after
+
+  -- A projection gives the entire valid local history, including the
+  -- untouched initial state at every owner absent from the trace.
+  pub project : (owner : A → ℕ) (step : A → S → S → Type 0) (before : ℕ → S)
+      (xs : List A) (after : ℕ → S) → Trace owner step before xs after →
+      (i : ℕ) → Serial step (before i) (queue owner xs i) (after i)
+  project _ _ before [] after trace i = trace i
+  project owner step before (x ∷ xs) after trace i =
+      let rest = project owner step (put before (owner x) trace.0) xs after trace.2 i in
+      let cases : (owner x ≡ i) ⊎ (owner x ≢ i) = grind in
+      elim cases [
+          inl here ↦
+              let local : Serial step (before i) (x ∷ queue owner xs i) (after i) =
+                  (trace.0, grind only (here, trace.1), grind only (here, rest)) in
+              grind only (here, local)
+        | inr away ↦ grind only (away, rest)
+      ]
+
+  pub untouched : (owner : A → ℕ) (step : A → S → S → Type 0) (before : ℕ → S)
+      (xs : List A) (after : ℕ → S) (i : ℕ) → Trace owner step before xs after →
+      queue owner xs i ≡ [] → before i ≡ after i
+  untouched owner step before xs after i trace empty =
+      grind only (empty, project owner step before xs after trace i)
+
+  -- Conversely, one valid local history per owner suffices for every
+  -- interleaving with those queues and the same terminal states.
+  pub combine : (owner : A → ℕ) (step : A → S → S → Type 0) (before : ℕ → S)
+      (xs : List A) (after : ℕ → S) →
+      ((i : ℕ) → Serial step (before i) (queue owner xs i) (after i)) →
+      Trace owner step before xs after
+  combine _ _ before [] after each = each
+  combine owner step before (x ∷ xs) after each =
+      let j = owner x in
+      let local : Serial step (before j) (x ∷ queue owner xs j) (after j) =
+          grind only (each j) in
+      let next = put before j local.0 in
+      let rest : (i : ℕ) → Serial step (next i) (queue owner xs i) (after i) =
+          λ i. let cases : (j ≡ i) ⊎ (j ≢ i) = grind in
+              elim cases [
+                  inl here ↦ grind only (here, local.2)
+                | inr away ↦ grind only (away, each i)
+              ] in
+      (local.0, local.1, combine owner step next xs after rest)
+
+  pub reorder : (owner : A → ℕ) (step : A → S → S → Type 0) (before : ℕ → S)
+      (xs ys : List A) (after : ℕ → S) → SameOrder owner xs ys →
+      Trace owner step before xs after → Trace owner step before ys after
+  reorder owner step before xs ys after same trace =
+      combine owner step before ys after (λ i.
+          subst (λ zs. Serial step (before i) zs (after i)) (same i)
+              (project owner step before xs after trace i))
+
+  pub commute : (owner : A → ℕ) (step : A → S → S → Type 0) (before : ℕ → S)
+      (prefix : List A) (x y : A) (tail : List A) (after : ℕ → S) →
+      owner x ≢ owner y → Trace owner step before (prefix ++ (x ∷ y ∷ tail)) after →
+      Trace owner step before (prefix ++ (y ∷ x ∷ tail)) after
+  commute owner step before prefix x y tail after different =
+      reorder owner step before _ _ after (swapped owner prefix x y tail different)
+
+  -- Omitting all work on any set of owners changes no observation on
+  -- the others, provided their input events and local choices stay fixed.
+  pub restrict : (owner : A → ℕ) (step : A → S → S → Type 0) (up : ℕ → Bool)
+      (before : ℕ → S) (xs : List A) (after : ℕ → S) → Trace owner step before xs after →
+      Trace owner step before (keep owner up xs) (subset up before after)
+  restrict owner step up before xs after trace =
+      combine owner step before (keep owner up xs) (subset up before after)
+          (λ i. grind only (retained owner up xs i, project owner step before xs after trace i))
+
+  -- Lift any owner-local preservation theorem to the product of stores.
+  pub preserve : (owner : A → ℕ) (step : A → S → S → Type 0) (valid : ℕ → S → Type 0) →
+      ((x : A) (s t : S) → step x s t → valid (owner x) s → valid (owner x) t) →
+      (before : ℕ → S) (xs : List A) (after : ℕ → S) → Trace owner step before xs after →
+      ((i : ℕ) → valid i (before i)) → (i : ℕ) → valid i (after i)
+  preserve owner step valid change before [] after trace prior i =
+      grind only (trace i, prior i)
+  preserve owner step valid change before (x ∷ xs) after trace prior i =
+      let j = owner x in
+      let local = change x (before j) trace.0 trace.1 (prior j) in
+      let current : (i : ℕ) → valid i (put before j trace.0 i) =
+          λ i. grind only (prior i, local) in
+      preserve owner step valid change (put before j trace.0) xs after trace.2 current i
