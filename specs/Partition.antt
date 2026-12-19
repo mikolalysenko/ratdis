@@ -4,7 +4,7 @@
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from native.Bool use leb, ltb
-from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, lt_of_mul-lt-mul_right
+from native.Nat use mul-sub, mul-le-mul_right, mul-lt-mul_of_pos_right, lt_of_mul-lt-mul_right
 from std.Path use ◌≡◌, ap
 
 abbrev pub valid : ℕ → Bool
@@ -102,3 +102,27 @@ capacity n up good =
     let lost = prefix n n (down up) good (omega) in
     let positive : 0 < n = grind only good in
     omega (ap (λ i. i * (16384 / n)) counted.1)
+
+-- In a larger static layout any new row spans at most two adjacent old
+-- rows. This limits how many source owners an offline importer must read.
+adjacent : (n m a b c x y : ℕ) → n ≤ m →
+    covers n a x → covers n b y → covers m c x → covers m c y → a ≤ b + 1
+adjacent n m a b c x y increase old_x old_y new_x new_y =
+    let spread : m * (x - y) < 16384 = omega only (new_x, new_y, mul-sub m x y) in
+    omega only (old_x, old_y, spread, mul-le-mul_right (x - y) increase, mul-sub n x y)
+
+pub two_sources : (n m a b c x y : ℕ) → n ≤ m →
+    covers n a x → covers n b y → covers m c x → covers m c y →
+    (a ≤ b + 1) × (b ≤ a + 1)
+two_sources n m a b c x y increase old_x old_y new_x new_y =
+    (adjacent n m a b c x y increase old_x old_y new_x new_y,
+     adjacent n m b a c y x increase old_y old_x new_y new_x)
+
+-- An exact k-fold expansion has only one source per child. The two
+-- directions identify the entire old range with its k new ranges.
+pub children : (n k parent child slot : ℕ) → 0 < k → covers (n * k) child slot →
+    (covers n parent slot → (parent * k ≤ child) × (child < (parent + 1) * k))
+    × ((parent * k ≤ child) × (child < (parent + 1) * k) → covers n parent slot)
+children n k parent child slot positive smaller =
+    (λ larger. omega only (smaller, mul-le-mul_right k larger.0, mul-lt-mul_of_pos_right larger.1 positive),
+     λ member. (unscale k (omega only (smaller, member)), lt_of_mul-lt-mul_right k (omega only (smaller, member))))
