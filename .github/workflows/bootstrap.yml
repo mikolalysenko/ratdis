@@ -72,5 +72,4 @@ jobs:
           retention-days: 7
       - name: Compare the result with the development compiler digest
         run: |
-          grep '  rattle/build/rattle' ratdis/tools/preview-toolchain.sh |
-            cut -d"'" -f2 | (cd rattle && sha256sum -c -)
+          (cd rattle && sha256sum --check ../ratdis/tools/compiler.sha256)

@@ -16,3 +16,6 @@ ratdis.replica.next
 ratdis.mirror
 ratdis.mirror.next
 /tests/clients/node_modules/
+
+/ratdis-linux-x86_64.tar.gz
+/ratdis-linux-x86_64.tar.gz.sha256
