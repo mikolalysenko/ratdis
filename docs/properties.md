@@ -25,7 +25,7 @@ The top-level limit permits any operands of an allowed call. It does not prescri
 
 ## From a frame to its owner
 
-[Dispatch](../specs/Dispatch.antt) compares command words after ASCII case folding. For any frame the pure planner returns a data action exactly for a supported GET, DEL or SET, including the supported EX and PX modifiers. A matching action must use the requested key, value, operation and deadline. The total [dispatcher](../src/command.rt) checks the following consequences.
+[Dispatch](../specs/Dispatch.antt) compares command words after ASCII case folding. For any frame the pure planner returns a data action exactly for a supported [single-key command](design.md#wire-behavior), including the supported EX and PX modifiers of SET. A matching action must use the requested key, value, operation and deadline. The total [dispatcher](../src/command.rt) checks the following consequences.
 
 * Every supported data request returns either the exact single-key response described below or the exact redirect for a different owner. Redirection preserves the whole store.
 * A frame outside the data language leaves both the cache and the journal unchanged. [Connection contracts](../specs/Client.antt) cover exact successful responses for PING, ECHO, SELECT 0 and QUIT as well as discovery. They track the connection ID, protocol selection and terminal commands. HELLO metadata, client names and most diagnostics still rely on tests.
@@ -47,11 +47,11 @@ The loop carries that inequality across commands. A single peer adds at most 12,
 
 ## Executing a single-key action
 
-[Store.antt](../specs/Store.antt) specifies GET, SET and DEL at a sampled time. The input action has already passed size, arity, routing and expiration checks. In this representation zero denotes a GET or DEL, a positive finite deadline denotes a leased SET and the maximum unsigned integer denotes a persistent SET.
+[Store.antt](../specs/Store.antt) specifies the state change and [View.antt](../specs/View.antt) the response to a lookup at a sampled time. The input action has already passed size, arity, routing and expiration checks. In this representation zero selects a lookup with optional deletion, a positive finite deadline denotes a leased SET and the maximum unsigned integer denotes a persistent SET.
 
 * [Resident cell validation](../src/cache.rt) checks the size and deadline domains, cleared tombstones and exact full-key bucket. It runs over the recovered and compacted tables. The [position theorem](../specs/Store.antt) combines placement and within-bucket uniqueness to exclude duplicate positive-deadline keys anywhere, including expired ones. The lookup theorem connects an action’s hit flag to every matching live cell in the entire table.
-* The lookup witness distinguishes a matching live key, a vacancy and a full bucket. A successful SET installs the specified key, value and deadline. A DEL leaves no live match. For each unrelated live entry, presence at its old index is equivalent before and after the command. Only the bucket determined by the key hash may change.
-* A successful read has to append the specified bulk value or null reply to the previous response buffer. SET, DEL, bucket capacity and journal capacity also have exact byte responses.
+* The lookup witness distinguishes a matching live key, a vacancy and a full bucket. A successful SET installs the specified key, value and deadline. DEL, GETDEL and UNLINK leave no live match. For each unrelated live entry, presence at its old index is equivalent before and after the command. Only the bucket determined by the key hash may change.
+* [Reply selection](../src/view.rt) uses the previous value and deadline. The proof covers both null encodings, integer counts, type names, the two negative time sentinels and relative or absolute time. Splitting the milliseconds into quotient and remainder computes the same rounded seconds as adding 500 and dividing by 1,000 over the naturals. SET, deletion, bucket capacity and journal capacity also have exact byte responses.
 * In durable modes the state transition includes the clock floor, file offset and pending byte buffer. A refused operation leaves all three unchanged. Each successful mutation stages its record after the clock record if one is needed. A successful observation of an expired key raises the floor at least to its expired deadline.
 * This contract ends at the staged buffer. The [separate release proof](#from-a-file-to-a-cache) applies to a supplied batch and reply list. Connection ownership and the exact pairing of replies with sockets are additional obligations.
 
