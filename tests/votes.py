@@ -63,12 +63,12 @@ class Voter:
                 return code, promised, (term, gen, size), busy, data
 
     @contextmanager
-    def running(self, *args, preexec_fn=None):
+    def running(self, *args, preexec_fn=None, startup_timeout=10):
         with tempfile.TemporaryFile() as output:
             proc = subprocess.Popen([*self.args(), *args], stdout=output, stderr=output,
                                     preexec_fn=preexec_fn)
             try:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + startup_timeout
                 while proc.poll() is None and time.monotonic() < deadline:
                     try:
                         if self.ask(INSPECT)[0] == OK:

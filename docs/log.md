@@ -331,3 +331,13 @@ The regression failed on the preceding executable. Both the immediate election a
 Proved encode and decode against the 60-byte header layout, including the group, shard count, owner, member, operation, promise, position, payload length and both CRC fields. The parser accepts every representable encoding, and another identity cannot accept the same packet. The transfer contract ties these bytes to the actual receive and send calls.
 
 Changed the internal transport to one timed MSG_WAITALL per header and per bounded body block. Every short return fails the exchange. A peer cannot refresh the same header timeout byte by byte. Ran the complete application proof and 20 voter and quorum tests. These include 60 single-byte corruptions, valid fragmentation and an incomplete header sent one byte at a time.
+
+## 2026-12-19 · Reproducible compiler and build
+
+The first [source bootstrap](https://github.com/mikolalysenko/ratdis/actions/runs/50413072999) completed in 5 h 37 min. Stages 4 and 5 matched. The resulting compiler SHA-256 is `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`, identical to the pinned development compiler. Added a [release workflow](build.md) that can use this build, start with fresh proof caches on two runners and compare the entire package. A local test packaged the same executable twice and verified identical archives and all extracted files.
+
+## 2026-12-19 · Reject unreplayable replica appends
+
+Reproduced a voter acknowledging a checksummed SET to the third cell of an empty bucket, then refusing to restart. A voter now validates every append on a replayed table. The checked suffix must fit the previous state, address the correct shard, preserve uniqueness and protect unrelated live entries. A rejected candidate triggers a reload from the old committed bytes. Tests cover malformed suffixes after tentative in-memory changes and refused snapshots.
+
+The full-group test loaded 65,536 maximum-size values, added an empty member, confirmed a write while one voter was down and re-elected with only one voter containing that write. Both owners returned every expected value. On a development binary, the three-voter election took 12.792 s and the two-voter election took 9.901 s. Peak resident memory was 301,352 KiB for the largest voter and 302,388 KiB for the largest owner. Added the test to extended CI to repeat it on the checked executable.

@@ -12,6 +12,8 @@ Create all three voters together with `--new-group`. Ratdis obtains a new positi
 
 New voters start at term 0, generation 0, offset 16. A rebuilt group starts at the same term and generation with a shared recovered prefix. No voter accepts appends at term 0. Compare positions lexicographically by term, generation and complete byte length. A new generation can be shorter because it contains a compacted state.
 
+A voter keeps one replayed table and a 1 MiB batch buffer. Installing a candidate releases the previous table before replay. If validation rejects the candidate or an append batch, the voter reloads its committed file before processing another request. A failure to reload stops the voter. This extra work affects latency on malformed input. Budget memory separately for each voter, owner and standby. The [maximum table test](../tests/full_group.py) exercises a full transfer, a missed write and two elections and reports peak resident memory. On one Linux test the peak per voter was 301,352 KiB. Leave additional room for allocator behavior and filesystem caching.
+
 ## Internal messages
 
 One request at a time per TCP connection. All integer fields are little-endian. The layout is implemented in [replication.rt](../src/replication.rt) and independently encoded in [votes.py](../tests/votes.py).
@@ -35,7 +37,7 @@ One request at a time per TCP connection. All integer fields are little-endian. 
 | PREPARE (2) | Grant a strictly higher term only if eligible, advancing by at most 1,048,576 per request. Persist the promise before replying with the accepted position. |
 | FETCH (3) | Return the named WAL bytes only for an exact match of the promise and position. |
 | INSTALL (4) | Read a complete WAL of the specified length. Validate and durably switch to the newer position in the promised term. |
-| APPEND (5) | Require exactly the installed term, generation and predecessor length. Bound the payload to 1 MiB, check its integrity, append, sync data and publish the durable boundary. Zero bytes requests a read barrier. |
+| APPEND (5) | Require exactly the installed term, generation and predecessor length. Bound the payload to 1 MiB and check its integrity. Replay it against the voter's table and refuse a skipped cell, a second cell for one key, replacement of a different unexpired key, a clock that does not advance or a record for another shard. Then append, sync data and publish the durable boundary. A refused batch changes neither the file nor the boundary. Zero bytes requests a read barrier. |
 | OK (6) / REFUSED (7) | Report the durable state. Drop a refused or malformed connection. |
 | PROMISE (8) / SNAPSHOT (9) | Disk headers only. |
 

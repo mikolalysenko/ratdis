@@ -68,6 +68,17 @@ impl Cache {
         Self { buckets }
     }
 
+    #[total]
+    pub fn valid_at(&self, b: usize) -> bool
+        ensures checked {
+            result ≡ true → (es : List types.cache-Entry) × (get_elem? self.now.buckets b ≡ Some es)
+                × (length es ≤ 16) × specs.Unique es 0 × specs.Placed es b
+        }
+    {
+        b < self.buckets.len() && crate::policy::valid_bucket(&self.buckets[b], 0)
+            && placed(&self.buckets[b], b)
+    }
+
     // Check every allocated key irrespective of the current clock.
     #[total]
     pub fn valid(&self) -> bool

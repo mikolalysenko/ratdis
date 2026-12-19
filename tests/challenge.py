@@ -8,6 +8,12 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("journal-accept", "entries[i].deadline > *floor", "false"),
+    ("journal-accept", "x.cell == TIME || cache.valid_at(b)", "true"),
+    # Explicit proofs discharge this loop. Name the step that needs the whole batch.
+    ("journal-intact", "while pos < bytes.len() {", "while pos + 1 < bytes.len() {",
+     "let same : cur.pos ≡ length known.args.bytes.now = grind in"),
+    ("journal-belongs", "count <= 1 || policy::owner", "count <= 2 || policy::owner"),
     ("replication-pull-io", "fd, bytes, 0x100, 0", "fd, bytes, 0, 0"),
     ("replication-push-io", "fd, bytes, 0x4000, None", "fd, bytes, 0, None"),
     ("replication-impl-Message-receive-io", "if !pull(fd, &mut bytes)", "if !pull(fd ^ 1, &mut bytes)"),
@@ -139,13 +145,13 @@ def challenge(run, source, scratch):
             if (source / name).is_dir():
                 shutil.copytree(source / name, package / name)
         shutil.copy(source / "BUILD.bazel", package)
-        for fn, old, wrong in BUGS:
+        for fn, old, wrong, *where in BUGS:
             path = package / "src" / (fn.split("-")[0] + ".rt")
             clean = path.read_text()
             if clean.count(old) != 1:
                 raise SystemExit(f"stale negative control: {old!r}")
             path.write_text(clean.replace(old, wrong))
-            expected = f"error: `{fn}` has goals"
+            expected = where[0] if where else f"error: `{fn}` has goals"
             result = run(package, fn)
             path.write_text(clean)
             if result.returncode == 0 or expected not in result.stdout:

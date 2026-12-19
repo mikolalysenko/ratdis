@@ -9,7 +9,8 @@ import time
 import unittest
 
 from test_journal import FRONTIER, boundary, fail_sync
-from test_recovery import encode
+from test_recovery import encode, watermark
+from test_cache import colliders
 from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, wal, bootstrap
 from wire import port_number
 
@@ -144,6 +145,61 @@ class StorageProtocol(unittest.TestCase):
         # Anything within the installed base must be intact.
         self.replica.write_bytes(self.replica.read_bytes()[:-1])
         self.check(False)
+
+    def test_refused_snapshot_keeps_the_accepted_table(self):
+        left, right = colliders(2)
+        first = encode(16, 0, left, b"kept")
+        point = (1, 0, 16 + len(first))
+        with self.v.running():
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, first)[:3], (OK, 1, point))
+            # A complete upload with sound checksums that skips a cell.
+            bad = wal() + encode(16, 1, left, b"gap")
+            self.assertEqual(self.v.ask(INSTALL, 1, (1, 1, len(bad)), bad)[:3], (REFUSED, 1, point))
+            self.assertEqual(self.v.ask(FETCH, 1, point)[-1], wal() + first)
+            self.assertFalse(self.replica.with_name("ratdis.replica.next").exists())
+            # Later appends are still judged against the accepted table.
+            at = point[-1]
+            for body in (encode(at, 1, left, b"duplicate"), encode(at, 0, right, b"overwrite")):
+                self.assertEqual(self.v.ask(APPEND, 1, point, body)[:3], (REFUSED, 1, point))
+            second = encode(at, 1, right, b"next")
+            end = (1, 0, at + len(second))
+            self.assertEqual(self.v.ask(APPEND, 1, point, second)[:3], (OK, 1, end))
+            self.assertEqual(self.v.ask(FETCH, 1, end)[-1], wal() + first + second)
+        self.check(True)
+
+    def test_impossible_transition_rolls_back_entire_batch_before_vote(self):
+        left, right = colliders(2)
+        initial = encode(16, 0, left, b"before", deadline=100)
+        pos = len(initial) + 16
+        point = (1, 0, pos)
+        with self.v.running():
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, initial)[:3], (OK, 1, point))
+            changed = encode(pos, 0, left, b"changed")
+            # Each body has sound CRCs and an aligned byte extent. Invalid
+            # prefixes include a tentative clock or an already applied SET.
+            for body in (
+                encode(pos, 2, right, b"gap"),
+                encode(pos, 1, left, b"duplicate"),
+                encode(pos, 0, right, b"overwrite"),
+                encode(pos, 0, right, b"", deadline=0),
+                changed + encode(pos + len(changed), 2, right, b"skip"),
+                watermark(pos, 101) + watermark(pos + 28, 100),
+                encode(pos, 0, right, b"still live"),
+            ):
+                self.assertEqual(self.v.ask(APPEND, 1, point, body)[:3], (REFUSED, 1, point))
+                self.assertEqual(self.v.ask(FETCH, 1, point)[-1], wal() + initial)
+                self.assertEqual(os.getxattr(self.replica, FRONTIER), boundary(pos))
+                self.assertEqual(self.replica.stat().st_size, HEAD.size + pos)
+            # A persisted clock at equality legitimately frees the slot.
+            valid = watermark(pos, 100) + encode(pos + 28, 0, right, b"after")
+            end = (1, 0, pos + len(valid))
+            self.assertEqual(self.v.ask(APPEND, 1, point, valid)[:3], (OK, 1, end))
+        self.check(True)
+        with self.v.running():
+            self.assertEqual(self.v.ask(FETCH, 1, end)[-1], wal() + initial + valid)
+            self.assertEqual(self.v.ask(APPEND, 1, end, watermark(end[-1], 100))[0], REFUSED)
 
     def test_cut_after_installed_generation(self):
         with self.v.running():

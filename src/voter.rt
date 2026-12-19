@@ -28,6 +28,8 @@ struct Voter {
     file: File,
     promise: u64,
     point: Position,
+    cache: Cache,
+    floor: u64,
     contact: Option<Instant>,
     buffer: Vec<u8>,
 }
@@ -97,7 +99,8 @@ impl Voter {
         let length = len - rpc::HEADER;
         let end = frontier::read(&file, length)?;
         if end < point.bytes || (end < length && offline && !recover) { return Err(rpc::invalid()); }
-        journal::validate(&mut file, &mut Cache::new(), rpc::HEADER, end, id.count, id.owner)?;
+        let mut cache = Cache::new();
+        let floor = journal::validate(&mut file, &mut cache, rpc::HEADER, end, id.count, id.owner)?;
         point.bytes = end;
         if !offline || recover {
             dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;
@@ -105,8 +108,19 @@ impl Voter {
             file = frontier::renew(&dir, &mut file, rpc::HEADER, end, DATA_NEXT, DATA)?;
             if recover { dir.clear_failure()?; }
         }
-        Ok(Self { id, dir, file, promise, point, contact: None,
+        Ok(Self { id, dir, file, promise, point, cache, floor, contact: None,
             buffer: vec![0u8; rpc::MAX_BATCH] })
+    }
+
+    // The table always equals the replay of the accepted file. An error
+    // here stops the voter, and the next start validates the same prefix.
+    #[unconfined]
+    fn reload(&mut self) -> io::Result<()> {
+        self.cache = Cache::new();
+        self.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
+        self.floor = journal::validate(&mut self.file, &mut self.cache, rpc::HEADER,
+            self.point.bytes, self.id.count, self.id.owner)?;
+        Ok(())
     }
 
     #[unconfined]
@@ -158,16 +172,27 @@ impl Voter {
             left -= n;
         }
         file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
-        if let Err(e) = journal::validate(&mut file, &mut Cache::new(), rpc::HEADER, next.bytes,
+        // Hold one table at a time. Release the accepted one before replaying
+        // the candidate. A refusal rebuilds it from the unchanged file.
+        self.cache = Cache::new();
+        let mut cache = Cache::new();
+        let floor = match journal::validate(&mut file, &mut cache, rpc::HEADER, next.bytes,
             self.id.count, self.id.owner) {
-            if e.kind() != ErrorKind::InvalidData { return Err(e); }
-            drop(file);
-            self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
-            return Ok(false);
-        }
+            Ok(f) => f,
+            Err(e) => {
+                if e.kind() != ErrorKind::InvalidData { return Err(e); }
+                drop(file);
+                drop(cache);
+                self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
+                self.reload()?;
+                return Ok(false);
+            }
+        };
         frontier::stamp(&file, next.bytes)?;
         self.dir.replace(&file, DATA_NEXT, DATA)?;
         self.file = file;
+        self.cache = cache;
+        self.floor = floor;
         self.point = next;
         Ok(true)
     }
@@ -179,8 +204,14 @@ impl Voter {
         }
         if request.size == 0 { return Ok(request.checksum == 0); }
         let body = &mut self.buffer[..request.size];
-        if !rpc::pull(peer.as_raw_fd() as u32, body) || journal::crc(body) != request.checksum ||
-            !journal::intact(self.point.bytes, body, self.id.count, self.id.owner) {
+        if !rpc::pull(peer.as_raw_fd() as u32, body) || journal::crc(body) != request.checksum {
+            return Ok(false);
+        }
+        if journal::intact(&mut self.cache, &mut self.floor, self.point.bytes, body,
+            self.id.count, self.id.owner).is_none() {
+            // No byte of the rejected batch has reached the file. Discard
+            // tentative mutations before validating the next request.
+            self.reload()?;
             return Ok(false);
         }
         frontier::extend(&self.dir, &self.file, self.point.bytes + request.size, body, &[], &mut [])?;

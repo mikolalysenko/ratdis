@@ -1,6 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-intact-loop-pos-preserved-goal,
+    journal-intact-returns-clause-applied-goal
+from Rattle.ratdis.specs.Replica use next_checked, begin
 
 from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-then-not-pull-goal,
     replication-impl-Message-receive-io-returns-goal, replication-impl-Message-transmit-io-returns-goal
@@ -639,3 +642,33 @@ replication-impl-Message-receive-io-returns known =
 pub replication-impl-Message-transmit-io-returns {𝓁} : replication-impl-Message-transmit-io-returns-goal {𝓁}
 replication-impl-Message-transmit-io-returns known =
     grind only (known.encode.ensures.value, known.push.ensures.io)
+
+pub journal-intact-loop-pos-init {𝓁} : journal-intact-loop-pos-init-goal {𝓁}
+journal-intact-loop-pos-init known =
+    (omega, begin known.args.count known.args.owner known.args.at (start known.args.cache.old.buckets known.args.floor.old), refl, λ p. p)
+
+pub journal-intact-loop-pos-preserved {𝓁} : journal-intact-loop-pos-preserved-goal {𝓁}
+journal-intact-loop-pos-preserved known =
+    let x = known.in_ok-x.field-0 in
+    let a = known.args in
+    let c : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
+    let cur = known.loop-pos in
+    let step = known.accept.ensures.step known.if-not-accept.is in
+    let shape = known.accept.ensures.shape known.if-not-accept.is in
+    let authorized = known.belongs.ensures.correct known.if-not-belongs.is in
+    let run = next_checked a.count a.owner a.at a.bytes.now cur.pos x.size
+        (start a.cache.old.buckets a.floor.old) (start cur.cache.buckets cur.floor)
+        c cur.invariant.0 cur.invariant.1
+        (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is)) step.0
+        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks))
+        authorized step.2 in
+    (grind only (cur.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
+        known.checked_subslice.ensures.picks, length-drop cur.pos a.bytes.now),
+        grind only (run, known.pos.is, step.1),
+        grind only (cur.invariant.2, shape.0), λ s. shape.1 (cur.invariant.3 s))
+
+pub journal-intact-returns-clause-applied {𝓁} : journal-intact-returns-clause-applied-goal {𝓁}
+journal-intact-returns-clause-applied known =
+    let cur = known.loop-pos in
+    let same : cur.pos ≡ length known.args.bytes.now = grind in
+    grind only (same, cur.invariant, known.end-floor, known.end-cache, take-length known.args.bytes.now)

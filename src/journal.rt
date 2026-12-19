@@ -13,7 +13,7 @@ pub const LIMIT: usize = 1 << 30;
 pub const HEADER: usize = 16;
 pub const RECORD: usize = 28;
 const TIME: usize = BUCKETS * WAYS;
-ghost { from native.List use take, drop };
+ghost { from native.List use take, drop, get_elem? };
 
 pub struct Journal {
     file: File,
@@ -702,6 +702,11 @@ fn inspect(bytes: &[u8], at: usize) -> Option<Change<'_>>
 #[total]
 fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
     key: &[u8], value: &[u8], deadline: u64) -> bool
+    ensures frame {
+        (length cache.new.buckets ≡ length cache.old.buckets)
+        × (cell ≡ 65536 → cache.new.buckets ≡ cache.old.buckets)
+        × ((j : ℕ) → j ≢ cell / 16 → get_elem? cache.new.buckets j ≡ get_elem? cache.old.buckets j)
+    }
     ensures decision {
         let change : specs.Mutation = record {
             cell = cell; key = key.now; value = value.now; deadline = deadline
@@ -739,7 +744,10 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
 }
 
 #[total]
-fn belongs(x: &Change<'_>, count: u8, owner: u8) -> bool {
+fn belongs(x: &Change<'_>, count: u8, owner: u8) -> bool
+    ensures correct { result ≡ true → specs.Assigned count owner x.now.cell x.now.key.now }
+{
+    if owner >= count || !matches!(count, 1 | 2 | 4 | 8 | 16 | 32 | 64) { return false; }
     x.cell == TIME || (cache::bucket(x.key) == x.cell / WAYS &&
         (count <= 1 || policy::owner(crate::cluster::key_slot(x.key), count) == owner))
 }
@@ -778,28 +786,56 @@ fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u8
     }
 }
 
-// A replica accepts only complete, ordered records at its current frontier.
-// The emitting owner is responsible for the cell transition. Recovery also
-// checks the actual bucket contents and uniqueness before serving.
-pub fn intact(at: usize, batch: &[u8], count: u8, owner: u8) -> bool {
-    if batch.len() > LIMIT || at > LIMIT - batch.len() { return false; }
-    let mut pos = 0;
-    while pos < batch.len() {
-        if batch.len() - pos < RECORD { return false; }
-        let mut head = [0u8; RECORD];
-        head.copy_from_slice(&batch[pos..pos + RECORD]);
-        let Some(r) = decode(&head, at + pos) else { return false; };
-        let Extent::Complete(end) = policy::extent(at + pos, at + batch.len(), r.k, r.v, true) else {
-            return false;
-        };
-        if r.cell == TIME { pos = end - at; continue; }
-        let body = &batch[pos + RECORD..end - at];
-        let key = &body[..r.k];
-        if crc(body) != r.checksum || cache::bucket(key) != r.cell / WAYS ||
-            (count > 1 && policy::owner(crate::cluster::key_slot(key), count) != owner) {
+// A voter cannot let a structurally valid packet poison the next restart.
+// Require even the intermediate states of a batch to have one cell per key.
+// A rejected batch is rolled back from the unchanged durable prefix.
+#[total]
+fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
+    ensures step {
+        let r : specs.Mutation = record {
+            cell = x.now.cell; key = x.now.key.now; value = x.now.value.now; deadline = x.now.deadline
+        } in
+        let initial = specs.start cache.old.buckets floor.old in
+        result ≡ true → specs.Enabled initial r
+            × (specs.start cache.new.buckets floor.new ≡ specs.apply initial r)
+            × specs.Protects initial x.now.cell x.now.key.now
+    }
+    ensures shape {
+        result ≡ true → (length cache.new.buckets ≡ length cache.old.buckets)
+            × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
+    }
+{
+    let b = x.cell / WAYS;
+    let i = x.cell % WAYS;
+    if x.cell != TIME {
+        if b >= cache.buckets.len() { return false; }
+        let entries = &cache.buckets[b];
+        if i < entries.len() && entries[i].deadline > *floor && !policy::same(&entries[i].key, x.key) {
             return false;
         }
-        pos = end - at;
     }
-    true
+    if !restore(cache, floor, x.cell, x.key, x.value, x.deadline) { return false; }
+    x.cell == TIME || cache.valid_at(b)
+}
+
+#[total]
+pub fn intact(cache: &mut Cache, floor: &mut u64, at: usize, bytes: &[u8], count: u8, owner: u8) -> Option<()>
+    ensures applied {
+        elim result [
+            Some _ ↦ specs.Verified count owner at (specs.start cache.old.buckets floor.old)
+                    bytes.now (specs.start cache.new.buckets floor.new)
+                × (length cache.new.buckets ≡ length cache.old.buckets)
+                × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if at < HEADER || bytes.len() > LIMIT || at > LIMIT - bytes.len() { return None; }
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let x = inspect(&bytes[pos..], at + pos)?;
+        if !belongs(&x, count, owner) || !accept(cache, floor, &x) { return None; }
+        pos += x.size;
+    }
+    Some(())
 }

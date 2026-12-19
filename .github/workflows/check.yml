@@ -151,6 +151,7 @@ jobs:
           (cd build && tar xzf ratdis-linux-x86_64.tar.gz ratdis SHA256SUMS && sha256sum -c SHA256SUMS)
           export RATDIS="$PWD/build/ratdis"
           python3 -B tests/full_table.py "$RUNNER_TEMP"
+          python3 -B tests/full_group.py "$RUNNER_TEMP"
           # This checks size arithmetic and recovery. Device faults have a separate harness.
           test "$(df -B1 --output=avail /dev/shm | tail -1)" -ge 2684354560
           python3 -B tests/full_journal.py /dev/shm
