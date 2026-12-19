@@ -148,6 +148,93 @@ class StorageProtocol(unittest.TestCase):
         self.replica.write_bytes(self.replica.read_bytes()[:-1])
         self.check(False)
 
+    def test_equal_snapshot_and_suffix_reuse_without_replay(self):
+        try:
+            ctypes.CDLL("libseccomp.so.2")
+        except OSError:
+            self.skipTest("requires libseccomp.so.2")
+        # An empty startup makes no replay reads. Later full replays start
+        # at byte 76. Equal-prefix comparison starts at byte 60 instead.
+        def forbid_replay():
+            fail_syscall(b"pread64", equals=[(3, HEAD.size + 16)])
+
+        with self.v.running(preexec_fn=forbid_replay):
+            self.install()
+            left, right = colliders(2)
+            first = encode(16, 0, left, b"before", deadline=2048)
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, first)[0], OK)
+            original = wal() + first
+            same = (1, 1, len(original))
+            self.assertEqual(self.v.ask(INSTALL, 1, same, original)[:3], (OK, 1, same))
+            extra = watermark(len(original), 2048)
+            target = (1, 2, len(original) + len(extra))
+            self.assertEqual(self.v.ask(INSTALL, 1, target, original + extra)[:3], (OK, 1, target))
+            # The clock in the appended part must be visible immediately.
+            later = encode(target[-1], 0, right, b"replacement")
+            end = (1, 2, target[-1] + len(later))
+            self.assertEqual(self.v.ask(APPEND, 1, target, later)[:3], (OK, 1, end))
+            self.assertEqual(self.v.ask(FETCH, 1, end)[-1], original + extra + later)
+        self.check(True)
+        with self.v.running():
+            self.assertEqual(self.v.ask(APPEND, 1, end, watermark(end[-1], 2048))[0], REFUSED)
+
+    def test_snapshot_compares_last_page_and_rebuilds_divergent_state(self):
+        left, right = colliders(2)
+        log = wal()
+        for _ in range(16):
+            log += encode(len(log), 0, b"noncolliding", b"z" * 4096)
+        self.assertGreater(len(log), 65536)
+        a = log + encode(len(log), 0, left, b"A")
+        b = log + encode(len(log), 0, right, b"B")
+        self.assertEqual(len(a), len(b))
+        with self.v.running():
+            self.install()
+            head = (1, 0, len(a))
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, a[16:])[:3], (OK, 1, head))
+            # Same length, different bytes on the short final page, all CRCs valid.
+            next_point = (1, 1, len(b))
+            self.assertEqual(self.v.ask(INSTALL, 1, next_point, b)[:3], (OK, 1, next_point))
+            self.assertEqual(self.v.ask(FETCH, 1, next_point)[-1], b)
+            clear = encode(len(b), 0, right, b"", deadline=0)
+            end = (1, 1, len(b) + len(clear))
+            self.assertEqual(self.v.ask(APPEND, 1, next_point, clear)[:3], (OK, 1, end))
+            self.assertEqual(self.v.ask(FETCH, 1, end)[-1], b + clear)
+        self.check(True)
+
+    def test_equal_prefix_read_failure_never_installs_or_votes(self):
+        try:
+            ctypes.CDLL("libseccomp.so.2")
+        except OSError:
+            self.skipTest("requires libseccomp.so.2")
+
+        def fail_compare():
+            # Startup checks the 16-byte signature at this offset too.
+            fail_syscall(b"pread64", equals=[(2, self.full[-1]), (3, HEAD.size)])
+
+        target = (1, 1, self.full[-1])
+        with self.v.running(preexec_fn=fail_compare) as proc:
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
+            with self.assertRaises((EOFError, ConnectionError)):
+                self.v.ask(INSTALL, 1, target, wal() + self.value)
+            self.assertGreater(proc.wait(timeout=4), 0)
+        with self.v.running():
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.full))
+            self.assertEqual(self.v.ask(INSTALL, 1, target, wal() + self.value)[:3], (OK, 1, target))
+
+    def test_bad_suffix_after_tentative_change_reloads_accepted_prefix(self):
+        with self.v.running():
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
+            original = wal() + self.value
+            change = encode(len(original), 0, b"k", b"", deadline=0)
+            invalid = original + change + watermark(len(original) + len(change), 0)
+            bad = (1, 1, len(invalid))
+            self.assertEqual(self.v.ask(INSTALL, 1, bad, invalid)[:3], (REFUSED, 1, self.full))
+            self.assertEqual(self.v.ask(FETCH, 1, self.full)[-1], original)
+            self.assertEqual(self.v.ask(APPEND, 1, self.full, change)[0], OK)
+        self.check(True)
+
     def test_refused_snapshot_keeps_the_accepted_table(self):
         left, right = colliders(2)
         first = encode(16, 0, left, b"kept")

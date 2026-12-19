@@ -37,6 +37,10 @@ allowances = [
   ("quorum::Link::impl-Drop", calls_named [ "close" ]),
   ("net::transient", allocations),
   ("net::shift", allocations),
+  ("net::chunk", allocations),
+  ("net::deferred", allocations),
+  ("net::impl-Peer::queued", allocations),
+  ("net::impl-Peer::segment", allocations),
   ("net::receive", calls_named [ "read" ]),
   ("net::impl-Peer::process", allocations),
   ("net::impl-Peer::prepare", calls_named [ "read" ]),
@@ -122,5 +126,11 @@ allowances = [
   ("replication::empty", allocations),
   ("replication::same", allocations),
   ("discovery", allocations),
+  ("resume::page", calls_named [ "pread64" ]),
+  ("resume::compare", calls_named [ "pread64" ]),
+  ("resume::reuse", calls_named [ "pread64" ]),
+  ("resume::gap", allocations),
+  ("resume::full", calls_named [ "pread64" ]),
+  ("resume::forward", calls_named [ "pread64", "sendto", "recvfrom_no_address" ]),
   ("resp", allocations)
 ]

@@ -31,7 +31,23 @@ python3 bench/scale.py bazel-bin/ratdis --trials 6
 
 `stock.py` runs the upstream redis-benchmark binary, verifies preloading, warms up both commands and checks every value length afterwards. Its traffic is randomized independently by the stock client. It reports throughput for separate SET and GET runs.
 
-`scale.py` needs four available logical CPUs. Use `--cpus SERVER0 SERVER1 CLIENT0 CLIENT1` to control placement or `--share` for a two-CPU smoke test. Two independent client processes each send a checked 90/10 trace to an 8,192-key bank. The tags `{b}` and `{a}` give slots 3300 and 15495. They divide traffic equally between the two owners. Both clients start after a common warmup barrier. Throughput counts both clients' commands over the interval from the first start to the last finish. The three cases rotate in order over trials. The optional `measure_shards` input in the manual GitHub build runs this same experiment.
+The default `scale.py` run needs four available logical CPUs. Use `--cpus SERVER0 SERVER1 CLIENT0 CLIENT1` to control placement or `--share` for a two-CPU smoke test. Two independent client processes each send a checked 90/10 trace to an 8,192-key bank. The tags `{b}` and `{a}` give slots 3300 and 15495. They divide traffic equally between the two owners. Both clients start after a common warmup barrier. Throughput counts both clients' commands over the interval from the first start to the last finish. The three cases rotate in order over trials. The optional `measure_shards` input in the manual GitHub build runs this same experiment.
+
+### Uneven maps, traffic and effective capacity
+
+Run the same three placements at an arbitrary small size, for example three owners on six independent logical CPUs.
+
+```sh
+python3 bench/scale.py bazel-bin/ratdis --owners 3 --traffic both --capacity --trials 6
+python3 bench/scale.py bazel-bin/ratdis --owners 3 --share-clients --traffic both --capacity --trials 3
+python3 bench/scale.py bazel-bin/ratdis --owners 5 --traffic both --trials 1 --repeats 1 --share
+```
+
+Each worker generates a disjoint, equally sized key bank with a single tag in its owner's range. The standalone and sharded placements use identical keys, values and commands in a given trial. `--traffic balanced` divides the trace equally across workers. `--traffic skewed` directs about 80% of requests to the first range. A block contains five 128-command rounds on each of that worker's sockets. The JSON reports exact per-bank request counts, slot IDs, client CPU fractions and owner CPU fractions. Ratios compare placements within a trial series. A busy client can limit measured scaling.
+
+Use `--cpus` followed by one CPU per server and one per worker, servers first. The default prefers physical cores over SMT siblings where topology is available. With `--share-clients`, supply only one CPU after the servers. All workers share that dedicated CPU. For example, three servers and all their clients fit on four logical CPUs, although those clients can bottleneck the servers. The first JSON line lists each server's CPU for every placement and the allowed CPUs for each client. `--share` lets servers and clients compete for CPU time on two or more CPUs and is intended for smoke tests. This harness uses at most 128 workers to keep its standalone comparison within the socket and key budgets. It reduces connections per worker when needed. A deployment can have many more owners.
+
+`--capacity` runs an additional untimed comparison with fresh processes. It attempts 65,536 distinct keys per owner on average, following the requested distribution. It reads every key back after all writes and checks each accepted value and each refusal. The ratio compares accepted keys in a spread cluster to those on one standalone owner. It depends on key distribution and bucket occupancy. A skewed workload can exhaust one owner's buckets while others remain mostly empty.
 
 ## Native latency and saturation controls
 

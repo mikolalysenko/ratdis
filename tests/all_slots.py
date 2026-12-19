@@ -1,4 +1,4 @@
-"""Exercise every active owner at selected sizes and every supported count."""
+"""Exercise every active owner at selected sizes and every one-byte count."""
 from contextlib import ExitStack
 import unittest
 
@@ -7,13 +7,13 @@ from wire import Client, server
 
 
 class CompleteMap(unittest.TestCase):
-    def test_all_counts(self):
+    def test_row_boundaries(self):
         # Launch one owner at a time, so a large configured count never
         # translates into the same number of processes on a CI runner.
         keys = slot_keys()
-        for count in range(2, 256):
-            port = free_range(1)
+        for count in (*range(2, 258), 511, 512, 513, 1000, 4096, 8193, 16383, 16384):
             index = count // 2
+            port = free_range(1, minimum=max(2048, index + 1))
             base = port - index
             with server("--cluster", str(base), str(count), port=port), Client(port) as c:
                 rows = c.command("CLUSTER", "SLOTS")

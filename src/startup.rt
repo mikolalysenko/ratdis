@@ -25,7 +25,7 @@ impl Origin {
 
 #[never_panics]
 #[unconfined]
-fn tag(fd: u32, base: usize, count: u8, owner: u8) -> bool
+fn tag(fd: u32, base: usize, count: u16, owner: u16) -> bool
     requires { base ≤ 60 }
     always io { specs.Own (specs.HeaderRead fd base io.old) io.log }
     ensures io { specs.TagRead fd base count owner io.old io.new result }
@@ -38,7 +38,7 @@ fn tag(fd: u32, base: usize, count: u8, owner: u8) -> bool
 #[never_panics]
 #[unconfined]
 pub fn scan(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
-    end: usize, count: u8, owner: u8) -> Option<u64>
+    end: usize, count: u16, owner: u16) -> Option<u64>
     requires range { (base ≤ 60) × (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
     always io { specs.Own (specs.Scanning fd base end count owner io.old) io.log }
     ensures io {
@@ -55,7 +55,7 @@ pub fn scan(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
 #[never_panics]
 #[unconfined]
 pub fn open(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
-    size: usize, count: u8, owner: u8) -> Option<Origin>
+    size: usize, count: u16, owner: u16) -> Option<Origin>
     requires range { (base ≤ 60) × (length scratch.old ≡ 65536) }
     ensures bounds {
         elim result [

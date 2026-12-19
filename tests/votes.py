@@ -16,8 +16,8 @@ MAGIC = b"RDVOTE01"
 HEAD = struct.Struct("<8sQBBBBQQQIIII")
 
 
-def bootstrap(paths, owner=0, count=1):
-    args = [SERVER, "--new-group", str(owner), str(count), *paths]
+def bootstrap(paths, owner=0, count=1, *, binary=SERVER):
+    args = [binary, "--new-group", str(owner), str(count), *paths]
     result = subprocess.run(args, capture_output=True, timeout=5, check=True)
     return int(result.stdout)
 
@@ -30,16 +30,18 @@ class Voter:
     owner: int = 0
     count: int = 1
     group: int = 0
+    binary: str = SERVER
 
     def args(self):
-        return [SERVER, "--dir", self.path, "--port", str(self.port), "--voter",
+        return [self.binary, "--dir", self.path, "--port", str(self.port), "--voter",
                 str(self.group), str(self.member), str(self.owner), str(self.count)]
 
     def address(self):
         return f"127.0.0.1:{self.port}"
 
     def identity(self):
-        return MAGIC, self.group, self.count, self.owner, self.member
+        magic = MAGIC if self.count < 256 else b"RDVO02" + bytes((self.count >> 8, self.owner >> 8))
+        return magic, self.group, self.count & 255, self.owner & 255, self.member
 
     def packet(self, op, promise=0, point=(0, 0, 16), body=b"", checksum=None):
         if checksum is None:
@@ -86,5 +88,6 @@ class Voter:
 
 
 def wal(count=1, owner=0):
-    header = b"RATDIS01" + bytes([count, owner, 16, 12])
+    magic = b"RATDIS01" if count < 256 else b"RATD02" + bytes((count >> 8, owner >> 8))
+    header = magic + bytes([count & 255, owner & 255, 16, 12])
     return header + struct.pack("<I", crc32c(header))

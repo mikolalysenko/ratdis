@@ -2,7 +2,7 @@
 
 # ratdis
 
-A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2 or negotiated RESP3. Use a single process or divide the 16,384 Redis hash slots among up to 255 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
+A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2 or negotiated RESP3. Use a single process or divide the 16,384 Redis hash slots among up to 16,384 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
 
 **Release work in progress.** Linux x86-64-v3 only. Keep Ratdis behind an authenticated network boundary. It defaults to loopback, has no built-in authentication or encryption, and stores plaintext. Use it for replaceable cache data with a fallback to an authoritative source. See the [release criteria](docs/release-plan.md) and [proof ledger](docs/properties.md).
 
@@ -57,7 +57,7 @@ redis-cli -2 -c -p 7000 SET foo bar
 redis-cli -2 -c -p 7000 GET foo
 ```
 
-[Client checks](tests/clients/) cover redis-py, node-redis, ioredis and go-redis. Clients use `CLUSTER SLOTS` and `MOVED`. Use any count from 2 through 255 on consecutive ports. Ranges differ by at most one slot. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts.
+[Client checks](tests/clients/) cover redis-py, node-redis, ioredis and go-redis. Clients use `CLUSTER SLOTS` and `MOVED`. Use any count from 2 through 16,384 on consecutive ports. The limit gives one owner per Redis slot. [Choose a size](docs/operations.md#choosing-a-map) with client connection and discovery costs in mind. Ranges differ by at most one slot. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts.
 
 For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
 
@@ -67,6 +67,7 @@ For failover, follow [three-voter setup](docs/replication.md#starting-a-three-vo
 * [Checked functions and theorems](docs/properties.md) cover request completeness, bounded lookup, single-key operations, expiry, exact journal staging, replay from positional reads, publication barriers and routing. The quorum theorem assumes legal voter transitions and state-preserving transfers. End-to-end service correctness is still open.
 * [4,096 fault rounds](https://github.com/mikolalysenko/ratdis/actions/runs/50419600124) at `21d385f` checked 12,288 register histories with process loss, delayed votes, partitions and uncertain writes.
 * The [build diary](docs/log.md) records the design, benchmark target set before implementation, failures and fixes.
+* [CPU paths and proofs](docs/fast-paths.md) explain vector search, bucket filters, checksum slicing and common RESP frames.
 * [Benchmark instructions](bench/README.md) describe the one-core Redis comparison and its controls.
 
 Run the integration tests with Python 3.11 or newer. The Redis CLI and reference tests skip if the executables are missing. The injected sync error test uses libseccomp.so.2 and skips if the library is missing. To run them all, use the pinned reference.

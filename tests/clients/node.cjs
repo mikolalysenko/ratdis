@@ -12,7 +12,17 @@ async function exercise(client, io) {
   client.on('error', err => errors.push(err.message));
   try {
     await client.connect();
-    // bar, c and foo reach all three ranges in the largest client test.
+    if (process.argv[3] === 'wide') {
+      const rows = io ? await client.cluster('SLOTS') : await client.sendCommand(['CLUSTER', 'SLOTS']);
+      assert.equal(rows.length, 16384);
+      for (const [i, row] of rows.entries()) {
+        assert.deepEqual(row, [i, i, [host, port + i, (port + i).toString(16).padStart(40, '0')]]);
+      }
+      assert.equal(await client.ping(), 'PONG');
+      assert.deepEqual(errors, []);
+      return;
+    }
+    // bar, c and foo reach all ranges in the three-owner test.
     const names = ['{foo}a', '{bar}b', '{c}c', '{bar}d'];
     const writes = await Promise.all(names.map((key, i) => io
       ? client.set(key, 'value\r\n\0' + i, 'PX', 60000)

@@ -21,7 +21,7 @@ pub struct Acks {
 }
 
 #[total]
-fn header(point: Position, batch: &[u8]) -> Message
+pub(crate) fn header(point: Position, batch: &[u8]) -> Message
     ensures { result ≡ specs.proposal point batch.now }
 {
     let mut message = Message::new(rpc::APPEND, point.term, point);
@@ -41,7 +41,7 @@ fn matching(answer: Option<Message>, after: Position) -> bool
 
 #[never_panics]
 #[unconfined]
-fn submit(socket: Option<u32>, id: Identity, command: Message, batch: &[u8]) -> bool
+pub(crate) fn submit(socket: Option<u32>, id: Identity, command: Message, batch: &[u8]) -> bool
     requires space { length batch.now ≤ 1048576 }
     always io { specs.Own (specs.Offering socket id command batch.now io.old) io.log }
     ensures io { specs.Offered socket id command batch.now io.old io.new result }
@@ -53,7 +53,7 @@ fn submit(socket: Option<u32>, id: Identity, command: Message, batch: &[u8]) -> 
 
 #[never_panics]
 #[unconfined]
-fn confirm(socket: Option<u32>, issued: bool, id: Identity, after: Position) -> bool
+pub(crate) fn confirm(socket: Option<u32>, issued: bool, id: Identity, after: Position) -> bool
     always io { specs.Own (specs.Waiting socket io.old) io.log }
     ensures io { specs.Confirmed socket issued id after io.old io.new result }
 {

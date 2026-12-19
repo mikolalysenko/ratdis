@@ -12,17 +12,19 @@ Create all three voters together with `--new-group`. Ratdis obtains a new positi
 
 New voters start at term 0, generation 0, offset 16. A rebuilt group starts at the same term and generation with a shared recovered prefix. No voter accepts appends at term 0. Compare positions lexicographically by term, generation and complete byte length. A new generation can be shorter because it contains a compacted state.
 
-A voter keeps one replayed table and a 1 MiB batch buffer. Installing a candidate releases the previous table before replay. If validation rejects the candidate or an append batch, the voter reloads its committed file before processing another request. A failure to reload stops the voter. This extra work affects latency on malformed input. Budget memory separately for each voter, owner and standby. The [maximum table test](../tests/full_group.py) exercises a full transfer, a missed write and two elections and reports peak resident memory. On one Linux test the peak per voter was 301,352 KiB. Leave additional room for allocator behavior and filesystem caching.
+A voter keeps one replayed table and a 1 MiB batch buffer. A complete INSTALL may reuse the table only after comparing every byte of the accepted WAL, including its signature, with the candidate. The two 60-byte metadata headers are separate. If the candidate adds up to 1 MiB, the voter checks those bytes against the table and stored clock using the APPEND validator. Equal positions or checksums alone cannot authorize reuse. A shorter or divergent candidate, a larger tail or an unsuccessful suffix check causes a full replay from an empty table. A read error stops the voter.
+
+Both paths still publish a fresh inode with its own header and committed length. The voter stamps and syncs the file, renames it and syncs the directory before acknowledging the new position. If full validation rejects the candidate or an append batch fails replay, the voter reloads its committed file before processing another request. A failure to reload stops the voter. This extra work affects latency on malformed input. Budget memory separately for each voter, owner and standby. The [maximum table test](../tests/full_group.py) exercises a full transfer, a missed write and two elections and reports peak resident memory. On one Linux test the peak per voter was 301,352 KiB. Leave additional room for allocator behavior and filesystem caching.
 
 ## Internal messages
 
-One request at a time per TCP connection. All integer fields are little-endian. The layout is implemented in [replication.rt](../src/replication.rt) and independently encoded in [votes.py](../tests/votes.py).
+One request at a time per TCP connection. Contiguous integer fields are little-endian. The count and owner index use split bytes so all original offsets remain stable. The layout is implemented in [replication.rt](../src/replication.rt) and independently encoded in [votes.py](../tests/votes.py).
 
 | Bytes | Field |
 |---|---|
-| 0–7 | `RDVOTE01` |
+| 0–7 | `RDVOTE01` for counts through 255. Larger maps use `RDVO02` and the high bytes of the shard count and owner index, in that order |
 | 8–15 | Group |
-| 16–19 | One byte each for shard count, owner index, voter index, operation |
+| 16–19 | Low byte of shard count, low byte of owner index, voter index, operation |
 | 20–27 | Promise |
 | 28–35 | Accepted term |
 | 36–43 | Generation |
@@ -71,7 +73,9 @@ The proposer uses the promises of reachable idle voters. For each pair, the firs
 
 Use the second command only for a waiting contender. It retries an election if fewer than two voters are eligible. A recent confirmation can suppress an election for three seconds. An active owner contacts voters on each group and at least attempts a heartbeat on an idle 400 ms timeout. Losing a majority terminates the owner. A supervisor should restart a stopped contender. If a paused owner still holds the same port, a new process cannot bind it until it is released. For different hosts use a stable client endpoint with external health routing. Ratdis never moves an IP address.
 
-The owner has a disposable `ratdis.mirror` file. Every election recovers from an actual majority. Only their persistent storage provides durability. After a voter returns, the serving owner periodically attempts to bring it up to date. A stalled disk, initial recovery, replacement or repair can delay a whole shard. There is no real-time availability guarantee.
+The owner has a disposable `ratdis.mirror` file. Every election recovers from an actual majority. Only their persistent storage provides durability. After a voter returns, the serving owner periodically attempts to bring it up to date. A voter already at the target needs no transfer. For a shorter log, the owner can use a single APPEND if the voter reports exactly the last position that link confirmed, the term and generation match, and the missing suffix is at most 1 MiB. A changed generation, unconfirmed intermediate position or larger gap requires a full INSTALL. The returning voter checks the same record transitions and commits the same two barriers as an ordinary append. The owner needs an exact confirmation before reusing the link. A short read, partial exchange or lost reply retires the stream and forces a fresh inspection.
+
+This optimization relies on the same one-stream-per-term and no-rollback assumptions as normal replication. The term and generation identify an immutable sequence of WAL bytes, and a confirmed length identifies its exact prefix. This follows the general [partial resynchronization principle](https://redis.io/docs/latest/manual/replication/) and uses a [predecessor check](https://web.stanford.edu/~ouster/cgi-bin/papers/raft-extended.pdf). It uses Ratdis's private voter protocol. The [replay argument](../specs/Resume.antt) also assumes positional reads return the specified range of a stable file. A stalled disk, initial recovery, replacement or repair can delay a whole shard. There is no real-time availability guarantee.
 
 For a cluster, start one separate group per range, using the same shard index and count on all its voters. Pass the usual `--cluster BASE COUNT` to each owner. Use `--advertise IP,IP,...` in the same slot order everywhere. If one group is fenced, the other groups still serve their own ranges.
 
@@ -88,3 +92,28 @@ printf '%s\n' "$replacement"
 ```
 
 The command locks both original directories, validates both identities and both committed prefixes, and durably retires both voters before creating any new voter. It uses the greatest accepted term, generation and length. A later unacknowledged operation may survive. Every new member gets that prefix and a common fresh group ID. The original directories become ineligible to vote. If interrupted, keep all clients fenced, retain the two originals and retry with the same pair and unused replacement directories. Only activate one successful result. Never remove a retirement marker. Update all endpoints and owner configurations together. Verify each new voter offline, then start voters and owners. Do not let a former group receive traffic. Losing two durable members removes the quorum recovery guarantee.
+
+## Measuring election and rejoin
+
+Run the [recovery benchmark](../bench/recovery.py) on isolated Linux
+loopback with local, xattr-capable scratch space in `TMPDIR`. Build both
+executables with the checked configuration and record the revisions,
+compiler, filesystem and hardware alongside the emitted binary hashes.
+
+```sh
+python3 bench/recovery.py bazel-bin/ratdis --baseline ../old/bazel-bin/ratdis --mib 32 --trials 5 --rejoin
+```
+
+The benchmark seeds all three voters with the same WAL of 4 KiB overwrites
+and restarts them before timing. This separates history length from live
+table size. Each timed interval runs from owner launch through the first
+successful PING, with a 1 ms retry interval. It includes the election, WAL
+transfer and durable installation. The benchmark also reports process CPU
+seconds for the owner and the sum across voters. Pair order alternates.
+Setup, voter startup, validation and teardown are outside the timer.
+
+With `--rejoin`, each trial also stops one voter, writes a 4 KiB record and
+restarts that voter. The check compares the full recovered WAL to the
+owner mirror, checks the committed end and uses the immutable snapshot
+length to distinguish APPEND from INSTALL. The periodic repair delay is
+outside the election measurement.

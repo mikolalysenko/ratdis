@@ -8,6 +8,7 @@ from Rattle.ratdis.specs.Batch use Extended
 from Rattle.ratdis.specs.Receive use Reading, Prepared
 from Rattle.ratdis.specs.Bridge use Recorded
 from Rattle.ratdis.specs.Emit use Flushing, Flushed
+from Rattle.ratdis.specs.Pipeline use queue
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, request
 from RattleIntegers.Integer use ℤ
@@ -38,7 +39,7 @@ Visited now token a b ps qs before after action =
         × (action ≡ 0) × (a ≡ b) × (ps ≡ qs) × (before ≡ after))
     ⊎ ((p : net-Peer) × (q : net-Peer) × (get_elem? ps token ≡ Some (Some p))
         × (qs ≡ set ps token (Some q)) × (q.fd ≡ p.fd)
-        × (action ≡ 2 → q.sent < length q.output)
+        × (action ≡ 2 → q.sent < length (queue q.output b.topology.slots q.shared))
         × Prepared now a b p q before after)
 
 pub record State : Type 0 where
@@ -84,7 +85,7 @@ abbrev pub Serving : ℕ → ℕ → State → Log → Type 0
 Serving ep now initial log =
     Gathering ep now initial log
     ⊎ ((s : State) × Gathered ep now initial s
-        × Flushing s.store.journal s.peers s.events s.actions s.n s.log log)
+        × Flushing s.store.journal s.peers s.store.topology.slots s.events s.actions s.n s.log log)
 
 abbrev pub ServedGroup : ℕ → ℕ → State → List ℕ → ℕ → List ℕ → command-Store →
     Peers → List ℤ → Log → Bool → Type 0
@@ -92,4 +93,4 @@ ServedGroup ep now initial events n actions final peers results after ok =
     (before : Log) × (staged : command-Store)
     × (staged.cache ≡ final.cache) × (staged.topology ≡ final.topology)
     × Gathered ep now initial (state events n actions staged peers before)
-    × Flushed staged.journal peers events actions n results before after ok
+    × Flushed staged.journal peers staged.topology.slots events actions n results before after ok

@@ -5,7 +5,7 @@ pub from Service use service
 pub mod Client
 pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
 pub mod Pipeline
-pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult
+pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred
 pub mod Multiplex
 pub from Multiplex use event, token_at, Tokens, Register, Registered, Poll, Polled
 pub mod Batch
@@ -31,7 +31,7 @@ pub from Bridge use Delta, Recorded
 pub mod Store
 pub from Store use SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod Request
-pub from Request use Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
+pub from Request use Lead, Payload, Decoded, Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
 pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
@@ -40,10 +40,12 @@ pub mod Partition
 pub from Partition use edge, valid, covers
 pub mod Replica
 pub from Replica use Verified, Assigned, Protects
+pub mod Resume
+pub from Resume use ComparingPage, Comparing, EqualPage, EqualPrefix, Reusing, Candidate, CompleteRead, Suffix, Repairing, Repaired
 pub mod Transfer
 pub from Transfer use Pull, Push, Pulled, Pushed, Incoming
 pub mod Wire
-pub from Wire use Member, label, packet, Envelope, wire_fields, Representable
+pub from Wire use version, wal_tag, Member, label, packet, Envelope, wire_fields, Representable
 pub mod Confirm
 pub from Confirm use proposal, accepted_at, advanced, Offering, Offered, Waiting, Confirmed, Replicating, Exchanged
 pub mod Solicit
@@ -58,7 +60,7 @@ pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Startup
 pub from Startup use HeaderRead, TagRead, Scanning, Scanned, Opening, Opened
 pub mod Read
-pub from Read use Asked, Loaded
+pub from Read use Read as ReadAt, Asked, Loaded
 pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map

@@ -64,7 +64,7 @@ pub fn info(f: &Frame<'_>, three: bool, cluster: bool, log: &Option<Journal>) ->
 }
 
 #[total]
-pub fn cluster_info(count: u8, three: bool) -> Vec<u8> {
+pub fn cluster_info(count: u16, three: bool) -> Vec<u8> {
     // A static partition has no node gossip or global failure detector.
     let mut data = b"cluster_state:ok\r\ncluster_slots_assigned:16384\r\nratdis_health_scope:local\r\n".to_vec();
     field(&mut data, b"cluster_known_nodes:", count as usize);

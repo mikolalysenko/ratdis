@@ -32,9 +32,20 @@ from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checks
 from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced, word16, sliced16, wide32, wide16, eight32, eight16, read_table, offset as after_bytes, packed as pack_crc
 from Rattle.ratdis.specs.Hash use suffix_at
 
+from Rattle.ratdis.specs.Resume use matched, issued, checked
+from RattleGenerated.Prelude use Some, true
+from Rattle.ratdis.crate.needs use resume-full-io-returns-goal,
+    resume-compare-io-loop-at-preserved-goal,
+    resume-forward-io-submit-always-goal,
+    resume-forward-io-confirm-always-goal,
+    resume-forward-io-returns-goal,
+    resume-full-io-returns-then-pread64-n-goal,
+    resume-page-io-full-2-always-goal,
+    resume-page-io-returns-goal,
+    resume-reuse-io-returns-goal
 from Rattle.ratdis.crate.needs use replicate-round-io-submit-x-always-goal,
     replicate-round-io-submit-y-always-goal, replicate-round-io-submit-z-always-goal
-from Rattle.ratdis.specs.Confirm use Offering
+from Rattle.ratdis.specs.Confirm use Offering, Offered, proposal
 from Rattle.ratdis.specs.Solicit use address
 from std.Path use subst
 from Rattle.ratdis.crate.needs use election-solicit-io-receive-reply-always-goal
@@ -66,7 +77,7 @@ from Rattle.ratdis.crate.needs use frontier-inspect-io-returns-then-fgetxattr-tr
     frontier-inspect-io-returns-goal
 from std.Path use ap
 from native.List use take_of_length-le
-from Rattle.ratdis.specs.Pipeline use Parsed, dispatch
+from Rattle.ratdis.specs.Pipeline use Parsed, dispatch, queue_length, map_effect
 from Rattle.ratdis.specs.Receive use shifted, buffered, counted, Received, recorded
 from Rattle.ratdis.crate.needs use net-receive-io-returns-goal,
     net-impl-Peer-prepare-io-returns-then-n-eq-goal,
@@ -76,6 +87,7 @@ from RattleIntegers.Integer use pos
 from native.List use take-add, drop-take
 from Rattle.ratdis.crate.needs use net-impl-Peer-process-returns-clause-processed-goal, net-impl-Peer-process-returns-clause-recording-goal
 from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
+    net-consume-returns-then-deferred-clause-serial-goal,
     net-consume-returns-then-sub-lt8192-clause-stopped-goal,
     net-consume-returns-then-not-close-clause-stopped-goal
 from Rattle.ratdis.specs.Store use save_bound
@@ -94,7 +106,9 @@ from Rattle.ratdis.crate.needs use cluster-impl-Topology-new-loop-i-preserved-go
 from native.List use replicate
 from Rattle.ratdis.specs.Recovery use seal_form, Mutation
 from Rattle.ratdis.crate.needs use resp-decimal-returns-clause-exact-goal
-from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive
+from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive, decoded2, decoded3, agreement
+from Rattle.ratdis.crate.needs use resp-common-returns-then-count-eq2-goal, resp-common-returns-goal,
+    resp-parse-returns-in-Some-clause-complete-goal
 from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
     resp-parse-returns-in_err-len-clause-complete-goal
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
@@ -137,6 +151,12 @@ pub ruleset journal-impl-Journal-pack-default_tactic = (default_tactic, zero_cel
 pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
 pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
+pub ruleset net-impl-Peer-segment-default_tactic = (default_tactic, queue_length, length-append, length-drop)
+pub ruleset net-impl-Peer-queued-default_tactic = (default_tactic, queue_length)
+pub ruleset net-impl-Peer-prepare-default_tactic = (default_tactic, queue_length)
+pub ruleset net-impl-Peer-process-default_tactic = (default_tactic, queue_length)
+pub ruleset net-chunk-default_tactic = (default_tactic, length-take, length-drop)
+pub ruleset net-consume-default_tactic = (default_tactic, length-append)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
@@ -286,6 +306,31 @@ pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact
 resp-decimal-returns-clause-exact known =
     grind (front_digit known.loop-n.n known.i.result known.loop-n.buf, with_elements, with_exact_clones)
 
+pub resp-common-returns-then-count-eq2 {𝓁} : resp-common-returns-then-count-eq2-goal {𝓁}
+resp-common-returns-then-count-eq2 known =
+    let key = known.in_ok-key.field-0 in
+    decoded2 known.args.bytes.now known.checked_subslice-name.result key.0 record { now = [] } key.1
+        (grind only (known.lead-count.ensures.value, known.in_ok-count.is, known.if-count-eq2.is))
+        known.checked_subslice-name.ensures.picks
+        (grind only (known.payload-key.ensures.value, known.in_ok-key.is))
+
+pub resp-common-returns {𝓁} : resp-common-returns-goal {𝓁}
+resp-common-returns known =
+    let key = known.in_ok-key.field-0 in
+    let value = known.in_ok-value.field-0 in
+    decoded3 known.args.bytes.now known.checked_subslice-name.result key.0 value.0 record { now = [] } key.1 value.1
+        (grind only (known.lead-count.ensures.value, known.in_ok-count.is, known.if-count-eq2.is))
+        known.checked_subslice-name.ensures.picks
+        (grind only (known.payload-key.ensures.value, known.in_ok-key.is))
+        (grind only (known.payload-value.ensures.value, known.in_ok-value.is))
+
+pub resp-parse-returns-in-Some-clause-complete {𝓁} : resp-parse-returns-in-Some-clause-complete-goal {𝓁}
+resp-parse-returns-in-Some-clause-complete known tail x valid =
+    let f = known.in-Some.field-0 in
+    let got = agreement known.args.bytes.now f.args f.count f.used
+        (grind only (known.common.ensures.value, known.in-Some.is)) tail x valid in
+    (sym got.0, got.1 ∙ ap x.pos (sym got.0), λ j r h same. got.2 j r (omega only (got.0, h)) same)
+
 pub resp-parse-returns-in_err-count-clause-complete {𝓁} : resp-parse-returns-in_err-count-clause-complete-goal {𝓁}
 resp-parse-returns-in_err-count-clause-complete known tail x frame =
     grind only (known.number-count.ensures.complete tail (x.pos 0) x.count frame.3 frame.1,
@@ -343,6 +388,20 @@ command-impl-Store-execute-returns-clause-effect _ known q valid =
     let local = known.redirect.ensures.local known.if-redirect.is in
     inr (grind only (local, eq), known.apply.result.0, known.apply.result.1,
          grind only (eq, local, known.end-self, known.apply.ensures.effect))
+
+pub net-consume-returns-then-deferred-clause-serial {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-consume-returns-then-deferred-clause-serial-goal {𝓁}
+net-consume-returns-then-deferred-clause-serial _ known =
+    let cur = known.loop-pos in
+    let args = known.args in
+    let f = known.in-Ok.field-0 in
+    let parsed : Parsed (drop cur.pos args.bytes.now) f =
+        grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
+    let effect = map_effect f args.now cur.store cur.session cur.out
+        (grind only (known.deferred.ensures.valid known.if-deferred.is, known.len-in-Ok.ensures.value)) (grind) in
+    let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
+        f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.5 parsed effect in
+    grind (trace)
 
 pub net-consume-loop-pos-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-consume-loop-pos-preserved-goal {𝓁}
@@ -429,7 +488,7 @@ net-impl-Peer-process-returns-clause-processed _ known =
     (call.result.0, call.result.1, grind only (full, known.sub-used.passed),
         grind only (bytes, call.ensures.serial, known.end-self),
         grind only (full, known.end-self), grind only (suffix, known.end-self),
-        grind, grind only (known.end-self, bytes, call.ensures.stopped))
+        grind, grind only (known.end-self, bytes, call.ensures.stopped), known.requires.drained)
 
 pub net-receive-io-returns {𝓁} : net-receive-io-returns-goal {𝓁}
 net-receive-io-returns known =
@@ -889,6 +948,138 @@ replicate-round-io-submit-z-always known =
             known.header-command.ensures.value offer in
         (known.submit-y.io, inr (inr (inl bound)))
 
+pub resume-full-io-returns {𝓁} : resume-full-io-returns-goal {𝓁}
+resume-full-io-returns known =
+    let a = known.args in
+    let n = length a.bytes.old in
+    let load = known.pread64.ensures.io in
+    let size : known.n.result ≡ pos n = grind in
+    let got = exact a.fd a.at n known.io.old known.pread64.io
+        record { call = load.0.call; is_call = grind only load.0.is_call; is_next = load.0.is_next }
+        a.bytes.old known.borrow-pread64.new refl (grind only (load.1, known.if-pread64-n.is, size)) in
+    record { plain = _; io = (record {
+            call = load.0.call;
+            is_call = grind only (known.ranges.bytes-last_length, load.0.is_call);
+            is_next = load.0.is_next
+        }, λ _. (grind only (known.ranges.bytes-last_length, size, load.1.0, known.if-pread64-n.is),
+            grind only (got, known.end-bytes)), grind) }
+
+pub resume-compare-io-loop-at-preserved {𝓁} : resume-compare-io-loop-at-preserved-goal {𝓁}
+resume-compare-io-loop-at-preserved known =
+    let a = known.args in
+    let cur = known.loop-at in
+    let inv = cur.invariant in
+    let n = known.min-n.result in
+    let fit : (0 < n) × (n ≤ 65536) × (cur.at + n ≤ a.total) × (cur.at + n < a.total → n ≡ 65536) =
+        grind only (known.min-n.ensures.value, known.loop-at-test.is) in
+    let size : length known.index.result.old ≡ n =
+        grind only (known.index.ensures.value, length-take n cur.left, inv.1, fit.1) in
+    let bound = inv.4 known.loop-at-test.is in
+    let block = known.page-equal.ensures.io.1 (grind only (known.in-Some.is, known.if-not-equal.is)) in
+    let next = matched a.src a.dst (length known.io.old) cur.at n cur.io known.page-equal.io inv.3
+        (grind only (size, block)) in
+    (grind only (fit.2, known.at.is),
+        grind only (known.borrow-index.length, inv.1),
+        grind only (known.borrow-index-2.length, inv.2),
+        grind only (known.at.is, next),
+        grind only (known.at.is, fit.3, bound, known.page-equal.ensures.io.0),
+        omega only (known.at.is, fit.0, bound, known.page-equal.ensures.io.0))
+
+pub resume-forward-io-submit-always {𝓁} : resume-forward-io-submit-always-goal {𝓁}
+resume-forward-io-submit-always known =
+    let a = known.args in
+    let bytes = known.borrow-full.new in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering (Some a.socket) a.id cmd bytes known.full.io log)
+            known.header-command.ensures.value offer in
+        inr (known.full.io, bytes, known.borrow-full.length,
+            grind only (known.if-not-full.is, known.full.ensures.io), inl bound)
+
+pub resume-forward-io-confirm-always {𝓁} : resume-forward-io-confirm-always-goal {𝓁}
+resume-forward-io-confirm-always known =
+    let a = known.args in
+    let bytes = known.borrow-full.new in
+    own_steps λ log pull.
+        inr (known.full.io, bytes, known.borrow-full.length,
+            grind only (known.if-not-full.is, known.full.ensures.io), inr (known.submit.io,
+                issued a.socket a.id a.old known.header-command.result bytes known.full.io known.submit.io
+                    known.submit.result known.header-command.ensures.value known.if-not-submit.is known.submit.ensures.io,
+                pull))
+
+pub resume-forward-io-returns {𝓁} : resume-forward-io-returns-goal {𝓁}
+resume-forward-io-returns known =
+    let a = known.args in
+    let sent = issued a.socket a.id a.old known.header-command.result known.borrow-full.new known.full.io
+        known.submit.io known.submit.result known.header-command.ensures.value known.if-not-submit.is known.submit.ensures.io in
+    record { plain = _; io = λ ok.
+        (known.full.io, known.submit.io,
+            grind only (known.end-bytes, known.if-not-full.is, known.full.ensures.io),
+            subst (λ bytes. Offered (Some a.socket) a.id (proposal a.old bytes) bytes known.full.io known.submit.io true)
+                (sym known.end-bytes) sent,
+            grind only (ok, known.confirm.ensures.io)) }
+
+pub resume-full-io-returns-then-pread64-n {𝓁} : resume-full-io-returns-then-pread64-n-goal {𝓁}
+resume-full-io-returns-then-pread64-n known =
+    let load = known.pread64.ensures.io in
+    let size = known.ranges.bytes-last_length in
+    record { plain = _; io = (record {
+            call = load.0.call;
+            is_call = grind only (size, load.0.is_call);
+            is_next = load.0.is_next
+        }, grind, grind only (size, known.len.ensures.value, known.n.is, load.1.0, known.if-pread64-n.is)) }
+
+pub resume-page-io-full-2-always {𝓁} : resume-page-io-full-2-always-goal {𝓁}
+resume-page-io-full-2-always known =
+    let left = known.full.ensures.io in
+    let size = known.borrow-full.length in
+    let same : length known.args.left.old ≡ length known.args.right.old = grind in
+    own_steps λ log read.
+        inr (known.full.io, record {
+                call = left.0.call;
+                is_call = grind only (size, left.0.is_call);
+                is_next = left.0.is_next
+            }, grind only (size, (left.1 known.if-not-full.is).0), grind only (read, same))
+
+pub resume-page-io-returns {𝓁} : resume-page-io-returns-goal {𝓁}
+resume-page-io-returns known =
+    let left = known.full.ensures.io in
+    let right = known.full-2.ensures.io in
+    let first = left.1 known.if-not-full.is in
+    let second = right.1 known.if-not-full-2.is in
+    let size = known.borrow-full.length in
+    let other : length known.borrow-full-2.new ≡ length known.args.left.old = grind in
+    record { plain = _; io = (grind only (left.0.is_next, right.0.is_next, length-append),
+        λ ok. (known.full.io, record {
+                call = left.0.call;
+                is_call = grind only (size, left.0.is_call);
+                is_next = left.0.is_next
+            }, record {
+                call = right.0.call;
+                is_call = grind only (other, right.0.is_call);
+                is_next = right.0.is_next
+            }, grind only (size, first.0), grind only (other, second.0),
+                grind only (first.1, second.1, known.same.ensures.yes, ok))) }
+
+pub resume-reuse-io-returns {𝓁} : resume-reuse-io-returns-goal {𝓁}
+resume-reuse-io-returns known =
+    let a = known.args in
+    let step = known.not-then-end-old in
+    let prefix = known.compare.ensures.io.1 (grind only (known.in_ok-compare.is, known.if-not-compare.is)) in
+    let size : a.old + length step.tail ≡ a.end =
+        grind only (known.if-old-end.is, known.if-end-gt1048576.is, known.len.ensures.value,
+            known.if-len-ne1048576.is, known.borrow-split_at_mut.length,
+            length-take (a.end - a.old) known.borrow-split_at_mut.new, known.index-tail.ensures.value,
+            step.tail-keeps_length) in
+    record { plain = grind only (known.intact.ensures.applied, known.is_some.ensures.value);
+        io = λ ok. (known.compare.io, prefix, known.if-old-lt16.is, known.if-end-gt1073741824.is,
+            step.tail, size, checked a.id a.old (start a.cache.old.buckets a.floor.old)
+                (start a.cache.new.buckets a.floor.new) step.tail known.intact.result known.intact.ensures.applied
+                (grind only (ok, known.is_some.ensures.value)),
+            elim step.branch [
+                inl empty ↦ inl (omega only (size, empty.if-end-old.is), grind only empty.io-is)
+              | inr read ↦ inr (grind only (read.full.ensures.io, read.if-not-full.is, read.tail-is, read.io-is))
+            ]) }
+
 pub vote-reply-io-returns {𝓁} : vote-reply-io-returns-goal {𝓁}
 vote-reply-io-returns known =
     let a = known.args in
@@ -974,7 +1165,7 @@ net-queue-loop-i-preserved known =
     let first = take cur.count cur.replies in
     let output = take next.count next.replies in
     let reply = known.ticket.result in
-    let choice : Ticket a.peers.now (get_or a.events.now cur.i 0)
+    let choice : Ticket a.peers.now a.slots.now (get_or a.events.now cur.i 0)
             (get_or a.actions.now cur.i 0) reply = grind (default_tactic) in
     let exact : output ≡ elim reply [ None ↦ first | Some r ↦ first ++ [ r ] ] =
         elim next.branch [
@@ -987,12 +1178,12 @@ net-queue-loop-i-preserved known =
                     appended, take-set_of_le)
           | inr absent ↦ grind only (absent.in-None.is, absent.count-is, absent.replies-is)
         ] in
-    let more : Queued a.peers.now a.events.now a.actions.now (suc cur.i) output =
+    let more : Queued a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i) output =
         (first, cur.invariant.2, reply, choice, exact) in
     let step : suc cur.i ≡ known.i.result = omega only known.i.is in
     (grind only (cur.invariant.0, next.branch, known.i.is),
         omega only (known.loop-i-test.is, known.i.is),
-        subst (λ i. Queued a.peers.now a.events.now a.actions.now i output)
+        subst (λ i. Queued a.peers.now a.slots.now a.events.now a.actions.now i output)
             step more)
 
 pub net-visit-io-returns-else-peers {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
