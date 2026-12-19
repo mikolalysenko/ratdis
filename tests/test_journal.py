@@ -37,7 +37,7 @@ class Argument(ctypes.Structure):
                 ("a", ctypes.c_uint64), ("b", ctypes.c_uint64)]
 
 
-def fail_syscall(name, *, equals=None):
+def fail_syscall(name, *, equals=None, error_code=errno.EIO):
     # Applied only in this test's child before exec. All other calls retain
     # their normal behavior.
     lib = ctypes.CDLL("libseccomp.so.2")
@@ -50,7 +50,7 @@ def fail_syscall(name, *, equals=None):
     lib.seccomp_release.argtypes = [ctypes.c_void_p]
     lib.seccomp_release.restype = None
     number = lib.seccomp_syscall_resolve_name(name)
-    allow, error = 0x7fff0000, 0x00050000 | errno.EIO
+    allow, error = 0x7fff0000, 0x00050000 | error_code
     ctx = lib.seccomp_init(allow)
     if not ctx or number < 0:
         raise RuntimeError(f"libseccomp could not resolve {name}")

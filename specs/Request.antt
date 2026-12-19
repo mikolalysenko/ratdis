@@ -3,6 +3,9 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, �
 from RattleOwnership.References use RefValue
 from native.List use length, get_or, get_elem?, take, drop, get_or-append, get_elem?-eq-get_or, length-append
 from std.Bool use cond
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_take
+from native.List use take-append_of_le, length-drop, length-take
+from std.Path use refl, sym, ◌∙◌
 from native.Bool use eqb
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌
@@ -151,3 +154,85 @@ header_unique bytes tail marker pos end n other m a b =
     (grind only (p, q, a.6.0, b.6.0,
         decimal_tail bytes tail (pos + 1) (end - 2 - (pos + 1)) (omega only (a.0, a.2))),
      omega only (p, q))
+
+-- Once the wire prefix is recognized, every valid layout on this
+-- input or an extension has to choose the very same argument slices.
+pub prefix_matches : (bytes tail : List ℕ) (count : ℕ) (args : List (RefValue (List ℕ)))
+    (i end : ℕ) (x : Layout) → Prefix bytes count args i end → Frame (bytes ++ tail) x → i ≤ count →
+    (count ≡ x.count) × (end ≡ x.pos i) × Arguments (bytes ++ tail) x args i
+prefix_matches bytes tail count args zero end x ok valid inside =
+    let header = header_unique bytes tail 42 0 end count (x.pos 0) x.count ok valid.3 in
+    (header.0, header.1, λ j r h same. grind only h)
+prefix_matches bytes tail count args (suc i) end x ok valid inside =
+    let prev = ok.0 in
+    let body = ok.1 in
+    let n = ok.2 in
+    let first = prefix_matches bytes tail count (take i args) i prev x ok.4 valid (omega only inside) in
+    let part = valid.5 i (omega only (inside, first.0)) in
+    let header = header_unique bytes tail 36 prev body n (x.body i) (x.size i) ok.5
+        (grind only (first.1, part.0)) in
+    let last : end ≡ x.pos (suc i) = grind only (ok.6, header, part.1) in
+    let payload = take-append_of_le (body + n) bytes tail (omega only (ok.6, ok.7)) in
+    (first.0, last, λ j r h same.
+        let earlier : j < i → r.now ≡ drop (x.body j) (take (x.body j + x.size j) (bytes ++ tail)) =
+            λ before. first.2 j r before (at_take args i j before ∙ same) in
+        grind only (h, earlier, same, ok.10, ok.11, payload, header))
+
+-- Prefix of an array with a three-byte command followed by one or
+-- two bulk arguments. No restriction on the command's actual bytes.
+abbrev pub Lead : List ℕ → ℕ → Type 0
+Lead bytes n =
+    ((n ≡ 2) ⊎ (n ≡ 3)) × (19 ≤ length bytes)
+    × Header bytes 42 0 4 n × Header bytes 36 4 8 3
+    × (get_elem? bytes 11 ≡ Some 13) × (get_elem? bytes 12 ≡ Some 10)
+
+abbrev pub Payload : List ℕ → ℕ → ℕ → List ℕ → Type 0
+Payload bytes prev end payload =
+    (body : ℕ) × (n : ℕ) × Header bytes 36 prev body n
+    × (end ≡ body + n + 2) × (end ≤ length bytes) × (end ≤ 8192)
+    × (get_elem? bytes (end - 2) ≡ Some 13) × (get_elem? bytes (end - 1) ≡ Some 10)
+    × (payload ≡ drop body (take (body + n) bytes))
+
+abbrev pub Decoded : List ℕ → List (RefValue (List ℕ)) → ℕ → ℕ → Type 0
+Decoded bytes args count used =
+    (1 ≤ count) × (count ≤ 5) × (4 + 6 * count ≤ used)
+    × (used ≤ length bytes) × (used ≤ 8192)
+    × Sizes args count used × Prefix bytes count (take count args) count used
+
+pub agreement : (bytes : List ℕ) (args : List (RefValue (List ℕ))) (count used : ℕ) →
+    Decoded bytes args count used → Matches bytes count count used args
+agreement bytes args count used ok tail x valid =
+    let got = prefix_matches bytes tail count (take count args) count used x ok.6 valid (omega) in
+    (sym got.0, got.1, λ j r h same. got.2 j r h (at_take args count j h ∙ same))
+
+size_of_payload : (bytes : List ℕ) (prev end : ℕ) (arg : List ℕ) →
+    Payload bytes prev end arg → prev + 6 + length arg ≤ end
+size_of_payload bytes prev end arg ok =
+    grind only (ok.2.0, ok.3, ok.4, ok.8, length-drop, length-take)
+
+pub decoded2 : (bytes : List ℕ) (name key empty : RefValue (List ℕ)) (end : ℕ) →
+    Lead bytes 2 → name.now ≡ drop 8 (take 11 bytes) → Payload bytes 13 end key.now →
+    Decoded bytes [ name, key, empty, empty, empty ] 2 end
+decoded2 bytes name key empty end lead word key_ok =
+    let total = size_of_payload bytes 13 end key.now key_ok in
+    let bound : length name.now ≤ 3 = grind only (word, length-drop, length-take) in
+    (omega, omega, omega only total, key_ok.4, key_ok.5,
+     (λ _. omega only (bound, total), λ _. omega only (bound, total), λ h. grind only h),
+     (13, key_ok.0, key_ok.1, key,
+        (4, 8, 3, name, lead.2, lead.3, refl, omega only lead.1, lead.4, lead.5, refl, word),
+        key_ok.2, key_ok.3, key_ok.4, key_ok.6, key_ok.7, refl, key_ok.8))
+
+pub decoded3 : (bytes : List ℕ) (name key value empty : RefValue (List ℕ)) (mid end : ℕ) →
+    Lead bytes 3 → name.now ≡ drop 8 (take 11 bytes) → Payload bytes 13 mid key.now →
+    Payload bytes mid end value.now → Decoded bytes [ name, key, value, empty, empty ] 3 end
+decoded3 bytes name key value empty mid end lead word key_ok value_ok =
+    let a = size_of_payload bytes 13 mid key.now key_ok in
+    let b = size_of_payload bytes mid end value.now value_ok in
+    let bound : length name.now ≤ 3 = grind only (word, length-drop, length-take) in
+    (omega, omega, omega only (a, b), value_ok.4, value_ok.5,
+     (λ _. omega only (bound, a, b), λ _. omega only (bound, a, b), λ _. omega only (bound, a, b)),
+     (mid, value_ok.0, value_ok.1, value,
+        (13, key_ok.0, key_ok.1, key,
+          (4, 8, 3, name, lead.2, lead.3, refl, omega only lead.1, lead.4, lead.5, refl, word),
+          key_ok.2, key_ok.3, key_ok.4, key_ok.6, key_ok.7, refl, key_ok.8),
+        value_ok.2, value_ok.3, value_ok.4, value_ok.6, value_ok.7, refl, value_ok.8))

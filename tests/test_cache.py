@@ -62,6 +62,60 @@ class Cache(unittest.TestCase):
         with Client(self.port) as witness:
             self.assertIsNone(witness.command("get", "k"))
 
+    def test_common_command_boundaries(self):
+        # Move a short prefix to offset zero, stop at every candidate boundary,
+        # then append another valid request. No fragment may execute early.
+        key = b"\x00\r\n$"
+        value = b"*2\r\n$3\r\nDEL\r\n\x00\xff"
+        requests = [(("sEt", key, value), b"OK"), (("gEt", key), value), (("DeL", key), 1)]
+        with Client(self.port) as witness:
+            for command, answer in requests:
+                body = frame(*command)
+                for cut in range(1, len(body)):
+                    if command[0] == "sEt":
+                        witness.command("DEL", key)
+                        before = None
+                    else:
+                        self.assertEqual(witness.command("SET", key, value), b"OK")
+                        before = value
+                    self.c.sock.sendall(frame("PING") + body[:cut])
+                    self.assertEqual(reply(self.c.file), b"PONG")
+                    self.assertEqual(witness.command("GET", key), before)
+                    self.c.sock.sendall(body[cut:] + frame("ECHO", key))
+                    self.assertEqual(reply(self.c.file), answer)
+                    self.assertEqual(reply(self.c.file), key)
+
+        # Both array arities at the physical frame bound. Oversized keys are
+        # command errors. A single extra input byte is a fatal framing error.
+        for command, args in [(b"GET", ()), (b"SET", (b"",))]:
+            n = 8192 - len(frame(command, b"x" * 1000, *args)) + 1000
+            exact = frame(command, b"x" * n, *args)
+            self.assertEqual(len(exact), 8192)
+            self.c.sock.sendall(exact + frame("PING"))
+            self.assertEqual(reply(self.c.file), b"ERR item too large")
+            self.assertEqual(reply(self.c.file), b"PONG")
+            with Client(self.port) as peer:
+                peer.sock.sendall(frame(command, b"x" * (n + 1), *args))
+                self.assertIsInstance(reply(peer.file), Error)
+                # Linux may reset a socket closed with unread request bytes.
+                try:
+                    self.assertEqual(peer.file.read(1), b"")
+                except ConnectionResetError:
+                    pass
+
+    def test_common_malformed_markers_and_terminators(self):
+        # Replace every delimiter and length digit in small GET/SET frames.
+        # The next well-formed SET is never allowed to run across a framing error.
+        for body in (frame("GET", "k"), frame("SET", "k", "v")):
+            for i, char in enumerate(body):
+                if char not in b"*\r\n$0123456789":
+                    continue
+                with self.subTest(body=body, i=i), Client(self.port) as peer:
+                    peer.sock.sendall(body[:i] + b"!" + body[i + 1:] + frame("SET", "k", "leak"))
+                    self.assertIsInstance(reply(peer.file), Error)
+                    self.assertEqual(peer.file.read(1), b"")
+                    self.assertIsNone(self.c.command("GET", "k"))
+
     def test_exact_input_limit_and_fragmented_pipeline(self):
         echo = bytes(range(256)) * 31 + bytes(range(233))
         self.assertEqual(len(frame("PING", echo)), 8192)

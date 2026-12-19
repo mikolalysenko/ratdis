@@ -8,7 +8,6 @@ from native.List use get_or, get_elem?, length, replicate
 from RattleGenerated.Prelude use Some
 from std.Bool use Bool, true, cond
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌↔◌
 from std.Path use ◌≡◌
 
 abbrev pub event : ℕ → ℕ → List ℕ
@@ -31,7 +30,8 @@ Register ep fd token mask add =
 
 abbrev pub Registered : ℕ → ℕ → ℕ → ℕ → Bool → List Exchange → List Exchange → Bool → Type 0
 Registered ep fd token mask add before after ok =
-    (call : Register ep fd token mask add before after) × ((ok ≡ true) ↔ (call.call.result ≡ pos 0))
+    (call : Register ep fd token mask add before after) × (ok ≡ true → call.call.result ≡ pos 0)
+    × (call.call.result ≡ pos 0 → ok ≡ true)
 
 abbrev pub Poll : ℕ → ℕ → List Exchange → List Exchange → Type 0
 Poll ep timeout = Appends (request "epoll_wait" [ ep, 64, timeout ] [])

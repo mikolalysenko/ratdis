@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 pub const MIRROR: &str = "ratdis.mirror";
 pub const NEXT: &str = "ratdis.mirror.next";
 
+#[unconfined]
+pub(crate) fn present(dir: &Directory) -> io::Result<bool> {
+    Ok(dir.exists(MIRROR)? || dir.exists(NEXT)?)
+}
+
 pub struct Group {
     pub number: u64,
     pub addresses: [SocketAddr; 3],
@@ -26,6 +31,7 @@ struct Link {
     id: Identity,
     address: SocketAddr,
     stream: Option<TcpStream>,
+    confirmed: Position,
 }
 
 impl Link {
@@ -77,14 +83,22 @@ impl Link {
         rpc::timeout(stream, false)
     }
 
+    // On the first failed exchange the last confirmed point is the
+    // predecessor. Later rounds with no socket must not advance it.
     #[unconfined]
-    fn confirm(&mut self, point: Position) -> io::Result<()> {
-        let id = self.id;
-        let reply = Message::read(self.socket()?, id)?;
-        if reply.op != rpc::OK || reply.promise != point.term || !rpc::same(reply.point, point) {
-            return Err(rpc::unavailable());
+    fn lost(&mut self, previous: Position)
+        ensures retired {
+            (self.new.stream ≡ None) × (self.new.id ≡ self.old.id)
+            × (self.new.confirmed ≡ elim self.old.stream [
+                Some _ ↦ previous
+              | None ↦ self.old.confirmed
+            ])
         }
-        Ok(())
+    {
+        if self.stream.is_some() {
+            self.confirmed = previous;
+            self.stream = None;
+        }
     }
 
     #[unconfined]
@@ -104,8 +118,10 @@ impl Link {
             }
             left -= size;
         }
-        self.confirm(point)?;
-        rpc::timeout(self.socket()?, false)
+        if !replicate::confirm(Some(stream.as_raw_fd() as u32), true, id, point) {
+            return Err(rpc::unavailable());
+        }
+        rpc::timeout(stream, false)
     }
 
     #[unconfined]
@@ -120,6 +136,17 @@ impl Link {
         } else { status.point };
         if rpc::same(old, point) { return Ok(()); }
         if !consensus::newer(point, old) { return Err(rpc::unavailable()); }
+        // Only a prefix this link actually confirmed may be resumed.
+        // A lost acknowledgement or a different generation gets a full
+        // install. Never retry on a stream after a partial exchange.
+        if let Some(n) = crate::resume::gap(self.confirmed, old, point) {
+            let fd = self.socket()?.as_raw_fd() as u32;
+            let mut bytes = vec![0u8; n];
+            if !crate::resume::forward(file.as_raw_fd() as u32, fd, self.id, old, point, &mut bytes) {
+                return Err(rpc::unavailable());
+            }
+            return Ok(());
+        }
         self.install(point, file)
     }
 }
@@ -127,6 +154,7 @@ impl Link {
 pub struct Owner {
     links: Vec<Link>,
     point: Position,
+    prior_offset: usize,
     repair_at: Instant,
     peers: Sockets,
 }
@@ -163,7 +191,7 @@ fn campaign(group: &Group, count: u16, owner: u16)
     let mut ready = [false; 3];
     for i in 0..3 {
         let id = Identity::new(group.number, count, owner, i as u8).ok_or_else(rpc::invalid)?;
-        let mut member = Link { id, address: group.addresses[i], stream: None };
+        let mut member = Link { id, address: group.addresses[i], stream: None, confirmed: rpc::empty() };
         if let Ok(status) = member.connect() {
             if status.size == 0 && status.promise != u64::MAX {
                 ready[i] = true;
@@ -204,7 +232,7 @@ fn campaign(group: &Group, count: u16, owner: u16)
     if result.votes.c.is_none() { links[2].stream = None; }
     let point = Position { term: next, generation: 0, bytes: choice.parent.bytes };
     let peers = Sockets { id: links[0].id, a: None, b: None, c: None };
-    let active = Owner { links, point, repair_at: Instant::now(), peers };
+    let active = Owner { links, point, prior_offset: point.bytes, repair_at: Instant::now(), peers };
     Ok(Some((active, result.votes, choice)))
 }
 
@@ -220,7 +248,7 @@ impl Owner {
             ]
         }
     {
-        if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
+        if crate::frontier::standalone(dir)? || crate::voter::present(dir)? {
             return Err(rpc::invalid());
         }
         let (mut active, _, choice) = loop {
@@ -286,7 +314,7 @@ impl Owner {
         requires room { length replies.now ≤ length results.old }
         ensures position {
             (result ≡ true → (self.new.point ≡ specs.advanced self.old.point batch.now)
-                × (offset ≡ self.old.point.bytes))
+                × (offset ≡ self.old.point.bytes) × (self.new.prior_offset ≡ self.old.point.bytes))
             × (result ≡ false → self.new.point ≡ self.old.point)
         }
         always io { specs.Own (specs.Awaiting self.old.peers self.old.point batch.now replies.now io.old) io.log }
@@ -301,6 +329,7 @@ impl Owner {
         let votes = replicate::round(self.peers, self.point, batch);
         let accepted = [votes.a, votes.b, votes.c];
         if !enough(accepted) { return false; }
+        self.prior_offset = offset;
         self.point.bytes += batch.len();
         if !votes.a { self.peers.a = None; }
         if !votes.b { self.peers.b = None; }
@@ -312,9 +341,10 @@ impl Owner {
     #[unconfined]
     pub fn maintain(&mut self, file: &mut File) {
         if self.peers.a.is_some() && self.peers.b.is_some() && self.peers.c.is_some() { return; }
-        if self.peers.a.is_none() { self.links[0].stream = None; }
-        if self.peers.b.is_none() { self.links[1].stream = None; }
-        if self.peers.c.is_none() { self.links[2].stream = None; }
+        let previous = Position { bytes: self.prior_offset, ..self.point };
+        if self.peers.a.is_none() { self.links[0].lost(previous); }
+        if self.peers.b.is_none() { self.links[1].lost(previous); }
+        if self.peers.c.is_none() { self.links[2].lost(previous); }
         if self.repair_at.elapsed().as_millis() >= 1000 {
             for member in &mut self.links {
                 if member.stream.is_none() {

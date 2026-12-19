@@ -20,7 +20,7 @@ def cli(*args):
 
 
 def fail_rename():
-    fail_syscall(b"renameat2")
+    fail_syscall(b"renameat2", equals=[(4, 0)])  # Keep exclusive initialization enabled.
 
 
 BLOCK = b"x" * (4096 - 28 - 1)

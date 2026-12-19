@@ -211,11 +211,7 @@ impl Journal {
         }
     {
         dir.check_failure(recover)?;
-        if init && dir.exists("ratdis.wal.next")? { return Err(invalid()); }
-        let mut file = dir.open("ratdis.wal", init)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() > LIMIT as u64 { return Err(invalid()); }
-        let length = meta.len() as usize;
+        let mut file;
         let tag = signature(count, owner);
         let end;
         let floor;
@@ -223,14 +219,15 @@ impl Journal {
         // Creation is explicit and exclusive. A restart must never turn a
         // missing volume or a truncated signature into a new empty cache.
         if init {
-            file.write_all(&tag)?;
+            file = frontier::initialize(&dir, &tag)?;
             end = HEADER;
             floor = 0;
             origin = None;
-            frontier::stamp(&file, end)?;
-            file.sync_all()?;
-            dir.sync()?;
         } else {
+            file = dir.open("ratdis.wal", false)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.len() > LIMIT as u64 { return Err(invalid()); }
+            let length = meta.len() as usize;
             let verified = recover_file(&file, cache, 0, length, count, owner)?;
             end = verified.end();
             floor = verified.floor();

@@ -1,0 +1,184 @@
+-- Repair only an exact predecessor in the current immutable generation.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use consensus-Position, replication-Identity, replication-Message
+from Rattle.ratdis.specs.Read use Read, Consistent, sliced, previous
+from Rattle.ratdis.specs.Confirm use Offering, Offered, Waiting, Confirmed, proposal
+from Rattle.ratdis.specs.Transition use Run, Image, concat
+from Rattle.ratdis.specs.Replica use Verified
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use Some
+from RattleIntegers.Integer use pos
+from native.List use length, get_or, drop, take, length-drop, length-take, take-length,
+    length-append, take-add, drop-take, take-take, drop_of_length-le, length-eq-zero_iff
+from std.List use List, [], ◌++◌, ◌∷◌, append-nil
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl, subst
+from std.Logic use ◌⊎◌, ◌≢◌, inl, inr
+
+abbrev pub CompleteRead : ℕ → ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
+CompleteRead fd at bytes before log ok =
+    (r : Read fd 0 at (length bytes) before log)
+    × ((ok ≡ true) → (r.call.result ≡ pos (length bytes)) × (get_or r.call.received 0 [] ≡ bytes))
+    × ((ok ≡ false) → r.call.result ≢ pos (length bytes))
+
+abbrev pub Suffix : consensus-Position → consensus-Position → ℕ → Type 0
+Suffix old target n =
+    (0 < old.term) × (old.term ≡ target.term) × (old.generation ≡ target.generation)
+    × (16 ≤ old.bytes) × (0 < n) × (n ≤ 1048576)
+    × (old.bytes + n ≡ target.bytes) × (target.bytes ≤ 1073741824)
+
+abbrev pub Repairing : ℕ → ℕ → replication-Identity → consensus-Position → ℕ →
+    List Exchange → List Exchange → Type 0
+Repairing file socket id old n before log =
+    Read file 0 old.bytes n before log ⊎
+    ((ready : List Exchange) × (bytes : List ℕ) × (length bytes ≡ n)
+        × CompleteRead file old.bytes bytes before ready true
+        × (Offering (Some socket) id (proposal old bytes) bytes ready log ⊎
+            ((sent : List Exchange) × Offered (Some socket) id (proposal old bytes) bytes ready sent true
+                × Waiting (Some socket) sent log)))
+
+abbrev pub Repaired : ℕ → ℕ → replication-Identity → consensus-Position → consensus-Position →
+    List ℕ → List Exchange → List Exchange → Type 0
+Repaired file socket id old target bytes before log =
+    (ready sent : List Exchange) × CompleteRead file old.bytes bytes before ready true
+    × Offered (Some socket) id (proposal old bytes) bytes ready sent true
+    × Confirmed (Some socket) true id target sent log true
+
+pub issued : (socket : ℕ) (id : replication-Identity) (old : consensus-Position)
+    (cmd : replication-Message) (bytes : List ℕ) (ready log : List Exchange) (ok : Bool) →
+    cmd ≡ proposal old bytes → ok ≡ true → Offered (Some socket) id cmd bytes ready log ok →
+    Offered (Some socket) id (proposal old bytes) bytes ready log true
+issued socket id old cmd bytes ready log ok header success offer =
+    let sent = subst (λ c. Offered (Some socket) id c bytes ready log ok) header offer in
+    subst (λ r. Offered (Some socket) id (proposal old bytes) bytes ready log r) success sent
+
+-- On a stable mirror, a successful send contains exactly the missing
+-- suffix. Replaying a voter-checked suffix after the same prefix agrees
+-- with replaying the entire target, including its persisted clock.
+pub resumed : (file socket : ℕ) (id : replication-Identity) (old target : consensus-Position)
+    (bytes disk : List ℕ) (before log : List Exchange) (s t u : Image) →
+    Suffix old target (length bytes) → (sent : Repaired file socket id old target bytes before log) →
+    Consistent file 0 (length before) disk sent.0 →
+    Run 16 s (drop 16 (take old.bytes disk)) t →
+    Verified id.count id.owner old.bytes t bytes u →
+    (target.bytes ≤ length disk) × (bytes ≡ drop old.bytes (take target.bytes disk))
+        × Run 16 s (drop 16 (take target.bytes disk)) u
+resumed file socket id old target bytes disk before log s t u gap sent consistent prior applied =
+    let n = length bytes in
+    let got = sent.2.1 refl in
+    let exact = consistent old.bytes n before sent.0 [] (omega) (append-nil sent.0) sent.2.0 got.0 in
+    let part = drop 16 (take old.bytes disk) in
+    let offset : 16 + length part ≡ old.bytes =
+        omega only (gap, exact.0, length-drop 16 (take old.bytes disk), length-take old.bytes disk) in
+    let all = concat 16 s t u part bytes prior (grind only (offset, applied.0)) in
+    (omega only (gap, exact.0), grind only (gap, exact.1, got.1), grind only
+        (gap, all, exact.1, got.1, take-length bytes, sliced disk old.bytes n n gap.3 (omega)))
+
+-- A snapshot's on-disk header can change even when its payload is
+-- byte-identical. Compare the entire WAL, including the shard signature.
+
+abbrev pub ComparingPage : (src dst at n : ℕ) → List Exchange → List Exchange → Type 0
+ComparingPage src dst at n before log =
+    Read src 0 (60 + at) n before log ⊎
+    ((mid : List Exchange) × (r : Read src 0 (60 + at) n before mid)
+        × (r.call.result ≡ pos n) × Read dst 0 (60 + at) n mid log)
+
+abbrev pub Comparing : (src dst total : ℕ) → List Exchange → Type 0
+Comparing src dst total log =
+    (at n : ℕ) × (at + n ≤ total) × (0 < n) × (n ≤ 65536)
+    × (before : List Exchange) × ComparingPage src dst at n before log
+
+abbrev pub EqualPage : (src dst at n : ℕ) → List Exchange → List Exchange → Type 0
+EqualPage src dst at n before log =
+    (mid : List Exchange) × (a : Read src 0 (60 + at) n before mid)
+    × (b : Read dst 0 (60 + at) n mid log)
+    × (a.call.result ≡ pos n) × (b.call.result ≡ pos n)
+    × (get_or a.call.received 0 [] ≡ get_or b.call.received 0 [])
+
+abbrev pub EqualPrefix : (src dst first end : ℕ) → List Exchange → Type 0
+EqualPrefix src dst first end log =
+    (first ≤ length log) × ((old fresh : List ℕ) →
+        Consistent src 60 first old log → Consistent dst 60 first fresh log →
+        (end ≤ length old) × (end ≤ length fresh) × (take end old ≡ take end fresh))
+
+pub matched : (src dst first at n : ℕ) (before log : List Exchange) →
+    EqualPrefix src dst first at before → EqualPage src dst at n before log →
+    EqualPrefix src dst first (at + n) log
+matched src dst first at n before log prefix page =
+    let mid = page.0 in
+    let a : Read src 60 at n before mid = record {
+        call = page.1.call; is_call = grind only page.1.is_call; is_next = page.1.is_next
+    } in
+    let b : Read dst 60 at n mid log = record {
+        call = page.2.call; is_call = grind only page.2.is_call; is_next = page.2.is_next
+    } in
+    let enough : (first ≤ length mid) × (first ≤ length log) =
+        grind only (prefix.0, a.is_next, b.is_next, length-append) in
+    (enough.1, λ old fresh left right.
+        let shorter : (fd : ℕ) (bytes : List ℕ) →
+            Consistent fd 60 first bytes log → Consistent fd 60 first bytes before =
+            λ fd bytes known.
+                let p = previous fd 60 first bytes mid b.call (grind only (known, b.is_next)) in
+                previous fd 60 first bytes before a.call (grind only (p, a.is_next)) in
+        let same = prefix.1 old fresh (shorter src old left) (shorter dst fresh right) in
+        let x = left at n before mid [ b.call ] prefix.0 (grind only b.is_next) a page.3 in
+        let y = right at n mid log [] enough.0 (append-nil log) b page.4 in
+        (x.0, y.0, grind only (same.2, x.1, y.1, page.5, drop-take at (at + n) old,
+            drop-take at (at + n) fresh, take-add at n old, take-add at n fresh)))
+
+abbrev pub Reusing : (src dst old end : ℕ) → List Exchange → List Exchange → Type 0
+Reusing src dst old end before log =
+    Comparing src dst old log ⊎
+    ((ready : List Exchange) × EqualPrefix src dst (length before) old ready
+        × Read dst 0 (60 + old) (end - old) ready log)
+
+abbrev pub Candidate : (src dst old end : ℕ) → replication-Identity → Image → Image →
+    List Exchange → List Exchange → Type 0
+Candidate src dst old end id t u before log =
+    (ready : List Exchange) × EqualPrefix src dst (length before) old ready
+    × (16 ≤ old) × (end ≤ 1073741824) × (tail : List ℕ) × (old + length tail ≡ end)
+    × Verified id.count id.owner old t tail u
+    × (((length tail ≡ 0) × (ready ≡ log)) ⊎ CompleteRead dst (60 + old) tail ready log true)
+
+-- An accepted fast-path candidate retains the entire old signature and
+-- reconstructs the same table and floor as a complete replay from disk.
+pub reused : (src dst old end : ℕ) (id : replication-Identity) (s t u : Image)
+    (before log : List Exchange) (prior fresh : List ℕ) →
+    Candidate src dst old end id t u before log →
+    Consistent src 60 (length before) prior log → Consistent dst 60 (length before) fresh log →
+    Run 16 s (drop 16 (take old prior)) t →
+    (end ≤ length fresh) × (take 16 prior ≡ take 16 fresh)
+        × Run 16 s (drop 16 (take end fresh)) u
+reused src dst old end id s t u before log prior fresh candidate a b initial =
+    let first = length before in
+    let ready = candidate.0 in
+    let tail = candidate.4 in
+    let n = length tail in
+    let shorter : (fd : ℕ) (bytes : List ℕ) →
+        Consistent fd 60 first bytes log → Consistent fd 60 first bytes ready =
+        λ fd bytes known. elim candidate.7 [
+            inl empty ↦ grind only (known, empty.1)
+          | inr read ↦ previous fd 60 first bytes ready read.0.call
+                (grind only (known, read.0.is_next))
+        ] in
+    let same = candidate.1.1 prior fresh (shorter src prior a) (shorter dst fresh b) in
+    let rest : (old + n ≤ length fresh) × (tail ≡ drop old (take (old + n) fresh)) =
+        elim candidate.7 [
+            inl empty ↦ (omega only (empty.0, same.1), grind only (empty.0,
+                (length-eq-zero_iff tail).0 empty.0, drop_of_length-le (take old fresh) {i = old}
+                    (omega only (length-take old fresh))))
+          | inr read ↦
+                let r = read.0 in
+                let got = read.1 refl in
+                let range = b old n ready log [] candidate.1.0 (append-nil log)
+                    record { call = r.call; is_call = grind only r.is_call; is_next = r.is_next } got.0 in
+                (range.0, grind only (range.1, got.1))
+        ] in
+    let front = drop 16 (take old fresh) in
+    let at : 16 + length front ≡ old =
+        omega only (candidate.2, same.1, length-drop 16 (take old fresh), length-take old fresh) in
+    let all = concat 16 s t u front tail (grind only (same.2, initial))
+        (grind only (at, candidate.6.0)) in
+    (omega only (rest.0, candidate.5),
+        grind only (candidate.2, same.2, take-take 16 old prior, take-take 16 old fresh),
+        grind only (candidate.5, all, rest.1, take-length tail, sliced fresh old n n candidate.2 (omega)))

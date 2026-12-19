@@ -91,7 +91,7 @@ This gives **O(F + W·K + V)** algorithmic work for a data command, with amortiz
 | Logical key/value bytes | 288 MiB | 4,096 buckets × 16 positions × (512 + 4,096). Collisions can cause an earlier refusal. |
 | Requests per peer turn | 819 | The shortest accepted frame is 10 bytes, including an empty command name. |
 | Requests per group | 52,416 | At most 64 ready events × 819. A socket is registered once with the level-triggered epoll loop. |
-| Private input and queued output | ≤ 80 KiB per client | 8,192 input + 65,536 high-water mark + 8,192 extra bytes. A slot map that would reach the high-water mark stays shared. |
+| Private input and queued output | 80 KiB per client | (8,192 input + 65,536 high-water mark + 8,192 extra bytes). A slot map that would reach the high-water mark stays shared. |
 | Shared slot map | < 1.58 MiB | [Proved](../specs/Routing.antt) for 8 header bytes and up to 16,384 rows of 101 bytes each with dotted IPv4 addresses. |
 | Journal bytes per group | 772,636 | Checked as 64 × floor(8,192 × 28 / 19) + 28. A byte-level calculation using complete commands gives a slightly smaller upper bound. |
 | Sync calls per active journal or voter | 2 | One combined append and fdatasync followed by a boundary update and fsync. Empty groups skip both. Replacement and recovery have additional barriers. |

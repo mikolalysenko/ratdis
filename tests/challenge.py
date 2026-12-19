@@ -1,6 +1,7 @@
 """Negative controls for the contracts, run after a successful proof build."""
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,7 +20,8 @@ BUGS = [
      "journal::replay(fd, cache, scratch, base, 16,"),
     ("startup-scan-io", "if !tag(fd, base, count, owner) { return None; }", ""),
     ("startup-tag-io", "linux::pread64(fd, &mut bytes, base)", "linux::pread64(fd, &mut bytes, 0)"),
-    ("voter-impl-Voter-append-io", "vote::record(peer, file, self.id, next, body)", "vote::SENT"),
+    ("voter-impl-Voter-append-io", "vote::record(peer, file, self.id, next, body)",
+     'vote::record(peer, file, self.id, next, b"")'),
     ("voter-impl-Voter-append-io", "rpc::pull(peer, body)", "rpc::pull(peer ^ 1, body)"),
     ("voter-impl-Voter-append-io", "journal::crc(body) != request.checksum", "false"),
     ("voter-impl-Voter-append", "if answer != vote::FAILED", "if answer == vote::SENT"),
@@ -44,7 +46,7 @@ BUGS = [
     ("replicate-matching", "rpc::same(m.point, after)", "true"),
     ("replicate-matching", "m.promise == after.term", "true"),
     ("replicate-matching", "m.checksum == 0", "true"),
-    ("replicate-submit-io", "batch.is_empty() || rpc::push(fd, batch)", "true"),
+    ("replicate-submit-io", "rpc::push(fd, batch)", "true"),
     ("replicate-confirm-io", "if !issued { return false; }", "if !issued { return true; }"),
     ("replicate-confirm-io", "matching(Message::receive(fd, id), after)",
      "matching(Message::receive(fd, id), after) || true"),
@@ -59,6 +61,14 @@ BUGS = [
     ("election-poll-io", "solicit(c, Identity { member: 2", "solicit(c, Identity { member: 1"),
     ("quorum-campaign", "generation: 0, bytes: choice.parent.bytes", "generation: 0, bytes: 16"),
     ("journal-inspect", "loc: cache::locate(key),", "loc: cache::locate(value),"),
+    ("resume-gap", "!rpc::same(confirmed, old)", "false"),
+    ("resume-gap", "old.generation != target.generation", "false"),
+    ("resume-gap", "old.bytes >= target.bytes", "old.bytes > target.bytes"),
+    ("resume-forward-io", "full(file, old.bytes, bytes)", "full(socket, old.bytes, bytes)"),
+    ("resume-compare-io", "while at < total", "while at + 1 < total"),
+    ("resume-page-io", "crate::policy::same(left, right)", "crate::policy::same(left, left)",
+     "grind only (first.1, second.1, known.same.ensures.yes, ok)"),
+    ("quorum-impl-Link-lost", "self.confirmed = previous;", "self.confirmed = rpc::empty();"),
     ("journal-accept", "entries[i].deadline > *floor", "false"),
     ("journal-accept", "x.cell == TIME || cache.valid_at(b)", "true"),
     # Explicit proofs discharge this loop. Name the step that needs the whole batch.
@@ -160,9 +170,13 @@ BUGS = [
     ("frontier-page-io", "linux::pread64(dst, check, at)", "linux::pread64(dst ^ 1, check, at)"),
     ("frontier-copy-io", "    while at < total {", "    while at + 1 < total {"),
     ("frontier-append-io", "crate::delivery::local(fd, batch, end", "crate::delivery::local(fd ^ 1, batch, end"),
-    ("storage-swap-io", "    if linux::fsync(file) != 0 { return false; }", ""),
-    ("storage-swap-io", "    linux::fsync(dir) == 0", "    true"),
-    ("storage-swap-io", "linux::renameat2(dir, stage, dir, target", "linux::renameat2(dir, target, dir, stage"),
+    ("storage-recognized", "if size > limit { return false; }", ""),
+    ("storage-swap-io", "swap_with(dir, file, stage, target, 0)", "swap_with(dir, file, stage, target, 1)"),
+    ("frontier-create-io", "if !mark(fd, HEADER) { return false; }", ""),
+    ("frontier-create-io", r'b"ratdis.wal\0", 1)', r'b"ratdis.wal\0", 0)'),
+    ("storage-swap_with-io", "    if linux::fsync(file) != 0 { return false; }", ""),
+    ("storage-swap_with-io", "    linux::fsync(dir) == 0", "    true"),
+    ("storage-swap_with-io", "linux::renameat2(dir, stage, dir, target", "linux::renameat2(dir, target, dir, stage"),
     ("frontier-renew_at-io", "if !mark(dst, end) { return false; }", ""),
     ("frontier-encode", "end as u32", "end as u32 ^ 1"),
     ("frontier-decode", "end > length", "end > length + 1"),
@@ -203,7 +217,11 @@ BUGS = [
     ("resp-bulk", "out.push(b'$');", "out.push(b'*');"),
     ("resp-number", "n = n * 10", "n = n * 11"),
     ("resp-parse", "count, used: pos", "count, used: 0"),
-    ("resp-parse", "&bytes[pos..end]", "&bytes[..end]"),
+    ("resp-parse", "args[i] = &bytes[pos..end]", "args[i] = &bytes[..end]"),
+    ("resp-lead", "0x0a0d33240a0d322a", "0x0a0d34240a0d322a"),
+    ("resp-payload", "end + 2 > INPUT ||", "end + 1 > INPUT ||"),
+    ("resp-common", "let name = &bytes[8..11]", "let name = &bytes[9..11]",
+     "known.checked_subslice-name.ensures.picks"),
     ("kv-moment", "if !hit && i < entries.len()", "if hit && i < entries.len()"),
     ("kv-save", "!write || j.stage(b, i, key, value, deadline)", "true"),
     ("kv-save", "if !j.space(need)", "if !j.space(need.saturating_sub(28))"),
@@ -229,6 +247,38 @@ BUGS = [
 ]
 
 
+def proof_failure(package, function, output):
+    """Match only an unsolved goal for this function or its explicit witness.
+
+    The compiler cites proofs/Lib.antt instead of the function when a handwritten
+    proof fails. A missing field after changing the shape of a call, an unknown
+    name, a parse failure or an error in a different witness is inconclusive.
+    """
+    if f"error: `{function}` has goals" in output:
+        return True
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    proofs = (package / "proofs" / "Lib.antt").read_text().splitlines()
+    for error in re.split(r"(?m)^error: ", text)[1:]:
+        if not any(phrase in error for phrase in (
+                "`grind` found no proof", "the goal fails", "the two types differ",
+                "expected type `", "expected a proof of `")):
+            continue
+        position = re.search(r"--> (?:[^\n]*?/)?proofs/Lib\.antt:(\d+):\d+", error)
+        if position is None:
+            continue
+        line = int(position[1]) - 1
+        if not 0 <= line < len(proofs):
+            continue
+        # The cited line must lie in this goal's body. Exclude imports and
+        # signatures, which also name the target after an edit deletes a call.
+        for previous in reversed(proofs[:line + 1]):
+            if previous.startswith("pub ") or previous.startswith("from "):
+                break
+            if previous.startswith(function + "-") and " known" in previous and previous.endswith(" ="):
+                return True
+    return False
+
+
 def challenge(run, source, scratch):
     with tempfile.TemporaryDirectory(dir=scratch, prefix="check_") as directory:
         package = Path(directory)
@@ -236,18 +286,21 @@ def challenge(run, source, scratch):
             if (source / name).is_dir():
                 shutil.copytree(source / name, package / name)
         shutil.copy(source / "BUILD.bazel", package)
+        failures = []
         for fn, old, wrong, *where in BUGS:
             path = package / "src" / (fn.split("-")[0] + ".rt")
             clean = path.read_text()
             if clean.count(old) != 1:
                 raise SystemExit(f"stale negative control: {old!r}")
             path.write_text(clean.replace(old, wrong))
-            expected = where[0] if where else f"error: `{fn}` has goals"
             result = run(package, fn)
             path.write_text(clean)
-            if result.returncode == 0 or expected not in result.stdout:
-                print(result.stdout[-3000:])
-                raise SystemExit(f"missing rejection for {fn}: {wrong!r}")
+            matched = where[0] in result.stdout if where else proof_failure(package, fn, result.stdout)
+            if result.returncode == 0 or not matched:
+                print(result.stdout[-5000:])
+                failures.append(f"missing rejection for {fn}: {wrong!r}")
+                print(failures[-1], flush=True)
+                continue
             print(f"rejected {fn}: {wrong!r}", flush=True)
 
         entry = package / "src" / "main.rt"
@@ -303,6 +356,8 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for wrong offset in live log")
         print("rejected one-byte shift between live and replay offsets", flush=True)
+        if failures:
+            raise SystemExit("\n".join(failures))
 
 
 def bazel(package, function=None, *, focused=False):

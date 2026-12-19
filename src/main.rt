@@ -21,6 +21,7 @@ mod quorum;
 mod replicate;
 mod replication;
 mod resp;
+mod resume;
 mod startup;
 mod storage;
 mod vote;
@@ -220,8 +221,9 @@ fn run() -> io::Result<()> {
                     topology.owner, standby, &mut cache)?;
                 journal::Journal::mirror(state, file, leader, topology.count, topology.owner, compact, floor)
             } else {
-                if state.exists("ratdis.promise")? || state.exists("ratdis.replica")? ||
-                    state.exists("ratdis.mirror")? { return Err(replication::invalid()); }
+                if voter::present(&state)? || quorum::present(&state)? {
+                    return Err(replication::invalid());
+                }
                 journal::Journal::open(state, init, offline, recover, &mut cache, topology.count,
                     topology.owner, compact)?.0
             };

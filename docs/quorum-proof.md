@@ -36,6 +36,29 @@ Run `tests/challenge.py` through the check workflow for negative controls
 covering the comparison direction, source identity, reply status, term,
 poll member and campaign length.
 
+## Reusing an accepted prefix
+
+* On a reconnect, `resume::gap` admits only a strict extension of the
+  previously confirmed position by at most 1 MiB in the same nonzero
+  term and generation. `Resume.Repaired` requires a complete positional
+  read at the old end, an offer of exactly those bytes and the matching
+  receipt. Given a stable mirror, the same prefix and a voter-checked
+  suffix, `Resume.resumed` yields the result of replaying the full log.
+* For an INSTALL, `resume::compare` checks two 64 KiB pages at a time.
+  Each file contributes at most one read per page. Successful comparison
+  means the complete old WAL matches a prefix of the staged WAL when
+  both descriptors return consistent ranges. `Resume.reused` composes
+  that equality with any validated suffix. It recovers the same 16-byte
+  signature, table and persisted clock as replay from the beginning.
+
+These lemmas assume the previous table came from replay of the accepted
+prefix. They leave file selection, stable reads, mapping a stream to the
+right member and durability of Linux barriers as separate obligations.
+The checks in [test_voter.py](../tests/test_voter.py) exercise mismatched
+final pages, read failures and rejected tentative changes. The
+[reconnect cases](../tests/test_quorum.py) distinguish APPEND from INSTALL
+through the immutable snapshot length and compare all committed bytes.
+
 ## Counting append acknowledgements
 
 The owner sends one APPEND header per attached voter, followed by

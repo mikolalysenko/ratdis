@@ -17,7 +17,7 @@ pub from Dispatch use name, fold, arg, Lease, Command, Handled
 pub mod Copy
 pub from Copy use Span, Doing, Block, Copied
 pub mod Rename
-pub from Rename use Replacing, Replaced, Component, Normal
+pub from Rename use ReplacingWith, ReplacedWith, Replacing, Replaced, Component, Normal
 pub mod Boundary
 pub from Boundary use Ask, Inspected, Marker
 pub mod Receive
@@ -31,7 +31,7 @@ pub from Bridge use Delta, Recorded
 pub mod Store
 pub from Store use SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod Request
-pub from Request use Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
+pub from Request use Lead, Payload, Decoded, Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
 pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
@@ -40,6 +40,8 @@ pub mod Partition
 pub from Partition use edge, valid, covers
 pub mod Replica
 pub from Replica use Verified, Assigned, Protects
+pub mod Resume
+pub from Resume use ComparingPage, Comparing, EqualPage, EqualPrefix, Reusing, Candidate, CompleteRead, Suffix, Repairing, Repaired
 pub mod Transfer
 pub from Transfer use Pull, Push, Pulled, Pushed, Incoming
 pub mod Wire
@@ -58,7 +60,7 @@ pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Startup
 pub from Startup use HeaderRead, TagRead, Scanning, Scanned, Opening, Opened
 pub mod Read
-pub from Read use Asked, Loaded
+pub from Read use Read as ReadAt, Asked, Loaded
 pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map
@@ -74,6 +76,8 @@ pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, cr
 
 pub from Rattle.core.specs.Numbers.Decimal use of_natural
 pub from Rattle.std.specs.System.Io use Own
+pub mod Initialize
+pub from Initialize use Creating, Created
 pub mod Release
 pub from Release use Write, Sync, Attempt, Committed, Mark, Flush, Publishing, Published, Sent, Receipts, Sending,
     Releasing, Released, Marking, Marked, Appending, Appended, Renewing, Renewed, Quorum, Awaiting, Barrier

@@ -16,8 +16,8 @@ MAGIC = b"RDVOTE01"
 HEAD = struct.Struct("<8sQBBBBQQQIIII")
 
 
-def bootstrap(paths, owner=0, count=1):
-    args = [SERVER, "--new-group", str(owner), str(count), *paths]
+def bootstrap(paths, owner=0, count=1, *, binary=SERVER):
+    args = [binary, "--new-group", str(owner), str(count), *paths]
     result = subprocess.run(args, capture_output=True, timeout=5, check=True)
     return int(result.stdout)
 
@@ -30,9 +30,10 @@ class Voter:
     owner: int = 0
     count: int = 1
     group: int = 0
+    binary: str = SERVER
 
     def args(self):
-        return [SERVER, "--dir", self.path, "--port", str(self.port), "--voter",
+        return [self.binary, "--dir", self.path, "--port", str(self.port), "--voter",
                 str(self.group), str(self.member), str(self.owner), str(self.count)]
 
     def address(self):
