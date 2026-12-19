@@ -2,6 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
 from Rattle.ratdis.specs.Handles use retain_fd, stable as handles_stable, rearmed
+from Rattle.ratdis.crate.needs use net-rearm-returns-else-peers-clause-change-goal,
+    net-rearm-returns-then-not-interest-clause-change-goal
 from Rattle.ratdis.specs.Pool use popped, initial as initial_slots, admitted as claimed_slot
 from Rattle.ratdis.specs.Sweep use preserved as inventory_after_sweep
 from Rattle.ratdis.crate.needs use net-activate-returns-then-next_id-truncating_cast-clause-change-goal,
@@ -1695,3 +1697,31 @@ net-activate-returns-clause-change known =
             inl (known.end-next_id ∙ failed.next_id-is, known.end-peers ∙ failed.peers-is,
                 failed.push-else-is_ok.ensures.value ∙ sym original)
     ]
+
+pub net-rearm-returns-else-peers-clause-change {𝓁} : net-rearm-returns-else-peers-clause-change-goal {𝓁}
+net-rearm-returns-else-peers-clause-change known =
+    let a = known.args in
+    let cell = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old cell.value (at_bound a.peers.old a.token cell.is) in
+    inl (inr (grind only (cell.is, known.in-None.is)),
+        grind only (cell.is, found, known.end-value, known.end-peers, set-get_or a.peers.old a.token cell.value),
+        known.end-free)
+
+pub net-rearm-returns-then-not-interest-clause-change {𝓁} : net-rearm-returns-then-not-interest-clause-change-goal {𝓁}
+net-rearm-returns-then-not-interest-clause-change known =
+    let a = known.args in
+    let cell = known.element-peers in
+    let p = known.in-Some.field-0 in
+    let found = get_elem?-eq-get_or a.peers.old cell.value (at_bound a.peers.old a.token cell.is) in
+    let same : known.borrow-peer-in-Some.new ≡ p =
+        elim known.after-if-next-eq0-2.branch [
+            inl close ↦ close.end-peer
+          | inr failed ↦ failed.end-peer
+        ] in
+    let prior : set a.peers.old a.token known.borrow-peer.new ≡ a.peers.old =
+        grind only (cell.is, found, known.end-value, known.in-Some.is, same, set-get_or a.peers.old a.token cell.value) in
+    inr (inl (p, grind only (cell.is, known.in-Some.is),
+        elim known.after-if-next-eq0-2.branch [
+            inl close ↦ inl close.if-next-eq0.is
+          | inr failed ↦ inr failed.if-next-interest.is
+        ], grind only (prior, known.end-peers), known.push.ensures.value))
