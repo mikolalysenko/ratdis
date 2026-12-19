@@ -1,0 +1,19 @@
+server a94fc3c50399a6a64369ce578535570fc369c5f8997380d43e64ae958c345663
+device rejected write offset=8593408 length=4096
+NO_DEPENDENT_REPLY writes=14 flushes=11 errors=1
+old RECOVERY_OK writes=35 flushes=25 errors=1
+device rejected a flush after the write
+NO_DEPENDENT_REPLY writes=16 flushes=11 errors=1
+old RECOVERY_OK writes=39 flushes=26 errors=1
+AFTER_ACK writes=17 flushes=13 errors=0
+new RECOVERY_OK writes=36 flushes=25 errors=0
+cut 0 at before write, SHA256 cc7d20d4081626fa87f29434f47805a1d30a70bb835d7bec5cde4126194680e2
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 1 at flush, SHA256 36b79434b493993b82771f788bece1636ef815da54a5085edfaba6b0b72adf0f
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 2 at flush, SHA256 364f353b3d826cfa7b869a96935a7f35eba68c2c081f4574afd9884132c2fda8
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 3 at flush, SHA256 48119f5f974c5a8103d7a1d974ac9214399c465d1f2f55737e1889f176cefc42
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 4 at flush, SHA256 a3254b06375f15f03efbdd1ac7c5e093bfe7e0d97e8119097a7d6e1e11fbc4f3
+new RECOVERY_OK writes=19 flushes=12 errors=0
