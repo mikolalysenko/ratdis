@@ -11,9 +11,23 @@ from std.Bool use true
 from std.Logic use ◌⊎◌
 from Rattle.ratdis.specs.Transition use Run, Table, start, concat, empty, Image
 from native.List use get_or, length, take, drop, length-append, length-take, length-drop, take-length,
-    take-take, take-add, drop-take, drop-drop, take-append-drop
+    take-take, take-add, drop-take, drop-drop, take-append_of_le
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use ◌≡◌, refl
+
+-- Tie witnesses for earlier reads to the same trace as the last buffer.
+abbrev pub Retains : List Exchange → List Exchange → Type 0
+Retains before after = (length before ≤ length after) × (take (length before) after ≡ before)
+
+pub extends_one : (before mid after : List Exchange) (call : Exchange) →
+    Retains before mid → mid ++ [ call ] ≡ after → Retains before after
+extends_one before mid after call kept step =
+    grind only (kept, step, length-append mid [ call ], take-append_of_le (length before) mid [ call ] kept.0)
+
+pub extends_many : (before mid after : List Exchange) →
+    Retains before mid → Retains mid after → Retains before after
+extends_many before mid after a b =
+    grind only (a, b, take-take (length before) (length mid) after)
 
 abbrev pub Read : (fd base at n : ℕ) → List Exchange → List Exchange → Type 0
 Read fd base at n = Appends (request "pread64" [ fd, n, base + at ] [])
@@ -81,6 +95,12 @@ Healthy fd base first disk log =
     × ((at n : ℕ) (before after suffix : List Exchange) →
         first ≤ length before → after ++ suffix ≡ log → (r : Read fd base at n before after) →
         at + n ≤ length disk → r.call.result ≡ pos n)
+
+pub later : (fd base first next : ℕ) (disk : List ℕ) (log : List Exchange) →
+    first ≤ next → Healthy fd base first disk log → Healthy fd base next disk log
+later fd base first next disk log le good =
+    (λ at n before after tail start. good.0 at n before after tail (omega only (start, le)),
+     λ at n before after tail start. good.1 at n before after tail (omega only (start, le)))
 
 abbrev pub JournalImage : ℕ → ℕ → ℕ → Table → List ℕ → Type 0
 JournalImage count owner end initial disk =

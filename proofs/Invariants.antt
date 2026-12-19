@@ -4,6 +4,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
 from Rattle.ratdis.specs.Resume use EqualPrefix
 from Rattle.ratdis.specs.Replay use CanRead
+from Rattle.ratdis.specs.Read use Retains
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
@@ -169,7 +170,8 @@ journal-replay-io = record {
     × Loaded now.fd now.base (length now.io.old) now.at now.args.cache.old.buckets
         (start now.cache.old.buckets now.floor) now.io.now
     × (now.at < now.end → 16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at)
-    × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900);
+    × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900)
+    × Retains now.io.old now.io.now;
 }
 
 abbrev pub journal-replay {𝓁} : journal-replay-given {𝓁, _}

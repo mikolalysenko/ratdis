@@ -44,7 +44,7 @@ pub fn scan(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
     ensures io {
         elim result [
             Some f ↦ specs.Scanned fd base end count owner cache.old.buckets cache.new.buckets io.old io.new f
-          | None ↦ ⊤
+          | None ↦ specs.RejectedScan fd base end count owner cache.old.buckets io.old io.new
         ]
     }
 {

@@ -686,6 +686,7 @@ pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize
     always io { specs.Own (specs.Asked fd base end) io.log }
     ensures io {
         (16 + 60901 * (length io.new - length io.old) ≤ end + 60900)
+        × specs.Retains io.old io.new
         × elim result [
             Some f ↦ specs.Loaded fd base (length io.old) end cache.old.buckets (specs.start cache.new.buckets f) io.new
           | None ↦ (disk : List ℕ) → specs.JournalImage count owner end cache.old.buckets disk →

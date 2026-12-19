@@ -2,8 +2,8 @@
 -- from that read is shared by validation, replay and the returned origin.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
 from Rattle.ratdis.types use startup-Origin
-from Rattle.ratdis.specs.Read use Read, Asked, Loaded
-from Rattle.ratdis.specs.Boundary use Ask, Inspected
+from Rattle.ratdis.specs.Read use Read, Asked, Loaded, Retains, JournalImage, Healthy, later, extends_one, extends_many
+from Rattle.ratdis.specs.Boundary use Ask, Inspected, Marker, recognized
 from Rattle.ratdis.specs.Hash use crc32c
 from Rattle.ratdis.specs.Wire use wal_tag
 from Rattle.ratdis.specs.Recovery use Word
@@ -11,10 +11,10 @@ from Rattle.ratdis.specs.Transition use Table, start
 from Rattle.std.specs.System.Io use Exchange
 from RattleIntegers.Integer use pos
 from RattleGenerated.Prelude use None, Some, Option, ⊤
-from native.List use get_or, take, length
-from std.Bool use Bool, true
-from std.List use List, [], ◌∷◌
-from std.Path use ◌≡◌
+from native.List use get_or, take, length, take-length, take-append-drop, length-append
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, append-nil
+from std.Path use ◌≡◌, refl
 from std.Logic use ◌⊎◌
 
 abbrev pub Signature : ℕ → ℕ → List ℕ → Type 0
@@ -23,6 +23,12 @@ Signature count owner bytes =
     × (take 12 bytes ≡ wal_tag count owner)
     × Word bytes 12 4 (crc32c (take 12 bytes))
 
+pub same_signature : (count owner : ℕ) (xs ys : List ℕ) →
+    Signature count owner xs → Signature count owner ys → xs ≡ ys
+same_signature count owner xs ys left right =
+    grind only (left, right, take-length xs, take-length ys,
+        take-append-drop 12 xs, take-append-drop 12 ys)
+
 abbrev pub HeaderRead : ℕ → ℕ → List Exchange → List Exchange → Type 0
 HeaderRead fd base = Read fd base 0 16
 
@@ -30,6 +36,7 @@ abbrev pub TagRead : ℕ → ℕ → ℕ → ℕ → List Exchange → List Exch
 TagRead fd base count owner before after ok =
     (r : Read fd base 0 16 before after)
     × (ok ≡ true → (r.call.result ≡ pos 16) × Signature count owner (get_or r.call.received 0 []))
+    × (r.call.result ≡ pos 16 → Signature count owner (get_or r.call.received 0 []) → ok ≡ true)
 
 abbrev pub Scanning : ℕ → ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Type 0
 Scanning fd base end count owner before log =
@@ -42,6 +49,55 @@ Scanned fd base end count owner initial current before after floor =
     (tagged : List Exchange) × TagRead fd base count owner before tagged true
     × (16 + 60901 * (length after - length tagged) ≤ end + 60900)
     × Loaded fd base (length tagged) end initial (start current floor) after
+    × Retains tagged after
+
+-- A well-formed disk with the requested signature and working positional
+-- reads cannot be rejected. Anchor the signature read in the final trace.
+abbrev pub RejectedScan : ℕ → ℕ → ℕ → ℕ → ℕ → Table →
+    List Exchange → List Exchange → Type 0
+RejectedScan fd base end count owner initial before after =
+    Retains before after
+    × ((disk : List ℕ) → Signature count owner (take 16 disk) →
+        JournalImage count owner end initial disk → Healthy fd base (length before) disk after → ⊥)
+
+pub rejected_tag : (fd base end count owner : ℕ) (initial : Table)
+    (before after : List Exchange) → 16 ≤ end → TagRead fd base count owner before after false →
+    RejectedScan fd base end count owner initial before after
+rejected_tag fd base end count owner initial before after lo tag =
+    (extends_one before before after tag.0.call (omega, take-length before) tag.0.is_next,
+        λ disk signature image good.
+        let ok = good.1 0 16 before after [] (omega) (append-nil after) tag.0 (omega only (lo, image.2)) in
+        let bytes = good.0 0 16 before after [] (omega) (append-nil after) tag.0 ok in
+        let accepted = tag.2 ok (grind only (signature, bytes.1)) in
+        grind only accepted)
+
+pub rejected_body : (fd base end count owner : ℕ) (initial : Table)
+    (before tagged after : List Exchange) → TagRead fd base count owner before tagged true →
+    Retains tagged after →
+    ((disk : List ℕ) → JournalImage count owner end initial disk → Healthy fd base (length tagged) disk after → ⊥) →
+    RejectedScan fd base end count owner initial before after
+rejected_body fd base end count owner initial before tagged after tag kept reject =
+    let first = extends_one before before tagged tag.0.call (omega, take-length before) tag.0.is_next in
+    (extends_many before tagged after first kept,
+        λ disk _ image good. reject disk image (later fd base _ _ disk after first.0 good))
+
+pub from_replay : (fd base end count owner : ℕ) (initial current : Table)
+    (before tagged after : List Exchange) (answer : Option ℕ) →
+    TagRead fd base count owner before tagged true →
+    ((16 + 60901 * (length after - length tagged) ≤ end + 60900) × Retains tagged after
+        × elim answer [
+            Some t ↦ Loaded fd base (length tagged) end initial (start current t) after
+          | None ↦ (disk : List ℕ) → JournalImage count owner end initial disk →
+              Healthy fd base (length tagged) disk after → ⊥
+        ]) →
+    elim answer [
+        Some t ↦ Scanned fd base end count owner initial current before after t
+      | None ↦ RejectedScan fd base end count owner initial before after
+    ]
+from_replay fd base end count owner initial current before tagged after None tag replay =
+    rejected_body fd base end count owner initial before tagged after tag replay.1 replay.2
+from_replay fd base end count owner initial current before tagged after (Some t) tag replay =
+    (tagged, tag, replay.0, replay.2, replay.1)
 
 abbrev pub Opening : ℕ → ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Type 0
 Opening fd base size count owner before log =
@@ -49,11 +105,40 @@ Opening fd base size count owner before log =
     ⊎ ((marked : List Exchange) × (end : ℕ) × Inspected fd size before marked (Some end)
         × Scanning fd base end count owner marked log)
 
+-- Cover both early exits. The marker premise applies only to a real
+-- fgetxattr extending this caller's trace, never a hypothetical read.
+abbrev pub RejectedOpen : ℕ → ℕ → ℕ → ℕ → ℕ → Table →
+    List Exchange → List Exchange → Type 0
+RejectedOpen fd base size count owner initial before after =
+    (end : ℕ) (disk : List ℕ) → end ≤ size → size ≤ 1073741824 →
+    Signature count owner (take 16 disk) → JournalImage count owner end initial disk →
+    Healthy fd base (length before) disk after →
+    ((marked : List Exchange) → Retains marked after → (r : Ask fd before marked) →
+        (r.call.result ≡ pos 16) × Marker end (get_or r.call.received 0 [])) → ⊥
+
+pub missing : (fd base size count owner : ℕ) (initial : Table) (before after : List Exchange) →
+    Inspected fd size before after None →
+    RejectedOpen fd base size count owner initial before after
+missing fd base size count owner initial before after inspected end disk fits bounded sig image good attr =
+    let ok = attr after (omega, take-length after) inspected.0 in
+    grind only (inspected.1 ok.0, recognized end size _ ok.1 fits bounded)
+
+pub rejected : (fd base size count owner actual : ℕ) (initial : Table)
+    (before marked after : List Exchange) → Inspected fd size before marked (Some actual) →
+    RejectedScan fd base actual count owner initial marked after →
+    RejectedOpen fd base size count owner initial before after
+rejected fd base size count owner actual initial before marked after inspected failure end disk fits bounded sig image good attr =
+    let ok = attr marked failure.0 inspected.0 in
+    let equal : actual ≡ end = grind only (inspected.1 ok.0, recognized end size _ ok.1 fits bounded) in
+    let order : length before ≤ length marked =
+        grind only (inspected.0.is_next, length-append before [ inspected.0.call ]) in
+    failure.1 disk sig (grind only (image, equal)) (later fd base _ _ disk after order good)
+
 abbrev pub Opened : ℕ → ℕ → ℕ → ℕ → ℕ → Table → Table →
     List Exchange → List Exchange → Option startup-Origin → Type 0
 Opened fd base size count owner initial current before after origin =
     elim origin [
-        None ↦ ⊤
+        None ↦ RejectedOpen fd base size count owner initial before after
       | Some src ↦ (marked : List Exchange) × Inspected fd size before marked (Some src.end)
           × Scanned fd base src.end count owner initial current marked after src.floor
     ]
