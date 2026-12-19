@@ -38,9 +38,9 @@ qemu=()
 if [[ -z ${RATDIS_QEMU_ROOT:-} ]] && ! command -v qemu-system-x86_64 >/dev/null; then
     mkdir -p apt/lists/partial apt/debs/partial
     cat >apt/private.conf <<'EOF'
-#clear APT::Update::Post-Invoke
-#clear APT::Update::Post-Invoke-Success
-#clear APT::Update::Pre-Invoke
+#clear APT::Update::Post-Invoke;
+#clear APT::Update::Post-Invoke-Success;
+#clear APT::Update::Pre-Invoke;
 EOF
     apt=(apt-get -c "$work/apt/private.conf" -o "Dir::State::lists=$work/apt/lists"
         -o "Dir::Cache=$work/apt" -o "Dir::Cache::archives=$work/apt/debs"
