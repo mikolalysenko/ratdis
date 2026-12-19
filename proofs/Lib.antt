@@ -2,7 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
 from Rattle.ratdis.specs.Handles use handles, retain_fd, stable as handles_stable, rearmed
-from Rattle.ratdis.crate.needs use net-serve-loop-j-3-init-goal, net-serve-loop-j-3-preserved-goal
+from Rattle.ratdis.crate.needs use net-serve-loop-j-3-init-goal, net-serve-loop-j-3-preserved-goal,
+    net-visit-returns-else-peers-clause-sockets-goal, net-resolve-returns-else-peers-clause-sockets-goal,
+    net-admit-returns-then-not-activate-clause-slots-goal, net-admit-loop-attempts-preserved-2-goal
 from Rattle.ratdis.crate.needs use net-rearm-returns-else-peers-clause-change-goal,
     net-rearm-returns-then-not-interest-clause-change-goal
 from Rattle.ratdis.specs.Pool use popped, initial as initial_slots, admitted as claimed_slot
@@ -1501,7 +1503,7 @@ pub net-gather-io-loop-j-init {𝓁} : ⦃the-string-String-read : string-String
 net-gather-io-loop-j-init _ known =
     let checked = known.requires.plain in
     (omega, checked.bound, omega, omega, grind (default_tactic, checked.boundary),
-        checked.table.0, checked.table.1, checked.topology, refl, idle_group known.args.store.old)
+        checked.table.0, checked.table.1, checked.topology, refl, idle_group known.args.store.old, refl)
 
 pub net-gather-io-loop-j-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-gather-io-loop-j-preserved-goal {𝓁}
@@ -1532,7 +1534,8 @@ net-gather-io-loop-j-preserved _ known =
         omega only (known.j.is, known.loop-j-test.is, ext.ensures.plain.visits.0),
         grind, omega only (known.j.is, cur.invariant.4, called.ensures.plain.budget),
         called.ensures.plain.table.0, called.ensures.plain.table.1, called.ensures.plain.topology,
-        subst (λ j. GroupPrefix a.ep a.now initial j ready) step more, saved)
+        subst (λ j. GroupPrefix a.ep a.now initial j ready) step more, saved,
+        called.ensures.plain.sockets ∙ cur.invariant.10)
 
 pub mux-register-io-returns-then-add {𝓁} : mux-register-io-returns-then-add-goal {𝓁}
 mux-register-io-returns-then-add known =
@@ -1745,3 +1748,35 @@ net-serve-loop-j-3-preserved _ known =
         known.borrow-deref_mut-3.new known.borrow-rearm.new
         (grind only (known.deref_mut-3.ensures, with_elements, known.rearm.ensures.change)) cur.invariant.4 in
     (cur.invariant.0, cur.invariant.1, cur.invariant.2, cur.invariant.3, valid)
+
+pub net-admit-returns-then-not-activate-clause-slots {𝓁} : net-admit-returns-then-not-activate-clause-slots-goal {𝓁}
+net-admit-returns-then-not-activate-clause-slots known =
+    let cur = known.loop-attempts in
+    let valid = claimed_slot known.args.now cur.next_id known.borrow-activate.new cur.peers cur.free
+        known.borrow-activate-in-Ok.new known.borrow-activate-in-Ok-2.new
+        known.activate.ensures.change cur.invariant.1 in
+    grind only (known.end-peers, known.end-free, valid)
+
+pub net-admit-loop-attempts-preserved-2 {𝓁} : net-admit-loop-attempts-preserved-2-goal {𝓁}
+net-admit-loop-attempts-preserved-2 known =
+    let cur = known.loop-attempts in
+    (omega only (known.loop-attempts-test.is, known.attempts.is),
+     claimed_slot known.args.now cur.next_id known.borrow-activate.new cur.peers cur.free
+        known.borrow-activate-in-Ok.new known.borrow-activate-in-Ok-2.new
+        known.activate.ensures.change cur.invariant.1)
+
+pub net-visit-returns-else-peers-clause-sockets {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-visit-returns-else-peers-clause-sockets-goal {𝓁}
+net-visit-returns-else-peers-clause-sockets _ known =
+    let a = known.args in
+    let cell = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old cell.value (at_bound a.peers.old a.token cell.is) in
+    grind only (cell.is, found, known.end-value, known.end-peers, set-get_or a.peers.old a.token cell.value)
+
+pub net-resolve-returns-else-peers-clause-sockets {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-resolve-returns-else-peers-clause-sockets-goal {𝓁}
+net-resolve-returns-else-peers-clause-sockets _ known =
+    let a = known.args in
+    let cell = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old cell.value (at_bound a.peers.old a.token cell.is) in
+    grind only (cell.is, found, known.end-value, known.end-peers, set-get_or a.peers.old a.token cell.value)

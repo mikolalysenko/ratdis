@@ -303,7 +303,8 @@ net-gather-io generics = record {
     × GroupPrefix now.ep now.now
         (state now.args.events.old now.args.n now.args.actions.old now.args.store.old now.args.peers.old now.io.old)
         now.j (state now.events.old now.n now.actions.old now.store.old now.peers.old now.io.now)
-    × Recorded now.args.store.old now.store.old;
+    × Recorded now.args.store.old now.store.old
+    × (handles now.peers.old ≡ handles now.args.peers.old);
 }
 
 abbrev pub net-pool {𝓁} : net-pool-given {𝓁, _}
