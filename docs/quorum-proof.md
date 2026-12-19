@@ -59,6 +59,29 @@ final pages, read failures and rejected tentative changes. The
 [reconnect cases](../tests/test_quorum.py) distinguish APPEND from INSTALL
 through the immutable snapshot length and compare all committed bytes.
 
+## Installing at the FETCH source
+
+* `promote::offered` and `promote::accept` check the precise invitation,
+  request, promise and parent. A successful local promotion strictly
+  advances the term, resets the generation and preserves the length.
+  `Voter::promote` also preserves the voter identity, table and clock.
+* `Promote.Promoted` constrains the request sent to the named member
+  and its matching confirmation. `Promote.Cloned` requires the new
+  60-byte snapshot header, the complete WAL copied at base 60, the
+  frontier and both syncs around the fixed-name replacement.
+  `Promote.inherited` uses `Copy.prefix` to recover the same WAL, table
+  and clock given consistent positional reads. The I/O contract of
+  `promote::commit` permits the OK send only after this installation.
+  A lost response still records an acceptance.
+* `Connection::begin` consumes the previous offer. `Voter::handle` may
+  retain a new invitation only for a successful FETCH naming the current
+  promise and parent. The connection loop records the offer after
+  finishing the FETCH body. The proofs assume correct stream association,
+  trustworthy transport, stable input and fresh output
+  descriptors, and no rollback. [Protocol tests](../tests/test_promotion.py)
+  exercise those gates, an intervening installation, a lost reply,
+  storage failures, restart and older peers.
+
 ## Counting append acknowledgements
 
 The owner sends one APPEND header per attached voter, followed by

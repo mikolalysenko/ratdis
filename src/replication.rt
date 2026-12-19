@@ -19,6 +19,8 @@ pub const REFUSED: u8 = 7;
 // On-disk metadata. Never accepted as requests.
 pub const PROMISE: u8 = 8;
 pub const SNAPSHOT: u8 = 9;
+// A successful FETCH can invite its next request to promote a local copy.
+pub const PROMOTE: u8 = 10;
 
 pub const HEADER: usize = 60;
 pub const CHUNK: usize = 65536;

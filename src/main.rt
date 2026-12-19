@@ -21,6 +21,7 @@ mod quorum;
 mod replicate;
 mod replication;
 mod resp;
+mod promote;
 mod resume;
 mod startup;
 mod storage;

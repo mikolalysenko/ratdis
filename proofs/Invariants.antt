@@ -327,7 +327,7 @@ frontier-copy = record {
 abbrev pub frontier-copy-io {𝓁} : frontier-copy-io-given {𝓁, _}
 frontier-copy-io = record {
   loop-at = λ now. (now.at ≤ now.total) × (length now.input.old ≡ 65536) × (length now.check.old ≡ 65536)
-    × Copied now.src now.dst now.io.old now.at now.io.now
+    × Copied now.src now.dst now.base now.io.old now.at now.io.now
     × (now.at < now.total → 65536 * (length now.io.now - length now.io.old) ≤ 3 * now.at)
     × (65536 * (length now.io.now - length now.io.old) ≤ 3 * (now.at + 65535));
 }

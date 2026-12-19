@@ -47,6 +47,8 @@ pub mod Increment
 pub from Increment use Ready as ReplacementReady
 pub mod Replica
 pub from Replica use Verified, Assigned, Protects
+pub mod Promote
+pub from Promote use invitation, promotion, snapshot, Eligible, Promoting, Promoted, Cloning, Cloned, Adopting, Adopted
 pub mod Resume
 pub from Resume use ComparingPage, Comparing, EqualPage, EqualPrefix, Reusing, Candidate, CompleteRead, Suffix, Repairing, Repaired
 pub mod Transfer
