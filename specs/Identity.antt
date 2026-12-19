@@ -15,3 +15,8 @@ role (Some leader) = Some (incarnation leader)
 abbrev pub JournalTarget : journal-Journal → journal-Journal → Type 0
 JournalTarget j k = (k.fd ≡ j.fd) × (k.file ≡ j.file) × (k.dir ≡ j.dir)
     × (k.tag ≡ j.tag) × (role k.leader ≡ role j.leader)
+
+-- Missing voter links may reconnect between groups. Repair reads the
+-- mirror without advancing the journal clock, stream or publication point.
+abbrev pub Maintained : journal-Journal → journal-Journal → Type 0
+Maintained j k = JournalTarget j k × (j.floor ≡ k.floor) × (j.synced ≡ k.synced) × (j.pending ≡ k.pending)

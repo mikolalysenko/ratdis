@@ -128,7 +128,7 @@ impl Link {
     }
 
     #[unconfined]
-    fn install(&mut self, point: Position, file: &mut File) -> io::Result<()> {
+    fn install(&mut self, point: Position, file: &File) -> io::Result<()> {
         let id = self.id;
         let stream = self.socket()?;
         rpc::timeout(stream, true)?;
@@ -147,7 +147,7 @@ impl Link {
     }
 
     #[unconfined]
-    fn repair(&mut self, point: Position, file: &mut File) -> io::Result<()> {
+    fn repair(&mut self, point: Position, file: &File) -> io::Result<()> {
         let status = self.connect()?;
         if status.promise > point.term { return Err(rpc::unavailable()); }
         let old = if status.promise < point.term {
@@ -330,7 +330,10 @@ impl Owner {
 
     // Refresh only after installing or repairing streams, never in the
     // middle of an exchange. A missing confirmation retires its socket.
-    fn refresh(&mut self) {
+    fn refresh(&mut self)
+        ensures member { self.new.peers.id ≡ self.old.peers.id }
+        ensures position { self.new.point ≡ self.old.point }
+    {
         self.peers.a = self.links[0].stream.as_ref().map(|s| s.as_raw_fd() as u32);
         self.peers.b = self.links[1].stream.as_ref().map(|s| s.as_raw_fd() as u32);
         self.peers.c = self.links[2].stream.as_ref().map(|s| s.as_raw_fd() as u32);
@@ -370,7 +373,10 @@ impl Owner {
     }
 
     #[unconfined]
-    pub fn maintain(&mut self, file: &mut File) {
+    pub fn maintain(&mut self, file: &File)
+        ensures identity { specs.incarnation self.new ≡ specs.incarnation self.old }
+        ensures position { self.new.point ≡ self.old.point }
+    {
         if self.peers.a.is_some() && self.peers.b.is_some() && self.peers.c.is_some() { return; }
         let previous = Position { bytes: self.prior_offset, ..self.point };
         if self.peers.a.is_none() { self.links[0].lost(previous); }

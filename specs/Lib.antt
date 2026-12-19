@@ -43,7 +43,7 @@ pub mod Restart
 pub mod Cycle
 pub mod ValidatedTrace
 pub mod Identity
-pub from Identity use incarnation, JournalTarget
+pub from Identity use incarnation, JournalTarget, Maintained
 pub mod Bridge
 pub from Bridge use Delta, Recorded
 pub mod Interleave
