@@ -13,7 +13,7 @@ from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from RattleGenerated.Prelude use Option, None, Some
 from native.Bool use ltb
-from std.Bool use cond
+from std.Bool use cond, Bool
 from std.Path use ◌≡◌, refl, subst, sym
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
 from std.List use List, [], ◌∷◌, ◌++◌
@@ -25,7 +25,7 @@ empty t key now fresh e =
         absurd (omega only (at_bound at.0 live.3 at.2, fresh.1 live.2 at.0 at.1)),
      λ possible. absurd (grind only possible))
 
-unique : (t : Table) (key : List ℕ) (now : ℕ) (a b : Option Entry) →
+pub unique : (t : Table) (key : List ℕ) (now : ℕ) (a b : Option Entry) →
     Observe t key now a → Observe t key now b → a ≡ b
 unique _ _ _ None None _ _ = refl
 unique _ _ _ None (Some x) a b = (a x).0 ((b x).1 refl)
@@ -62,34 +62,38 @@ unchanged t u key foreign now old before apart same e =
 -- An accepted data operation follows its command semantics. An explicit
 -- capacity error is always read-only. Only operations for this key need
 -- to constrain the reply bytes in this projection.
-abbrev pub Event : List ℕ → Option Entry → Access → Option Entry → Type 0
-Event key before x after =
-    ((key ≢ x.action.key.now) × (after ≡ before))
-    ⊎ ((key ≡ x.action.key.now)
-        × (((after ≡ before) × Capacity x.prefix x.output)
-          ⊎ ((after ≡ next x.action before)
-              × (x.output ≡ x.prefix ++ response x.action before x.sample x.first.three))))
+abbrev pub Decision : List ℕ → Option Entry → kv-Action → ℕ → Bool → List ℕ → List ℕ → Option Entry → Type 0
+Decision key before q now three prefix output after =
+    ((key ≢ q.key.now) × (after ≡ before))
+    ⊎ ((key ≡ q.key.now)
+        × (((after ≡ before) × Capacity prefix output)
+          ⊎ ((after ≡ next q before)
+              × (output ≡ prefix ++ response q before now three))))
 
-one : (t u : Table) (key : List ℕ) (old : Option Entry) (x : Access) →
-    Observe t key x.sample old → Step t u x.action x.sample x.first.three x.prefix x.output →
-    (result : Option Entry) × Event key old x result × Observe u key x.sample result
-one t u key old x before step =
-    let same : (key ≡ x.action.key.now) ⊎ (key ≢ x.action.key.now) = grind only (same_bytes key x.action.key.now) in
+pub project : (t u : Table) (key : List ℕ) (old : Option Entry) (q : kv-Action) (now : ℕ)
+    (three : Bool) (prefix output : List ℕ) →
+    Observe t key now old → Step t u q now three prefix output →
+    (result : Option Entry) × Decision key old q now three prefix output result × Observe u key now result
+project t u key old q now three prefix output before step =
+    let same : (key ≡ q.key.now) ⊎ (key ≢ q.key.now) = grind only (same_bytes key q.key.now) in
     elim step [
         inl error ↦
             (old, elim same [ inl here ↦ inr (here, inl (refl, error.1)) | inr apart ↦ inl (apart, refl) ],
-             subst (λ a. Observe a key x.sample old) error.0 before)
+             subst (λ a. Observe a key now old) error.0 before)
       | inr committed ↦ elim same [
             inl here ↦
                 let prior = committed.0 in
-                let eq = unique t key x.sample old prior before
-                    (subst (λ k. Observe t k x.sample prior) (sym here) committed.1) in
-                (next x.action prior, inr (here, inr (grind only eq, grind only (eq, committed.2))),
-                    subst (λ k. Observe u k x.sample (next x.action prior)) (sym here) committed.3.0)
+                let eq = unique t key now old prior before
+                    (subst (λ k. Observe t k now prior) (sym here) committed.1) in
+                (next q prior, inr (here, inr (grind only eq, grind only (eq, committed.2))),
+                    subst (λ k. Observe u k now (next q prior)) (sym here) committed.3.0)
           | inr apart ↦
-                (old, inl (apart, refl), unchanged t u key x.action.key.now x.sample old before apart committed.3.1)
+                (old, inl (apart, refl), unchanged t u key q.key.now now old before apart committed.3.1)
         ]
     ]
+
+abbrev pub Event : List ℕ → Option Entry → Access → Option Entry → Type 0
+Event key before x after = Decision key before x.action x.sample x.first.three x.prefix x.output after
 
 -- Times and replies are the same labels used by Parallel.Execution.
 abbrev pub Ordered : ℕ → List Access → ℕ → Type 0
@@ -117,7 +121,8 @@ local n a b (x ∷ xs) key start stop old trace valid prior ordered =
     let checked = served n x a staged trace.1.1 in
     let rule = refines x.frame x.action x.sample a.cache.buckets staged.cache.buckets
         a.journal staged.journal x.first.three x.prefix x.output checked.0 checked.1 trace.1.1.6 valid checked.2 in
-    let current = one a.cache.buckets staged.cache.buckets key (age old x.sample) x live rule in
+    let current = project a.cache.buckets staged.cache.buckets key (age old x.sample)
+        x.action x.sample x.first.three x.prefix x.output live rule in
     let same : staged.cache.buckets ≡ mid.cache.buckets = grind only trace.1.2 in
     let rest = local n mid b xs key x.sample stop current.0 trace.2 (sound n x a mid trace.1 valid)
         (subst (λ t. Observe t key x.sample current.0) same current.2) ordered.1 in
