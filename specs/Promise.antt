@@ -1,7 +1,8 @@
 -- Granting a ballot is a persistent operation. The new metadata must
 -- name this group and member, and must be installed under the fixed name.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.ratdis.types use replication-Identity, consensus-Position, voter-Voter
+from Rattle.ratdis.types use replication-Identity, consensus-Position
+from Rattle.ratdis.specs.Filter use voter-Voter
 from Rattle.ratdis.specs.Wire use packet
 from Rattle.ratdis.specs.Release use Write
 from Rattle.ratdis.specs.Rename use Replacing, Replaced

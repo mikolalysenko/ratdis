@@ -1,7 +1,7 @@
 -- An eight-bit filter admits collisions. A nonzero unequal tag proves
 -- both that the entry is persistent and that its key differs.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌≤◌, ◌<◌, ◌+◌, ◌-◌
-from Rattle.ratdis.types use cache-Entry, command-Store as Store
+from Rattle.ratdis.types use cache-Entry, command-Store as Store, voter-Voter as Voter
 from Rattle.ratdis.specs.Hash use fnv
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, test_bit-bitmask
 from Rattle.core.specs.Numbers.Simd use bitmask, either, zip_with
@@ -18,6 +18,9 @@ from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
 -- The generated Store takes the model of its bucket as an argument.
 abbrev pub command-Store : Type 0
 command-Store = Store (List cache-Entry)
+
+abbrev pub voter-Voter : Type 0
+voter-Voter = Voter (List cache-Entry)
 
 abbrev pub fingerprint : List ℕ → ℕ
 fingerprint key =
