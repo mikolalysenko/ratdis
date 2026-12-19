@@ -77,6 +77,46 @@ fn lead(bytes: &[u8]) -> Option<usize>
     None
 }
 
+// In a little-endian word the first non-digit sets a high bit in
+// either x - '0' or x + (0x80 - ('9' + 1)). Earlier decimal bytes
+// cannot propagate a borrow or carry. Ignore all later lanes.
+#[inline]
+#[total]
+fn scan(a: u8, b: u8, c: u8, d: u8) -> (usize, usize)
+    ensures { specs.BulkDigits a b c d result.0 result.1 }
+{
+    let word = u32::from_le_bytes([a, b, c, d]);
+    let clean = word.wrapping_sub(0x30303030);
+    let stop = (word.wrapping_add(0x46464646) | clean) & 0x80808080;
+    let width = stop.trailing_zeros() as usize / 8;
+    if width == 0 { return (0, 0); }
+    // Align the prefix at the high end with zeros for missing
+    // digits, then form two two-digit numbers and combine them.
+    let right = clean << ((4 - width) * 8);
+    let pairs = right.wrapping_mul(10).wrapping_add(right >> 8) & 0x00ff00ff;
+    let n = pairs.wrapping_mul(100).wrapping_add(pairs >> 16) & 65535;
+    (width, n as usize)
+}
+
+#[inline]
+#[total]
+fn digits(bytes: &[u8], start: usize) -> Option<(usize, usize)>
+    ensures {
+        elim result [
+            Some pair ↦ (pair.1 ≤ 9999) × specs.Header bytes.now 36 start pair.0 pair.1
+          | None ↦ ⊤
+        ]
+    }
+{
+    if start >= bytes.len() || bytes.len() - start < 6 || bytes[start] != b'$' { return None; }
+    let a = bytes[start + 1];
+    let (width, n) = scan(a, bytes[start + 2], bytes[start + 3], bytes[start + 4]);
+    if width == 0 || (width > 1 && a == b'0') { return None; }
+    let end = start + width + 1;
+    if end + 2 > bytes.len() || bytes[end] != b'\r' || bytes[end + 1] != b'\n' { return None; }
+    Some((end + 2, n))
+}
+
 #[inline]
 #[total]
 fn payload(bytes: &[u8], start: usize) -> Option<(&[u8], usize)>
@@ -87,8 +127,7 @@ fn payload(bytes: &[u8], start: usize) -> Option<(&[u8], usize)>
         ]
     }
 {
-    let mut pos = start;
-    let Ok(n) = number(bytes, &mut pos, b'$', INPUT) else { return None; };
+    let (pos, n) = digits(bytes, start)?;
     let end = pos + n;
     if end + 2 > INPUT || end + 2 > bytes.len() { return None; }
     if bytes[end] != b'\r' || bytes[end + 1] != b'\n' { return None; }
@@ -187,9 +226,23 @@ pub fn bulk(out: &mut Vec<u8>, payload: &[u8])
     ensures exact { out.new ≡ out.old ++ specs.bulk payload.now }
     ensures space { length out.new ≤ length out.old + length payload.now + 25 }
 {
-    out.push(b'$');
-    decimal(out, payload.len());
-    out.extend_from_slice(b"\r\n");
+    // One prefix append for every length that fits a client frame.
+    let n = payload.len();
+    if n < 10 {
+        out.extend_from_slice(&[b'$', b'0' + n as u8, b'\r', b'\n']);
+    } else if n < 100 {
+        out.extend_from_slice(&[b'$', b'0' + (n / 10) as u8, b'0' + (n % 10) as u8, b'\r', b'\n']);
+    } else if n < 1000 {
+        out.extend_from_slice(&[b'$', b'0' + (n / 100) as u8,
+            b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, b'\r', b'\n']);
+    } else if n < 10000 {
+        out.extend_from_slice(&[b'$', b'0' + (n / 1000) as u8, b'0' + (n / 100 % 10) as u8,
+            b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, b'\r', b'\n']);
+    } else {
+        out.push(b'$');
+        decimal(out, n);
+        out.extend_from_slice(b"\r\n");
+    }
     out.extend_from_slice(payload);
     out.extend_from_slice(b"\r\n");
 }

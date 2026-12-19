@@ -72,6 +72,23 @@ checking adjacent structural bytes together from work on
 It requires neither padding after the input nor a second representation
 of each request.
 
+The [length probe](../src/resp.rt) treats up to four ASCII digits as
+byte lanes of one little-endian word. This is SIMD within a register
+(SWAR), a technique used
+for [short integers in fast_float](https://github.com/fastfloat/fast_float/pull/438).
+Subtracting `0x30303030` and adding `0x46464646` to the original word
+flag the first out-of-range byte. Counting trailing zeros in the combined
+high bits gives the prefix length in bytes after dividing by eight. A
+zero mask has 32 trailing zeros, so all four bytes are digits in that case.
+
+The [arithmetic proof](../specs/BulkHeader.antt) checks the prefix in order.
+Each earlier digit rules out a carry or borrow into the next byte. Bytes
+after the first non-digit can contain arbitrary binary data. Shifting
+discards them before two multiply-add steps convert the digits to a length.
+The caller still checks the marker, leading zero rule, frame limit and
+both CRLF pairs. On output, each one- to four-digit bulk header is appended
+as a single slice. Its bytes must agree with the general decimal encoder.
+
 The proof covers both directions. Each success constructs an ordinary RESP
 [Prefix](../specs/Request.antt), including argument values, size bounds and
 the number of bytes consumed. An induction on that prefix shows that every
@@ -79,7 +96,9 @@ valid completion, including one followed by arbitrary pipeline data, agrees
 with all the parsed boundaries and payloads. The general parser's completeness
 contract still applies at every split. [Socket tests](../tests/test_cache.py)
 try each fragment boundary, corrupt individual markers and exercise the
-8,192-byte limit from both sides.
+8,192-byte limit from both sides. [Length tests](../tests/test_resp_lengths.py)
+compare raw RESP2 and RESP3 reply bytes around each decimal width boundary
+and check that a bad length prevents the next pipelined write.
 
 ## Inspecting a build
 

@@ -1,0 +1,116 @@
+-- Specification of the four-byte decimal prefix probe in resp::scan.
+-- The caller checks the length marker, canonical spelling and both CRLFs.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌≤◌, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bits use test_bit, test_bit_def, test_bit-bit_and, test_bit-bit_or, test_bit-mod-two-pow,
+    zero-test_bit, bit_and-mod-two-pow, bit_and-div-two-pow, bit_and-two-pow-sub-one
+from std.Bool use true
+from std.Path use ap, ◌≡◌
+from std.Logic use ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+
+abbrev Digit : ℕ → Type 0
+Digit a = (48 ≤ a) × (a ≤ 57)
+
+abbrev pub BulkDigits : (a b c d width n : ℕ) → Type 0
+BulkDigits a b c d width n =
+    (width ≡ 0)
+    ⊎ ((width ≡ 1) × Digit a × (n ≡ a - 48))
+    ⊎ ((width ≡ 2) × Digit a × Digit b × (n ≡ 10 * (a - 48) + (b - 48)))
+    ⊎ ((width ≡ 3) × Digit a × Digit b × Digit c ×
+        (n ≡ 100 * (a - 48) + 10 * (b - 48) + (c - 48)))
+    ⊎ ((width ≡ 4) × Digit a × Digit b × Digit c × Digit d ×
+        (n ≡ 1000 * (a - 48) + 100 * (b - 48) + 10 * (c - 48) + (d - 48)))
+
+clear : (hi lo count i : ℕ) → TrailingZeros 32 (bit_and (bit_or hi lo) 2155905152) count →
+    test_bit 2155905152 i ≡ true → i < count →
+    (hi / 2 ^ i % 2 ≡ 0) × (lo / 2 ^ i % 2 ≡ 0)
+clear hi lo count i zeros on less =
+    let mask = bit_and (bit_or hi lo) 2155905152 in
+    grind only (less, on, zeros.zeros, test_bit-mod-two-pow count mask i, zero-test_bit i,
+        test_bit-bit_and (bit_or hi lo) 2155905152 i, test_bit-bit_or hi lo i,
+        test_bit_def hi i, test_bit_def lo i)
+
+strip : (x : ℕ) → bit_and x 16711935 ≡ x % 256 + 65536 * (x / 65536 % 256)
+strip x =
+    grind only (bit_and-mod-two-pow 16 x 16711935, bit_and-div-two-pow 16 x 16711935,
+        bit_and-two-pow-sub-one 8 (x % 65536), bit_and-two-pow-sub-one 8 (x / 65536))
+
+-- A preceding ASCII digit can cause neither a carry nor a borrow into
+-- the next byte. Only lanes before the first flagged bit need to be valid.
+pub checked : (a b c d x hi lo count size : ℕ) →
+    a < 256 → b < 256 → c < 256 → d < 256 →
+    x ≡ a + 256 * (b + 256 * (c + 256 * d)) →
+    hi ≡ (x + 1179010630) % 4294967296 →
+    lo ≡ (x + 4294967296 - 808464432) % 4294967296 →
+    TrailingZeros 32 (bit_and (bit_or hi lo) 2155905152) count → size ≡ count / 8 →
+    (0 < size → Digit a) × (1 < size → Digit b) × (2 < size → Digit c) × (3 < size → Digit d)
+checked a b c d x hi lo count size va vb vc vd word plus minus zeros width =
+    let f : 0 < size → Digit a = λ ok.
+        grind only (va, word, plus, minus,
+            clear hi lo count 7 zeros (grind only (test_bit_def 2155905152 7)) (omega only (ok, width))) in
+    let g : 1 < size → Digit b = λ ok.
+        grind only (vb, word, plus, minus, f (omega only ok),
+            clear hi lo count 15 zeros (grind only (test_bit_def 2155905152 15)) (omega only (ok, width))) in
+    let h : 2 < size → Digit c = λ ok.
+        grind only (vc, word, plus, minus, f (omega only ok), g (omega only ok),
+            clear hi lo count 23 zeros (grind only (test_bit_def 2155905152 23)) (omega only (ok, width))) in
+    let j : 3 < size → Digit d = λ ok.
+        grind only (vd, word, plus, minus, f (omega only ok), g (omega only ok), h (omega only ok),
+            clear hi lo count 31 zeros (grind only (test_bit_def 2155905152 31)) (omega only (ok, width))) in
+    (f, g, h, j)
+
+-- The two pair values fit in a byte, and the final length fits in 16 bits.
+pub converted : (a b c d right x y pairs u v n : ℕ) →
+    a < 10 → b < 10 → c < 10 → d < 10 →
+    right ≡ a + 256 * (b + 256 * (c + 256 * d)) →
+    x ≡ right * 10 % 4294967296 → y ≡ (x + right / 256) % 4294967296 →
+    pairs ≡ bit_and y 16711935 → u ≡ pairs * 100 % 4294967296 →
+    v ≡ (u + pairs / 65536) % 4294967296 → n ≡ bit_and v 65535 →
+    n ≡ a * 1000 + b * 100 + c * 10 + d
+converted a b c d right x y pairs u v n va vb vc vd word first second masked third fourth actual =
+    let values : pairs ≡ (a * 10 + b) + 65536 * (c * 10 + d) =
+        omega only (va, vb, vc, vd, word, first, second, masked, strip y) in
+    omega only (va, vb, vc, vd, values, third, fourth, actual, bit_and-two-pow-sub-one 16 v)
+
+-- Shifting the cleaned little-endian integer leaves exactly the leading
+-- decimal prefix in the high bytes. All positions to its left are zero.
+pub finish : (a b c d word lo size right n : ℕ) →
+    word ≡ a + 256 * (b + 256 * (c + 256 * d)) →
+    lo ≡ (word + 4294967296 - 808464432) % 4294967296 →
+    (0 < size → Digit a) × (1 < size → Digit b) × (2 < size → Digit c) × (3 < size → Digit d) →
+    0 < size → size ≤ 4 →
+    right ≡ lo * 2 ^ ((4 - size) * 8) % 4294967296 →
+    ((i j k l : ℕ) → i < 10 → j < 10 → k < 10 → l < 10 →
+        right ≡ i + 256 * (j + 256 * (k + 256 * l)) →
+        n ≡ i * 1000 + j * 100 + k * 10 + l) →
+    BulkDigits a b c d size n
+finish a b c d word lo size right n packed minus valid nonzero limit shift convert =
+    let scale = λ (s : ℕ). lo * 2 ^ ((4 - s) * 8) in
+    let one : size ≡ 1 → n ≡ a - 48 = λ eq.
+        let va = valid.0 nonzero in
+        let yes = convert 0 0 0 (a - 48) omega omega omega (omega only va)
+            (omega only (packed, minus, va, shift, ap scale eq)) in
+        omega only yes in
+    let two : size ≡ 2 → n ≡ 10 * (a - 48) + (b - 48) = λ eq.
+        let va = valid.0 nonzero in
+        let vb = valid.1 (omega only eq) in
+        let yes = convert 0 0 (a - 48) (b - 48) omega omega (omega only va) (omega only vb)
+            (omega only (packed, minus, va, vb, shift, ap scale eq)) in
+        omega only yes in
+    let three : size ≡ 3 → n ≡ 100 * (a - 48) + 10 * (b - 48) + (c - 48) = λ eq.
+        let va = valid.0 nonzero in
+        let vb = valid.1 (omega only eq) in
+        let vc = valid.2 (omega only eq) in
+        let yes = convert 0 (a - 48) (b - 48) (c - 48) omega (omega only va) (omega only vb) (omega only vc)
+            (omega only (packed, minus, va, vb, vc, shift, ap scale eq)) in
+        omega only yes in
+    let four : size ≡ 4 → n ≡ 1000 * (a - 48) + 100 * (b - 48) + 10 * (c - 48) + (d - 48) = λ eq.
+        let va = valid.0 nonzero in
+        let vb = valid.1 (omega only eq) in
+        let vc = valid.2 (omega only eq) in
+        let vd = valid.3 (omega only eq) in
+        let yes = convert (a - 48) (b - 48) (c - 48) (d - 48)
+            (omega only va) (omega only vb) (omega only vc) (omega only vd)
+            (omega only (packed, minus, va, vb, vc, vd, shift, ap scale eq)) in
+        omega only yes in
+    grind only (valid, nonzero, limit, one, two, three, four)
