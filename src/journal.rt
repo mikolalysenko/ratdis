@@ -335,6 +335,14 @@ impl Journal {
 
     pub fn bytes(&self) -> usize { self.synced }
 
+    #[total]
+    pub fn staged(&self) -> bool
+        ensures yes { result ≡ true → 0 < length self.now.pending }
+        ensures no { result ≡ false → length self.now.pending ≡ 0 }
+    {
+        !self.pending.is_empty()
+    }
+
     pub fn due(&self) -> bool {
         self.threshold != 0 && self.synced >= self.threshold
     }

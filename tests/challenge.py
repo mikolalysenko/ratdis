@@ -21,6 +21,8 @@ BUGS = [
     ("delivery-local-io",
      "if !crate::frontier::publish(fd, batch, mark) { return false; }\n    send(replies, results);",
      "send(replies, results);\n    if !crate::frontier::publish(fd, batch, mark) { return false; }"),
+    ("net-merge", "if token < CLIENTS && !seen[token] {", "if token < CLIENTS {"),
+    ("net-merge", "while j < m && n < EVENTS", "while j + 1 < m && n < EVENTS"),
     ("net-serve", "log.commit(&replies[..count], &mut results)?;", ""),
     ("quorum-impl-Owner-barrier",
      "if !enough(accepted) { return Err(rpc::unavailable()); }\n        self.point = after;",

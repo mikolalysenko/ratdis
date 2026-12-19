@@ -241,3 +241,9 @@ The application theorem passed, then the optimized development binary passed 69 
 The checked bef79fb binary passed the original mixed workload at 2.89× Redis 8.12.2, with 2.08× the lowest paired ratio. The synchronous row fell to 0.58× after adding the durable boundary. The [results](performance.md) retain all observations, including large swings between runs. The low-depth Python client can also saturate before the server.
 
 Added a native generator using the same trace and a verified byte stream on every socket. It measures full-pipeline latency and records CPU and process IO. Exercised both client schedules, hot-key selection, misses and 4 KiB values on the checked 3457526 executable. The native driver is a test tool only.
+
+## 2026-12-19 · Coalescing durable writes
+
+Observed one write for every eight pipelines on a 16-client workload with the native driver. Up to three additional nonblocking epoll probes before commit brought that to one per 16 in a local development run. Both storage flushes remain mandatory. Timing numbers will use the checked artifact.
+
+[The event merger](../src/net.rt) proves prefix preservation, membership, client type, no duplicates, completeness when space remains and the 64-event cap. Skipping the final event and accepting duplicates both fail their intended proof obligations. The 70-test run included 96 simultaneously ready clients crossing both buffer thresholds, each with a split final PING. All replies and the recovered values matched.

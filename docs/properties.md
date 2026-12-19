@@ -52,12 +52,14 @@ This gives **O(F + W·K + V)** algorithmic work for a data command, with amortiz
 | Logical key/value bytes | 288 MiB | 4,096 buckets × 16 positions × (512 + 4,096). Collisions can cause an earlier refusal. |
 | Requests per peer turn | 819 | The shortest accepted frame is 10 bytes, including an empty command name. |
 | Requests per group | 52,416 | At most 64 ready events × 819. A socket is registered once with the level-triggered epoll loop. |
-| Logical input and output | 10 MiB | 128 × (8,192 input + 65,536 high-water mark + 8,192 maximum extra reply). Even the largest PING echo is shorter than its request. GET and the 16-row slot map fit as well. |
+| Logical input and output | 10 MiB | 128 × (8,192 input + 65,536 high-water mark + 8,192 maximum extra reply). Even the largest PING echo is shorter than its request. GET and the 64-row slot map fit as well. |
 | Journal bytes per group | 772,572 | 64 × (8,192 + 431 × 9) plus one 28-byte clock observation. A mutation consumes at least 19 + K + V request bytes and adds at most 9 bytes of overhead to that length. |
 | Sync calls per active journal or voter | 2 | One combined append and fdatasync followed by a boundary update and fsync. Empty groups skip both. Replacement and recovery have additional barriers. |
 | Complete records per restart | 38,347,921 | Floor of (1 GiB − 16) / 28. The model proves 28 × recovered count ≤ available record bytes. |
 
-Limits on logical bytes exclude allocation slack, descriptors, metadata, runtime, stack, code and kernel buffers. Large response queues can remain pinned by slow readers. Each peer gets one nonblocking read and at most one nonblocking write per ready event. A single blocked sync stalls that shard. For a journal of J bytes, recovery takes **O(J)** work with a fixed header and a 4,608-byte body buffer in addition to the cache.
+When a write has been staged, the event loop can make up to three further nonblocking readiness probes. The [checked merger](../specs/Batch.antt) leaves all previous peer tokens in order. Each new token must have appeared in that poll, be below 128 and differ from every preceding token. If the group has room left, no eligible token in the result can be absent. Each merge scans at most 64 old and 64 new events. The initial epoll result is assumed to include each registered descriptor at most once.
+
+Limits on logical bytes exclude allocation slack, descriptors, metadata, runtime, stack, code and kernel buffers. Large response queues can remain pinned by slow readers. Each peer gets one nonblocking read and at most one nonblocking write per ready event. A single blocked sync stalls that shard. For a journal of J bytes, recovery takes **O(J)** work with a fixed header and a 65,536-byte replay window in addition to the cache.
 
 ## Why the crash argument works
 

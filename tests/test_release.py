@@ -12,7 +12,7 @@ import unittest
 
 from test_cache import colliders
 from test_journal import fail_syscall
-from wire import Client, SERVER, frame, port_number, running, server
+from wire import Client, SERVER, frame, port_number, reply, running, server
 
 
 def cli(*args):
@@ -66,6 +66,37 @@ class Lifecycle(unittest.TestCase):
                     pass
             with Client(port) as other:
                 self.assertIsNone(other.command("GET", "x"))
+
+    def test_more_ready_peers_than_one_group(self):
+        # Simultaneous requests spill over the 64-event limit. Further
+        # readiness probes can return the same peer with an unread suffix.
+        with tempfile.TemporaryDirectory() as directory:
+            keys = [f"peer:{i}" for i in range(96)]
+            with server("--dir", directory, "--init") as (port, proc), ExitStack() as stack:
+                clients = [stack.enter_context(Client(port)) for _ in keys]
+                for c in clients:
+                    self.assertEqual(c.command("PING"), b"PONG")
+                proc.send_signal(signal.SIGSTOP)
+                try:
+                    for c, key in zip(clients, keys):
+                        # Each pipeline crosses both the input and output limits.
+                        value = key.encode().ljust(4096, b"!")
+                        batch = (frame("SET", key, value) + frame("GET", key) * 18
+                                 + frame("SET", key, value) + frame("DEL", key)
+                                 + frame("DEL", key) + frame("SET", key, key))
+                        c.sock.sendall(batch + frame("PING")[:-1])
+                finally:
+                    proc.send_signal(signal.SIGCONT)
+                for c in clients:
+                    c.sock.sendall(b"\n")
+                for c, key in zip(clients, keys):
+                    value = key.encode().ljust(4096, b"!")
+                    self.assertEqual([reply(c.file) for _ in range(24)],
+                                     [b"OK"] + [value] * 18 + [b"OK", 1, 0, b"OK", b"PONG"])
+                    self.assertEqual(c.command("PING"), b"PONG")
+            with server("--dir", directory) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("GET", key) for key in keys]),
+                                 [key.encode() for key in keys])
 
     def test_clean_exit_and_reopen(self):
         with tempfile.TemporaryDirectory() as directory:

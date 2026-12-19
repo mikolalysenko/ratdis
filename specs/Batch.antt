@@ -1,0 +1,36 @@
+-- Linux epoll returns packed 12-byte records. A merge may introduce only
+-- client tokens, never a listener or signal, and never a second visit.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from native.List use get_elem?, length
+from std.List use List
+from std.Bool use Bool, true
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
+from RattleGenerated.Prelude use Some
+
+abbrev pub Absent : List ℕ → ℕ → ℕ → Type 0
+Absent events n token = (i : ℕ) → i < n → get_elem? events (i * 12 + 4) ≢ Some token
+
+abbrev pub Seen : List ℕ → ℕ → List Bool → Type 0
+Seen events n seen =
+    ((i token : ℕ) → i < n → token < 128 →
+        get_elem? events (i * 12 + 4) ≡ Some token → get_elem? seen token ≡ Some true)
+    × ((token : ℕ) → token < 128 → Absent events n token → get_elem? seen token ≢ Some true)
+
+abbrev pub Extended : List ℕ → ℕ → List ℕ → ℕ → Type 0
+Extended initial n events k =
+    (n ≤ k) × (k ≤ 64)
+    × ((i : ℕ) → i < n → get_elem? events (i * 12 + 4) ≡ get_elem? initial (i * 12 + 4))
+    × ((i token : ℕ) → n ≤ i → i < k → get_elem? events (i * 12 + 4) ≡ Some token →
+        (token < 128) × ((j : ℕ) → j < i → get_elem? events (j * 12 + 4) ≢ Some token))
+
+abbrev pub Admitted : List ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+Admitted extra m events n k =
+    (i token : ℕ) → n ≤ i → i < k → get_elem? events (i * 12 + 4) ≡ Some token →
+        (j : ℕ) × (j < m) × (get_elem? extra (j * 12 + 4) ≡ Some token)
+
+abbrev pub Exhausted : List ℕ → ℕ → List ℕ → ℕ → Type 0
+Exhausted extra m events k =
+    k < 64 → (j token : ℕ) → j < m → token < 128 →
+        get_elem? extra (j * 12 + 4) ≡ Some token →
+        Absent events k token → ⊥

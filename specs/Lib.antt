@@ -1,4 +1,6 @@
 pub from native.List use replicate
+pub mod Batch
+pub from Batch use Seen, Extended, Admitted, Exhausted
 pub mod Routing
 pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
 pub mod Dispatch

@@ -182,6 +182,49 @@ pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
     }
 }
 
+// A durable group may take in more sockets that became readable during
+// preparation. Never revisit a peer or admit more than EVENTS in total.
+#[never_panics]
+#[unconfined]
+fn collect(ep: u32, events: &mut [u8; 12 * EVENTS], n: usize) -> usize
+    requires { n ≤ 64 }
+    ensures { specs.Extended events.old n events.new result }
+{
+    let mut extra = [0u8; 12 * EVENTS];
+    let m = linux::epoll_wait(ep, &mut extra, EVENTS as u32, 0);
+    if m <= 0 || m as usize > EVENTS { return n; }
+    merge(events, n, &extra, m as usize)
+}
+
+#[total]
+fn merge(events: &mut [u8; 12 * EVENTS], mut n: usize, extra: &[u8; 12 * EVENTS],
+    m: usize) -> usize
+    requires { (n ≤ 64) × (m ≤ 64) }
+    ensures size { result ≤ n + m }
+    ensures visits { specs.Extended events.old n events.new result }
+    ensures source { specs.Admitted extra.now m events.new n result }
+    ensures complete { specs.Exhausted extra.now m events.new result }
+{
+    let mut seen = [false; CLIENTS];
+    let mut i = 0;
+    while i < n {
+        let token = events[i * 12 + 4] as usize;
+        if token < CLIENTS { seen[token] = true; }
+        i += 1;
+    }
+    let mut j = 0;
+    while j < m && n < EVENTS {
+        let token = extra[j * 12 + 4] as usize;
+        if token < CLIENTS && !seen[token] {
+            seen[token] = true;
+            events[n * 12 + 4] = token as u8;
+            n += 1;
+        }
+        j += 1;
+    }
+    n
+}
+
 #[unconfined]
 pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()>
     requires configured { specs.Configured store.old.topology }
@@ -208,17 +251,20 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
         }
         let n = linux::epoll_wait(ep, &mut events, EVENTS as u32, timeout);
         if n == -4 { continue; } // EINTR
-        if n < 0 { return Err(ErrorKind::Other.into()); }
+        if n < 0 || n as usize > EVENTS { return Err(ErrorKind::Other.into()); }
+        let mut n = n as usize;
         let now = clock.now()?;
         // Check signals before taking work. Never exit between staging a
         // group and finishing its durability barrier and first flush attempt.
-        for j in 0..n as usize {
+        for j in 0..n {
             if events[j * 12 + 4] as usize == STOP {
                 let _ = stop.wait()?;
                 return Ok(());
             }
         }
-        for j in 0..n as usize {
+        let mut j = 0;
+        let mut passes = 0;
+        while j < n {
             let token = events[j * 12 + 4] as usize;
             if token == CLIENTS {
                 match listener.accept() {
@@ -238,6 +284,12 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                     actions[j] = peer.prepare(store, now);
                 }
             }
+            j += 1;
+            if j == n && n < EVENTS && passes < 3 &&
+                store.journal.as_ref().is_some_and(|log| log.staged()) {
+                passes += 1;
+                n = collect(ep, &mut events, n);
+            }
         }
 
         // An epoll result contains each registered socket at most once.
@@ -247,7 +299,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
         {
             let mut replies = [Reply { fd: 0, bytes: b"" }; EVENTS];
             let mut count = 0;
-            for j in 0..n as usize {
+            for j in 0..n {
                 let token = events[j * 12 + 4] as usize;
                 if token < CLIENTS && actions[j] == FLUSH {
                     if let Some(peer) = &peers[token] {
@@ -266,7 +318,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
             }
         }
         let mut result = 0;
-        for j in 0..n as usize {
+        for j in 0..n {
             let token = events[j * 12 + 4] as usize;
             if token < CLIENTS {
                 if let Some(peer) = &mut peers[token] {

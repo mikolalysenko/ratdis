@@ -4,10 +4,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
-from Rattle.ratdis.crate.given use net-serve-given, net-impl-Peer-prepare-given, cache-impl-Cache-valid-given
+from Rattle.ratdis.crate.given use net-merge-given, net-serve-given, net-impl-Peer-prepare-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Destinations, Configured, rows, Future, Matches, Sound, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Rattle.ratdis.specs use Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor, ◌^◌
 from std.List use ◌++◌
 from Rattle.core.specs.Numbers.Decimal use of_natural
@@ -182,13 +182,25 @@ net-impl-Peer-prepare generics = record {
   loop-pos = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
 }
 
+abbrev pub net-merge {𝓁} : net-merge-given {𝓁, _}
+net-merge = record {
+  loop-i = λ now. (now.i ≤ now.n) × Seen now.events.old now.i now.seen;
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now. (now.j ≤ now.m) × (now.n ≤ now.args.n + now.j)
+    × Seen now.events.old now.n now.seen
+    × Extended now.args.events.old now.args.n now.events.old now.n
+    × Admitted now.extra.now now.j now.events.old now.args.n now.n
+    × Exhausted now.extra.now now.j now.events.old now.n;
+  loop-j-measure = λ now. now.m - now.j;
+}
+
 abbrev pub net-serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → net-serve-given {𝓁, _} generics
 net-serve generics = record {
   loop-peers = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-n = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
-  loop-j-2 = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
+  loop-j-2 = λ now. (now.n ≤ 64) × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j-3 = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j-4 = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-peer = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
