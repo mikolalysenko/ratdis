@@ -15,12 +15,12 @@ CLI = os.environ.get("REDIS_CLI") or shutil.which("redis-cli")
 REDIS = os.environ.get("REDIS_SERVER") or shutil.which("redis-server")
 
 
-def free_range(n):
+def free_range(n, minimum=2048):
     # Client sockets opened during startup must not take a port meant
     # for a later owner. Stay below Linux's ephemeral source port range.
     low = int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
     for _ in range(100):
-        base = 2048 + secrets.randbelow(low - n - 2048)
+        base = minimum + secrets.randbelow(low - n - minimum)
         try:
             with ExitStack() as sockets:
                 for port in range(base, base + n):
@@ -54,7 +54,7 @@ def slot_keys():
 class Cluster(unittest.TestCase):
     def test_every_slot_and_topology(self):
         keys = slot_keys()
-        for count in (2, 3, 4, 7, 8, 16, 32, 64, 65, 128, 255):
+        for count in (2, 3, 4, 7, 8, 16, 32, 64, 65, 128, 255, 256, 257, 4097, 16383, 16384):
             base = free_range(1)
             with server("--cluster", str(base), str(count), port=base), Client(base) as c:
                 rows = c.command("CLUSTER", "SLOTS")
@@ -101,7 +101,7 @@ class Cluster(unittest.TestCase):
         keys = slot_keys() + [b"", b"{}", b"{}a{foo}", b"{part", b"{foo}{bar}", b"{{a}}",
                               b"prefix{\x00\xff}suffix", b"x" * 512, b"{" + b"x" * 510 + b"}"]
         with tempfile.TemporaryDirectory() as d, running(argv, ref, cwd=d), Client(ref) as reference, \
-                server("--cluster", str(ref + 2), "255", port=ref + 2), Client(ref + 2) as c:
+                server("--cluster", str(ref + 2), "16384", port=ref + 2), Client(ref + 2) as c:
             for start in range(0, len(keys), 256):
                 bank = keys[start:start + 256]
                 commands = [("CLUSTER", "KEYSLOT", k) for k in bank]
@@ -138,19 +138,25 @@ class Cluster(unittest.TestCase):
                 self.assertEqual(c.command("GET", keys[16383]), b"last")
 
     def test_maximum_port(self):
-        with tempfile.TemporaryDirectory() as d:
-            argv = [SERVER, "--dir", d, "--port", "65535", "--cluster", "65281", "255"]
-            subprocess.run([*argv, "--init-only"], check=True, timeout=5)
-            subprocess.run([*argv, "--check"], check=True, timeout=5)
+        for count in (255, 256, 257, 16384):
+            with tempfile.TemporaryDirectory() as d:
+                argv = [SERVER, "--dir", d, "--port", "65535", "--cluster", str(65536 - count), str(count)]
+                subprocess.run([*argv, "--init-only"], check=True, timeout=5)
+                subprocess.run([*argv, "--check"], check=True, timeout=5)
 
     def test_all_owners_and_partial_loss(self):
-        count, width = 16, 1024
+        for count, lost in ((16, {0, 5, 10, 15}), (7, {0, 3, 6})):
+            with self.subTest(count=count):
+                self.partial_loss(count, lost)
+
+    def partial_loss(self, count, lost):
         base = free_range(count)
-        keys = slot_keys()
+        banks = [[] for _ in range(count)]
+        for s, key in enumerate(slot_keys()):
+            banks[s * count // 16384].append(key)
         opts = ["--cluster", str(base), str(count)]
         # Even owners are durable. Losing both profiles in the same incident
         # must leave every unaffected slot available under the original map.
-        lost = {0, 5, 10, 15}
         with ExitStack() as pool:
             nodes = {}
             disks = {i: pool.enter_context(tempfile.TemporaryDirectory())
@@ -163,29 +169,33 @@ class Cluster(unittest.TestCase):
                 nodes[i] = pool.enter_context(ExitStack())
                 nodes[i].enter_context(server(*opts, *extra, port=base + i))
 
-            def bank(i):
-                return keys[i * width:(i + 1) * width]
-
             def verify(i, cold=False):
-                names = bank(i)
+                names = banks[i]
                 with Client(base + i) as c:
                     result = c.pipeline([("GET", k) for k in names])
-                self.assertEqual(result, [None] * width if cold else names, i)
+                self.assertEqual(result, [None] * len(names) if cold else names, i)
 
             for i in range(count):
                 start(i, True)
             for i in range(count):
                 with Client(base + i) as c:
-                    self.assertEqual(c.pipeline([("SET", k, k) for k in bank(i)]), [b"OK"] * width)
+                    names = banks[i]
+                    self.assertEqual(c.pipeline([("SET", k, k) for k in names]), [b"OK"] * len(names))
             for i in lost:
                 nodes[i].close()
+            reachable = 0
             for i in range(count):
                 if i not in lost:
                     verify(i)
+                    reachable += len(banks[i])
+            q, r = divmod(16384, count)
+            active = count - len(lost)
+            self.assertLessEqual(active * q + max(0, r - len(lost)), reachable)
+            self.assertLessEqual(reachable, active * q + min(active, r))
             with Client(base + 1) as c:
                 for i in lost:
-                    self.assertEqual(c.command("SET", keys[i * width], "wrong"),
-                                     moved(i * width, base + i))
+                    key = banks[i][0]
+                    self.assertEqual(c.command("SET", key, "wrong"), moved(slot(key), base + i))
             for i in lost:
                 start(i, False)
             for i in range(count):
@@ -251,7 +261,8 @@ class Cluster(unittest.TestCase):
         invalid = [("--port", "0"), ("--port", "65536"), ("--dir",), ("--init",), ("--init", "--init"),
                    ("--port", "7777", "--port", "7777"),
                    ("--cluster", "6380", "0"), ("--cluster", "6380", "1"),
-                   ("--cluster", "6380", "256"), ("--port", "65535", "--cluster", "65282", "255"),
+                   ("--cluster", "6380", "16385"), ("--cluster", "6380", "65536"),
+                   ("--port", "65535", "--cluster", "49153", "16384"), ("--port", "65535", "--cluster", "65282", "255"),
                    ("--cluster", "6381", "4"), ("--port", "65535", "--cluster", "65535", "2")]
         for args in invalid:
             result = subprocess.run([SERVER, *args], capture_output=True, timeout=2)

@@ -33,9 +33,17 @@ redis-cli -2 -c -p 7000 GET foo
 
 Expect `east` after successful replay. The [automated failure tests](../tests/test_cluster.py) also reject that journal under a different owner or shard count. The mixed recovery test starts 16 owners with one key per slot, stops two durable and two volatile owners together and reads all 12,288 unaffected slots during the outage. It then restarts the four owners and checks all 16,384 keys. The 2,048 affected durable keys return, and the 2,048 affected volatile keys are missing.
 
+## Choosing a map
+
+Choose 2 through 16,384 owners for a static cluster. The [Redis slot space](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) permits at most one distinct primary per slot. Each owner stores the complete address list and precomputes one discovery reply. Total map storage across the fleet grows quadratically with the owner count. Each `CLUSTER SLOTS` call transfers that map, up to about 1.58 MiB. Some clients open connections to many or all owners during discovery. Check file descriptor budgets, client behavior, hot tags and traffic before choosing a large count. [Benchmarks](../bench/README.md) measure small local deployments. They cannot establish throughput for thousands of machines.
+
+Use the same base port and ordered host list on all owners. Repeat `--advertise` to append comma-separated lists if one list would exceed the operating system's [single argument limit](https://man7.org/linux/man-pages/man2/execve.2.html). For example, `--advertise 127.0.0.1,127.0.0.2 --advertise 127.0.0.3` describes three hosts. The last port must be at most 65535.
+
+Up to 255 owners use the original journal and voter bytes. Larger counts require the wide signatures on all owners and voters. Earlier binaries accept only the sizes they supported originally. Changing the owner count requires a fenced offline restart with fresh state. The server does not migrate slots between live maps.
+
 ## Availability contract
 
-With S owners and a fixed, consistent map, let Q be the integer quotient of 16,384 divided by S and R the remainder. Each owner serves Q or Q + 1 slots. Any A reachable owners cover at least A × Q and at most A × Q + min(A, R) slots. To get the exact total, add the lengths of the reachable rows reported by `CLUSTER SLOTS`. The fraction of useful requests served depends on traffic skew and resource limits. There is no quorum dependency across ranges. The single-copy examples here have no replica. The [replicated profile](replication.md) requires two of three independent voters per range and a reachable owner. Each reachable owner orders its operations serially. No operation spans two owners.
+With S owners and a fixed, consistent map, let Q be the integer quotient of 16,384 divided by S and R the remainder. Each owner serves Q or Q + 1 slots. Any A reachable owners cover between A × Q + max(0, R − (S − A)) and A × Q + min(A, R) slots. There are only R longer ranges, and at most S − A can belong to unreachable owners. To get the exact total, add the lengths of the reachable rows reported by `CLUSTER SLOTS`. The fraction of useful requests served depends on traffic skew and resource limits. There is no quorum dependency across ranges. The single-copy examples here have no replica. The [replicated profile](replication.md) requires two of three independent voters per range and a reachable owner. Each reachable owner orders its operations serially. No operation spans two owners.
 
 | Event | Client action | Operator action |
 | --- | --- | --- |

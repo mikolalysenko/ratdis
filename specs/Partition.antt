@@ -8,7 +8,7 @@ from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, lt_of_mul-lt-mul_
 from std.Path use ◌≡◌, ap
 
 abbrev pub valid : ℕ → Bool
-valid n = ltb 0 n && leb n 255
+valid n = ltb 0 n && leb n 16384
 
 abbrev pub edge : ℕ → ℕ → ℕ
 edge n i = (i * 16384 + n - 1) / n
@@ -49,7 +49,7 @@ pub balanced : (n i : ℕ) → valid n ≡ true → i < n →
     × (edge n (i + 1) ≤ edge n i + 16384 / n + 1)
 balanced n i good small =
     let positive : 0 < n = grind only good in
-    let bound : n ≤ 255 = grind only good in
+    let bound : n ≤ 16384 = grind only good in
     let lo = rounding n i positive in
     let hi = rounding n (i + 1) positive in
     (lt_of_mul-lt-mul_right n (omega),
@@ -90,6 +90,7 @@ pub capacity : (n : ℕ) (up : ℕ → Bool) → valid n ≡ true →
     (slots + sum n (down up) (width n) ≡ 16384)
     × (owners * (16384 / n) ≤ slots) × (slots ≤ owners * (16384 / n + 1))
     × (slots ≤ owners * (16384 / n) + 16384 % n)
+    × (owners * (16384 / n) + (16384 % n - (n - owners)) ≤ slots)
     × (16384 % n ≡ 0 → slots ≡ owners * (16384 / n))
 capacity n up good =
     let a = rounding n n (grind only good) in

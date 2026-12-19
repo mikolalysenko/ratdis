@@ -152,7 +152,7 @@ fn enough(votes: [bool; 3]) -> bool
 // Return an owner with the highest reported parent still to be copied.
 // A failed ballot is never resumed with the same responses.
 #[unconfined]
-fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, usize, Position)>> {
+fn campaign(group: &Group, count: u16, owner: u16) -> io::Result<Option<(Owner, usize, Position)>> {
     let mut links = Vec::new();
     let mut promises = [u64::MAX; 3];
     let mut highest = 0u64;
@@ -209,7 +209,7 @@ fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, us
 
 impl Owner {
     #[unconfined]
-    pub fn elect(group: Group, dir: &Directory, count: u8, owner: u8, wait: bool,
+    pub fn elect(group: Group, dir: &Directory, count: u16, owner: u16, wait: bool,
         cache: &mut Cache) -> io::Result<(Self, File, u64)>
         requires empty { specs.Empty cache.old.buckets }
         ensures valid {

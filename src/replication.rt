@@ -29,14 +29,14 @@ pub const PULSE_MS: u32 = 400;
 #[derive(Clone, Copy)]
 pub struct Identity {
     pub group: u64,
-    pub count: u8,
-    pub owner: u8,
+    pub count: u16,
+    pub owner: u16,
     pub member: u8,
 }
 
 impl Identity {
     #[total]
-    pub fn new(group: u64, count: u8, owner: u8, member: u8) -> Option<Self>
+    pub fn new(group: u64, count: u16, owner: u16, member: u8) -> Option<Self>
         ensures identity {
             elim result [
                 Some id ↦ specs.Member group count owner member
@@ -45,7 +45,7 @@ impl Identity {
             ]
         }
     {
-        if group == 0 || owner >= count || member >= 3 {
+        if group == 0 || owner >= count || count > crate::cluster::MAX_OWNERS || member >= 3 {
             return None;
         }
         Some(Self { group, count, owner, member })
@@ -56,10 +56,11 @@ impl Identity {
         ensures { result ≡ specs.label self.now op }
     {
         let mut data = [0u8; 20];
-        data[..8].copy_from_slice(b"RDVOTE01");
+        data[..4].copy_from_slice(b"RDVO");
+        data[4..8].copy_from_slice(&crate::cluster::version(b'T', b'E', self.count, self.owner));
         data[8..16].copy_from_slice(&self.group.to_le_bytes());
-        data[16] = self.count;
-        data[17] = self.owner;
+        data[16] = self.count as u8;
+        data[17] = self.owner as u8;
         data[18] = self.member;
         data[19] = op;
         data

@@ -19,7 +19,7 @@ pub fn same(left: &[u8], right: &[u8]) -> bool
 
 // Index of the primary for this Redis slot. A singleton owns all slots.
 #[total]
-pub fn owner(slot: u16, count: u8) -> u8
+pub fn owner(slot: u16, count: u16) -> u16
     ensures exact { result ≡ slot % 16384 * count / 16384 }
     ensures pair { count ≡ 2 → result ≡ slot % 16384 / 8192 }
     ensures four { count ≡ 4 → result ≡ slot % 16384 / 4096 }
@@ -32,7 +32,7 @@ pub fn owner(slot: u16, count: u8) -> u8
         specs.valid count ≡ true → slot < 16384 → specs.covers count result slot
     }
 {
-    ((slot % 16384) as u32 * count as u32 / 16384) as u8
+    ((slot % 16384) as u32 * count as u32 / 16384) as u16
 }
 
 use crate::cache::{Entry, MAX_KEY, MAX_VALUE, WAYS};

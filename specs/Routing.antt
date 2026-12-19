@@ -2,12 +2,13 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.types use cluster-Topology
 from Rattle.ratdis.specs.Hash use Tag, xmodem
-from Rattle.ratdis.specs.Partition use covers, disjoint, valid, edge
+from Rattle.ratdis.specs.Partition use covers, disjoint, valid, edge, balanced
 from Rattle.ratdis.specs.Store use bulk, same_key
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
-from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.core.specs.Numbers.Decimal use of_natural, digits_within
+from Rattle.core.specs.Lemmas.Numbers.Decimal use few_digits
 from RattleGenerated.Prelude use Some
-from native.List use get_or, get_elem?, length, replicate
+from native.List use get_or, get_elem?, length, replicate, length-append, length-replicate
 from native.Bool use ltb
 from std.Bool use Bool, true, false, cond
 from std.Logic use ◌⊎◌, ◌≢◌
@@ -39,6 +40,43 @@ rows _ count _ zero = [ 42 ] ++ of_natural count ++ [ 13, 10 ]
 rows base count hosts (suc i) =
     rows base count hosts i ++ row (edge count i)
         (edge count (i + 1) - 1) (get_or hosts i []) (base + i)
+
+-- The CLI advertises dotted IPv4 addresses. Bound the actual RESP
+-- encoding for any list of hosts with at most that many bytes each.
+digits_size : (fuel n : ℕ) → length (digits_within fuel n) ≤ suc fuel
+digits_size zero n = omega
+digits_size (suc fuel) n = grind only (digits_size fuel (n / 10), length-append)
+
+five : (n : ℕ) → n < 65536 → length (of_natural n) ≤ 5
+five n small = grind only (few_digits 4 n (omega only small), digits_size 4 n)
+
+pub endpoint_bound : (host : List ℕ) (port : ℕ) → length host ≤ 15 → port < 65536 →
+    length (endpoint host port) ≤ 24
+endpoint_bound host port ip p = grind only (ip, five port p, length-append)
+
+pub row_bound : (lo hi : ℕ) (host : List ℕ) (port : ℕ) →
+    lo < 16384 → hi < 16384 → length host ≤ 15 → port < 65536 →
+    length (row lo hi host port) ≤ 101
+row_bound lo hi host port a b ip p =
+    let header : length (of_natural (length host)) ≤ 2 =
+        grind only (few_digits 1 (length host) (omega only ip), digits_size 1 (length host)) in
+    let body : length (bulk host) ≤ 22 = grind only (ip, header, length-append) in
+    let id : length (node port) ≡ 40 = grind only (length-append, length-replicate) in
+    grind only (five lo (omega only a), five hi (omega only b), five port p, body, id, length-append)
+
+pub discovery_bound : (base count : ℕ) (hosts : List (List ℕ)) (i : ℕ) →
+    valid count ≡ true → base + count ≤ 65536 → i ≤ count →
+    ((j : ℕ) → j < count → length (get_or hosts j []) ≤ 15) →
+    length (rows base count hosts i) ≤ 8 + 101 * i
+discovery_bound base count hosts zero good ports inside ips =
+    grind only (five count (grind only good), length-append)
+discovery_bound base count hosts (suc i) good ports inside ips =
+    let here : i < count = omega only inside in
+    let prior = discovery_bound base count hosts i good ports (omega only here) ips in
+    let range = balanced count i good here in
+    let size = row_bound (edge count i) (edge count (i + 1) - 1) (get_or hosts i []) (base + i)
+        (omega only range) (omega only range.1) (ips i here) (omega only (ports, here)) in
+    grind only (prior, size, length-append)
 
 abbrev pub Configured : cluster-Topology → Type 0
 Configured t = (valid t.count ≡ true) × (t.owner < t.count) × (length t.destinations ≡ t.count)

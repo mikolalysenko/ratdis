@@ -302,9 +302,15 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
     }
 }
 
-fn small(text: &str) -> io::Result<u8> {
+fn shard(text: &str) -> io::Result<u16> {
     if !text.as_bytes().iter().all(|b| b.is_ascii_digit()) { return Err(rpc::invalid()); }
-    text.parse::<u8>().map_err(|_| rpc::invalid())
+    text.parse::<u16>().map_err(|_| rpc::invalid())
+}
+
+fn small(text: &str) -> io::Result<u8> {
+    let n = shard(text)?;
+    if n > 255 { return Err(rpc::invalid()); }
+    Ok(n as u8)
 }
 
 #[unconfined]
@@ -322,8 +328,8 @@ fn retire(dir: &Directory) -> io::Result<()> {
 pub fn bootstrap(rebuild: bool, args: &[String]) -> io::Result<u64> {
     if args.len() != (if rebuild { 10 } else { 5 }) { return Err(rpc::invalid()); }
     let base = if rebuild { 1 } else { 0 };
-    let owner = small(&args[base])?;
-    let count = small(&args[base+1])?;
+    let owner = shard(&args[base])?;
+    let count = shard(&args[base+1])?;
     let mut number = [0u8; 8];
     if linux::getrandom(&mut number, 0) != 8 { return Err(rpc::invalid()); }
     let group = u64::from_le_bytes(number);

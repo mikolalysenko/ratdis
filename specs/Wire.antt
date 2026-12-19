@@ -1,6 +1,6 @@
 -- Shared disk and network envelopes. CRC protects the wire_fields against
 -- accidental corruption. The identity must match even under a valid CRC.
-from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌, ◌/◌, ◌%◌
 from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position
 from Rattle.ratdis.specs.Codec use word, checksum, long, unsigned
 from Rattle.ratdis.specs.Hash use crc32c
@@ -8,16 +8,40 @@ from Rattle.ratdis.specs.Partition use valid
 from Rattle.core.specs.Numbers.Bits use little_endian
 from native.List use get_or, length, take
 from std.List use List, [], ◌∷◌, ◌++◌
-from std.Path use ◌≡◌
-from std.Bool use true
+from std.Path use ◌≡◌, refl
+from std.Bool use true, cond, ◌||◌
+from native.Bool use ltb
 
 abbrev pub Member : ℕ → ℕ → ℕ → ℕ → Type 0
 Member group count owner member =
     (0 < group) × (owner < count) × (member < 3) × (valid count ≡ true)
 
+-- A fixed-length version tag shared by the file signature and voter
+-- envelope. The two high bytes are only needed outside the original map.
+abbrev pub version : ℕ → ℕ → ℕ → ℕ → List ℕ
+version a b n i =
+    let wide = ltb 255 n || ltb 255 i in
+    [ cond wide 48 a, cond wide 50 b, cond wide (n / 256) 48, cond wide (i / 256) 49 ]
+
+abbrev pub wal_tag : ℕ → ℕ → List ℕ
+wal_tag n i =
+    [ 82, 65, 84, 68 ] ++ version 73 83 n i ++ [ n % 256, i % 256, 16, 12 ]
+
+pub legacy : (n i : ℕ) → n < 256 → i < n →
+    wal_tag n i ≡ [ 82, 65, 84, 68, 73, 83, 48, 49, n, i, 16, 12 ]
+legacy n i small inside = grind
+
+pub different : (n i m j : ℕ) → wal_tag n i ≡ wal_tag m j → (n ≡ m) × (i ≡ j)
+different n i m j same = grind
+
 abbrev pub label : replication-Identity → ℕ → List ℕ
-label id op = [ 82, 68, 86, 79, 84, 69, 48, 49 ] ++ little_endian 8 id.group
-    ++ [ id.count, id.owner, id.member, op ]
+label id op = [ 82, 68, 86, 79 ] ++ version 84 69 id.count id.owner ++ little_endian 8 id.group
+    ++ [ id.count % 256, id.owner % 256, id.member, op ]
+
+pub legacy_label : (id : replication-Identity) (op : ℕ) → id.count < 256 → id.owner < id.count →
+    label id op ≡ [ 82, 68, 86, 79, 84, 69, 48, 49 ] ++ little_endian 8 id.group
+        ++ [ id.count, id.owner, id.member, op ]
+legacy_label id op small inside = grind
 
 abbrev pub content : replication-Identity → replication-Message → List ℕ
 content id m = label id m.op ++ little_endian 8 m.promise ++ little_endian 8 m.point.term
@@ -54,8 +78,10 @@ Representable m =
 pub inverse : (id : replication-Identity) (m : replication-Message) → Representable m →
     Envelope id (packet id m) × (wire_fields (packet id m) ≡ m)
 inverse id m ok =
-    grind only (ok, long m.promise ok.0, long m.point.term ok.1, long m.point.generation ok.2,
-        unsigned m.point.bytes, unsigned m.size, unsigned m.checksum, unsigned (crc32c (content id m)))
+    let size : word (packet id m) 44 4 ≡ m.point.bytes = grind only (ok.4, unsigned m.point.bytes) in
+    ((refl, refl, unsigned (crc32c (content id m)), omega only (size, ok.3), omega only (size, ok.4)),
+     grind only (size, ok.5, ok.6, long m.promise ok.0, long m.point.term ok.1, long m.point.generation ok.2,
+        unsigned m.size, unsigned m.checksum))
 
 pub bound_to : (a b : replication-Identity) (m : replication-Message) →
     a.group < 18446744073709551616 → b.group < 18446744073709551616 →

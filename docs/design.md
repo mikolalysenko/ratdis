@@ -13,7 +13,7 @@ ratdis [--bind IP] [--port PORT] [--idle-seconds N]
 
 * Default to IPv4 loopback, port 6380. Private IPv4 binds require network isolation. Serve binary [RESP2 and RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Allow only trusted clients. The [replication contract](replication.md) defines voter commands and endpoint ordering.
 * With no directory, start empty. With `--dir`, require an existing private directory on a local filesystem. Use `--init` once to create `ratdis.wal` exclusively. Omit it on restart to require an existing journal. Lock, recover and sync the file before accepting clients. Give every shard its own directory.
-* `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count can be any integer from 2 through 255. Reject invalid options, an overflowing port range or a port outside that range.
+* `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count can be any integer from 2 through 16,384. Reject invalid options, an overflowing port range or a port outside that range.
 * There is one database. No inline commands, transactions, background replication, eviction of live keys, or non-string data types.
 
 ### Wire behavior
@@ -86,7 +86,7 @@ For replicas, see [three-voter elections and recovery](replication.md). Each own
 
 ## Journal v1 layout
 
-`RATDIS01` files begin with a 16-byte signature. All integers use little-endian order. The signature consists of the eight magic bytes, the shard count and zero-based owner index as single bytes, one byte each for ways and log₂(bucket count), then a CRC32C over the first 12 bytes. A standalone owner uses (1, 0). Each following record has a 28-byte header and two variable-length byte strings.
+The v1 record format supports two versions of the 16-byte journal signature. For 1 through 255 owners the first eight bytes remain `RATDIS01`. For 256 through 16,384 owners the first six bytes are `RATD02`, followed by the high byte of the count and the high byte of the zero-based owner index. Both layouts use bytes 8 and 9 for the low bytes of count and index, bytes 10 and 11 for ways and log₂(bucket count), and bytes 12–15 for a CRC32C over the first 12 bytes. A standalone owner uses (1, 0). Each following record has a 28-byte header and two variable-length byte strings. Contiguous integer fields use little-endian order.
 
 | Offset | Size | Meaning |
 | ---: | ---: | --- |
