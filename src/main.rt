@@ -26,6 +26,7 @@ mod startup;
 mod storage;
 mod vote;
 mod voter;
+mod view;
 
 pub const VERSION: &str = "0.1.0";
 const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N] [--max-clients N]

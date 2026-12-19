@@ -2,7 +2,8 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.types use journal-Journal, cache-Entry, kv-Action
 from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
-from Rattle.core.specs.Numbers.Decimal use of_natural
+pub from Rattle.ratdis.specs.View use bulk
+from Rattle.ratdis.specs.View use found, missing
 from Rattle.ratdis.specs.Recovery use Mutation, encoded, width
 from Rattle.ratdis.specs.Codec use Legal, exact_width
 from Rattle.ratdis.specs.Map use Unique, OnlyAt
@@ -72,9 +73,6 @@ save_bound None _ _ _ _ _ _ _ saved = grind only saved
 save_bound (Some _) None _ _ _ _ _ _ saved = absurd (grind only saved)
 save_bound (Some b) (Some a) now when write r ok tick saved =
     grind only (saved, tick, length-append, exact_width)
-
-abbrev pub bulk : List ℕ → List ℕ
-bulk payload = [ 36 ] ++ of_natural (length payload) ++ [ 13, 10 ] ++ payload ++ [ 13, 10 ]
 
 abbrev pub same_key : List ℕ → List ℕ → Bool
 same_key = list_eq (λ a b. is_eq (nat_cmp a b))
@@ -146,8 +144,8 @@ Answer es b i hit q now log three =
     cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
         (cond (allowed es b i hit q now log)
             (cond (ltb 0 q.deadline) [ 43, 79, 75, 13, 10 ]
-                (cond q.delete (cond hit [ 58, 49, 13, 10 ] [ 58, 48, 13, 10 ])
-                    (cond hit (bulk (at_index es i).value) (cond three [ 95, 13, 10 ] [ 36, 45, 49, 13, 10 ]))))
+                (cond hit (found q.view (at_index es i).value (at_index es i).deadline now)
+                    (missing q.view three)))
             [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
 
 abbrev pub Empty : Table → Type 0

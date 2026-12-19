@@ -43,6 +43,17 @@ def redis_py(port, mode, count):
                 for name in names:
                     p.get(name)
                 assert p.execute() == [True] * 4 + values + [1] * 4 + [None] * 4
+            with r.pipeline(transaction=False) as p:
+                for name, value in zip(names, values):
+                    p.set(name, value)
+                    p.exists(name)
+                    p.strlen(name)
+                    p.type(name)
+                    p.pttl(name)
+                    p.getdel(name)
+                    p.unlink(name)
+                assert p.execute() == [item for v in values for item in
+                                       [True, 1, len(v), b"string", -1, v, 0]]
             print("redis-py", redis.__version__, mode, "RESP", proto, flush=True)
 
 

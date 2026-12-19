@@ -72,25 +72,76 @@ pub fn cluster_info(count: u16, three: bool) -> Vec<u8> {
     text(&data, three)
 }
 
+#[derive(Clone, Copy)]
+enum Keys {
+    None,
+    Inspect, // RO
+    Read,    // RO, access
+    Write,   // OW, update
+    Remove,  // RM, delete
+    Take,    // RW, access, delete
+}
+
 // Name, arity (negative for a minimum), command flag, and key access.
-const TABLE: [(&[u8], &[u8], &[u8], &[u8]); 12] = [
-    (b"get", b"2", b"readonly", b"RO"),
-    (b"set", b"-3", b"write", b"OW"),
-    (b"del", b"2", b"write", b"RM"),
-    (b"ping", b"-1", b"fast", b""),
-    (b"echo", b"2", b"fast", b""),
-    (b"hello", b"-1", b"fast", b""),
-    (b"select", b"2", b"fast", b""),
-    (b"quit", b"1", b"fast", b""),
-    (b"client", b"-2", b"", b""),
-    (b"cluster", b"-2", b"", b""),
-    (b"command", b"-1", b"", b""),
-    (b"info", b"-1", b"", b""),
+const TABLE: [(&[u8], &[u8], &[u8], Keys); 21] = [
+    (b"get", b"2", b"readonly", Keys::Read),
+    (b"set", b"-3", b"write", Keys::Write),
+    (b"del", b"2", b"write", Keys::Remove),
+    (b"ttl", b"2", b"readonly", Keys::Read),
+    (b"pttl", b"2", b"readonly", Keys::Read),
+    (b"type", b"2", b"readonly", Keys::Inspect),
+    (b"exists", b"2", b"readonly", Keys::Inspect),
+    (b"strlen", b"2", b"readonly", Keys::Inspect),
+    (b"getdel", b"2", b"write", Keys::Take),
+    (b"unlink", b"2", b"write", Keys::Remove),
+    (b"expiretime", b"2", b"readonly", Keys::Read),
+    (b"pexpiretime", b"2", b"readonly", Keys::Read),
+    (b"ping", b"-1", b"fast", Keys::None),
+    (b"echo", b"2", b"fast", Keys::None),
+    (b"hello", b"-1", b"fast", Keys::None),
+    (b"select", b"2", b"fast", Keys::None),
+    (b"quit", b"1", b"fast", Keys::None),
+    (b"client", b"-2", b"", Keys::None),
+    (b"cluster", b"-2", b"", Keys::None),
+    (b"command", b"-1", b"", Keys::None),
+    (b"info", b"-1", b"", Keys::None),
 ];
 
 #[total]
+fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
+    let count = match keys {
+        Keys::None => 0,
+        Keys::Inspect => 1,
+        Keys::Take => 3,
+        _ => 2,
+    };
+    field(out, if three { b"~" } else { b"*" }, count);
+    match keys {
+        Keys::None => {}
+        Keys::Inspect => resp::bulk(out, b"RO"),
+        Keys::Read => {
+            resp::bulk(out, b"RO");
+            resp::bulk(out, b"access");
+        }
+        Keys::Write => {
+            resp::bulk(out, b"OW");
+            resp::bulk(out, b"update");
+        }
+        Keys::Remove => {
+            resp::bulk(out, b"RM");
+            resp::bulk(out, b"delete");
+        }
+        Keys::Take => {
+            resp::bulk(out, b"RW");
+            resp::bulk(out, b"access");
+            resp::bulk(out, b"delete");
+        }
+    }
+}
+
+#[total]
 fn entry(out: &mut Vec<u8>, i: usize, three: bool)
-    requires { i < 12 }
+    requires { i < 21 }
 {
     let (name, arity, flag, keys) = TABLE[i];
     out.extend_from_slice(b"*10\r\n");
@@ -105,23 +156,18 @@ fn entry(out: &mut Vec<u8>, i: usize, three: bool)
         out.extend_from_slice(b"1\r\n");
         resp::bulk(out, flag);
     }
-    if keys.is_empty() { out.extend_from_slice(b":0\r\n:0\r\n:0\r\n"); }
+    if let Keys::None = keys { out.extend_from_slice(b":0\r\n:0\r\n:0\r\n"); }
     else { out.extend_from_slice(b":1\r\n:1\r\n:1\r\n"); }
     if three { out.extend_from_slice(b"~0\r\n~0\r\n"); }
     else { out.extend_from_slice(b"*0\r\n*0\r\n"); }
-    if keys.is_empty() {
+    if let Keys::None = keys {
         out.extend_from_slice(b"*0\r\n");
     } else {
         out.extend_from_slice(b"*1\r\n");
         if three { out.extend_from_slice(b"%3\r\n"); }
         else { out.extend_from_slice(b"*6\r\n"); }
         resp::bulk(out, b"flags");
-        if three { out.extend_from_slice(b"~2\r\n"); }
-        else { out.extend_from_slice(b"*2\r\n"); }
-        resp::bulk(out, keys);
-        if i == 0 { resp::bulk(out, b"access"); }
-        else if i == 1 { resp::bulk(out, b"update"); }
-        else { resp::bulk(out, b"delete"); }
+        flags(out, keys, three);
         resp::bulk(out, b"begin_search");
         if three { out.extend_from_slice(b"%2\r\n"); }
         else { out.extend_from_slice(b"*4\r\n"); }

@@ -1,0 +1,69 @@
+// Replies for single-key reads. GETDEL and UNLINK inspect the old value
+// before erasing it. Committing the deletion still gates reply release.
+#![dialect(Rust)]
+use crate::resp;
+
+#[derive(Clone, Copy)]
+pub enum View {
+    Value,
+    Count,
+    Length,
+    Kind,
+    Expiry(bool, bool), // absolute, milliseconds
+}
+
+#[total]
+fn integer(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.number_reply n }
+{
+    out.push(b':');
+    resp::decimal(out, n);
+    out.extend_from_slice(b"\r\n");
+}
+
+// Redis rounds seconds to the nearest second, with ties rounded up.
+// Separating quotient and remainder also works at the top of the range.
+#[total]
+fn time(deadline: u64, now: u64, absolute: bool, millis: bool) -> usize
+    requires { now < deadline }
+    ensures { result ≡ specs.expiry_value deadline now absolute millis }
+{
+    let ms = if absolute { deadline } else { deadline - now };
+    if millis { return ms as usize; }
+    let seconds = ms / 1000;
+    if ms % 1000 >= 500 { (seconds + 1) as usize } else { seconds as usize }
+}
+
+#[inline]
+#[total]
+pub fn present(view: View, value: &[u8], deadline: u64, now: u64, out: &mut Vec<u8>)
+    requires { now < deadline }
+    ensures { out.new ≡ out.old ++ specs.found view value.now deadline now }
+{
+    match view {
+        View::Value => resp::bulk(out, value),
+        View::Count => out.extend_from_slice(b":1\r\n"),
+        View::Length => integer(out, value.len()),
+        View::Kind => out.extend_from_slice(b"+string\r\n"),
+        View::Expiry(absolute, millis) => {
+            if deadline == u64::MAX { out.extend_from_slice(b":-1\r\n"); }
+            else { integer(out, time(deadline, now, absolute, millis)); }
+        }
+    }
+}
+
+#[inline]
+#[total]
+pub fn absent(view: View, three: bool, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.missing view three }
+{
+    match view {
+        View::Value => {
+            if three { out.extend_from_slice(b"_\r\n"); }
+            else { out.extend_from_slice(b"$-1\r\n"); }
+        }
+        View::Length | View::Count => out.extend_from_slice(b":0\r\n"),
+        View::Kind => out.extend_from_slice(b"+none\r\n"),
+        View::Expiry(_, _) => out.extend_from_slice(b":-2\r\n"),
+    }
+}

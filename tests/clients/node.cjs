@@ -30,7 +30,13 @@ async function exercise(client, io) {
     assert.deepEqual(writes, names.map(() => 'OK'));
     const values = await Promise.all(names.map(key => client.get(key)));
     assert.deepEqual(values, names.map((_, i) => 'value\r\n\0' + i));
+    const lengths = await Promise.all(names.map(key => io ? client.strlen(key) : client.strLen(key)));
+    assert.deepEqual(lengths, values.map(v => Buffer.byteLength(v)));
+    assert.deepEqual(await Promise.all(names.map(key => client.exists(key))), names.map(() => 1));
     assert.deepEqual(await Promise.all(names.map(key => client.del(key))), names.map(() => 1));
+    await Promise.all(names.map((key, i) => client.set(key, values[i])));
+    const old = await Promise.all(names.map(key => io ? client.getdel(key) : client.getDel(key)));
+    assert.deepEqual(old, values);
     assert.deepEqual(await Promise.all(names.map(key => client.get(key))), names.map(() => null));
     assert.deepEqual(errors, []);
   } catch (err) {

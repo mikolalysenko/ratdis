@@ -13,7 +13,7 @@ pub from Batch use Seen, Extended, Admitted, Exhausted
 pub mod Routing
 pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
 pub mod Dispatch
-pub from Dispatch use name, fold, arg, Lease, Command, Handled
+pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, Command, Handled
 pub mod Copy
 pub from Copy use Span, Doing, Block, Copied
 pub mod Rename
@@ -28,6 +28,8 @@ pub mod Projection
 pub from Projection use retain, scanned, Progress, Selected, Filtered
 pub mod Bridge
 pub from Bridge use Delta, Recorded
+pub mod View
+pub from View use number_reply, expiry_value, missing, found
 pub mod Store
 pub from Store use SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod Request

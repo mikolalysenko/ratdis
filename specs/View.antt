@@ -1,0 +1,41 @@
+-- Exact RESP2 and RESP3 single-key replies at the group's sampled time.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌
+from Rattle.ratdis.types use view-View
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub bulk : List ℕ → List ℕ
+bulk payload = [ 36 ] ++ of_natural (length payload) ++ [ 13, 10 ] ++ payload ++ [ 13, 10 ]
+
+abbrev pub number_reply : ℕ → List ℕ
+number_reply n = [ 58 ] ++ of_natural n ++ [ 13, 10 ]
+
+abbrev pub expiry_value : ℕ → ℕ → Bool → Bool → ℕ
+expiry_value deadline now absolute millis =
+    let ms = cond absolute deadline (deadline - now) in
+    cond millis ms ((ms + 500) / 1000)
+
+abbrev pub found : view-View → List ℕ → ℕ → ℕ → List ℕ
+found view value deadline now =
+    elim view [
+        view-View.Value ↦ bulk value
+      | view-View.Count ↦ [ 58, 49, 13, 10 ]
+      | view-View.Length ↦ number_reply (length value)
+      | view-View.Kind ↦ [ 43, 115, 116, 114, 105, 110, 103, 13, 10 ]
+      | view-View.Expiry absolute millis ↦
+          cond (eqb deadline 18446744073709551615) [ 58, 45, 49, 13, 10 ]
+               (number_reply (expiry_value deadline now absolute millis))
+    ]
+
+abbrev pub missing : view-View → Bool → List ℕ
+missing view three =
+    elim view [
+        view-View.Value ↦ cond three [ 95, 13, 10 ] [ 36, 45, 49, 13, 10 ]
+      | view-View.Count ↦ [ 58, 48, 13, 10 ]
+      | view-View.Length ↦ [ 58, 48, 13, 10 ]
+      | view-View.Kind ↦ [ 43, 110, 111, 110, 101, 13, 10 ]
+      | view-View.Expiry _ _ ↦ [ 58, 45, 50, 13, 10 ]
+    ]
