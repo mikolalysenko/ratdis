@@ -553,7 +553,8 @@ net-impl-Peer-process-returns-clause-processed _ known =
     (call.result.0, call.result.1, grind only (full, known.sub-used.passed),
         grind only (bytes, call.ensures.serial, known.end-self),
         grind only (full, known.end-self), grind only (suffix, known.end-self),
-        grind, grind only (known.end-self, bytes, call.ensures.stopped), known.requires.drained)
+        grind, grind only (known.end-self, bytes, call.ensures.stopped), known.requires.drained,
+        grind (default_tactic), grind (default_tactic))
 
 pub net-receive-io-returns {𝓁} : net-receive-io-returns-goal {𝓁}
 net-receive-io-returns known =

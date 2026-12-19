@@ -1,6 +1,7 @@
 """Connection limits, packed epoll tokens and recovery from descriptor pressure."""
 from contextlib import ExitStack
 import resource
+import select
 import socket
 import subprocess
 import tempfile
@@ -49,6 +50,38 @@ class Admission(unittest.TestCase):
                         extra.command("PING")
                 self.assertIsNone(keeper.command("GET", "incomplete"))
             self.assertIsNone(proc.poll())
+
+    def test_incomplete_bytes_do_not_renew_an_idle_slot(self):
+        # Keep one connection active. Trickle a valid but incomplete SET on
+        # the other and require the next tenant to see a fresh session.
+        with server("--max-clients", "2", "--idle-seconds", "1") as (port, proc), \
+                connect(port) as active, connect(port) as slow:
+            request = frame("SET", "unfinished", b"x" * 512)
+            slow.sock.sendall(request[:40])
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                self.assertEqual(active.command("PING"), b"PONG")
+                try:
+                    if select.select([slow.sock], [], [], .08)[0]:
+                        self.assertEqual(slow.sock.recv(1), b"")
+                        break
+                    slow.sock.sendall(b"x")
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+            else:
+                self.fail("incomplete SET retained its slot past the idle sweeps")
+            with connect(port) as fresh:
+                self.assertIsNone(fresh.command("GET", "unfinished"))
+            self.assertIsNone(proc.poll())
+
+    def test_fragmented_frame_without_idle_limit(self):
+        with server("--idle-seconds", "0") as (port, _), connect(port) as c:
+            request = frame("SET", "fragment", b"before\x00after")
+            c.sock.sendall(request[:-1])
+            time.sleep(1.15)
+            c.sock.sendall(request[-1:])
+            self.assertEqual(reply(c.file), b"OK")
+            self.assertEqual(c.command("GET", "fragment"), b"before\x00after")
 
     def test_token_high_byte_survives_flush_and_reuse(self):
         # Slots 0, 256 and 512 have identical low bytes. Read out of order.

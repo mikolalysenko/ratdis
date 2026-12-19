@@ -59,6 +59,7 @@ allowances = [
   ("net::impl-Peer::process", allocations),
   ("net::impl-Peer::prepare", calls_named [ "read" ]),
   ("net::impl-Peer::finish", allocations),
+  ("net::impl-Peer::expired", allocations),
   ("net::consume", allocations),
   ("startup::impl-Origin", allocations),
   ("startup::open", calls_named [ "fgetxattr", "pread64" ]),
