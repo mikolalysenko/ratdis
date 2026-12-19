@@ -17,7 +17,7 @@ from test_journal import FRONTIER, boundary, crc32c, fail_syscall
 from test_recovery import encode, watermark
 from test_release import BLOCK
 from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, bootstrap, wal
-from wire import Client, server
+from wire import Client, SERVER, server
 
 SNAPSHOT, PROMOTE = 9, 10
 ORIGINAL = wal() + encode(16, 0, b"k", b"before")
@@ -175,7 +175,7 @@ class Promotion(unittest.TestCase):
                                            error_code=errno.ENOSPC))
         self.assertFalse(self.active.with_name("ratdis.replica.next").exists())
 
-    def source(self, listener, capability, closing):
+    def source(self, listener, capability, closing, answer):
         with listener.accept()[0] as sock, sock.makefile("rb") as stream:
             sock.settimeout(8)
             self.assertEqual(stream.read(HEAD.size), self.v.packet(INSPECT))
@@ -190,7 +190,13 @@ class Promotion(unittest.TestCase):
             else:
                 self.assertEqual(stream.read(HEAD.size), self.v.packet(INSTALL, 2, TARGET))
                 self.assertEqual(stream.read(len(ORIGINAL)), ORIGINAL)
-            sock.sendall(self.v.packet(OK, 2, TARGET))
+            sock.sendall(self.v.packet(OK, 2, answer))
+            if answer != TARGET:
+                try:
+                    self.assertEqual(stream.read(1), b"")
+                except ConnectionResetError:
+                    pass
+                return
             try:
                 while header := stream.read(HEAD.size):
                     self.assertEqual(header, self.v.packet(APPEND, 2, TARGET))
@@ -200,7 +206,7 @@ class Promotion(unittest.TestCase):
                 if not closing.is_set():
                     raise
 
-    def check_owner(self, capability):
+    def check_owner(self, capability, answer=TARGET):
         with ExitStack() as stack:
             stack.enter_context(self.members[1].running())
             listener = stack.enter_context(socket.socket())
@@ -209,15 +215,27 @@ class Promotion(unittest.TestCase):
             listener.listen()
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
             closing = Event()
-            task = pool.submit(self.source, listener, capability, closing)
-            with server("--quorum", str(self.group), *(v.address() for v in self.members),
-                        "--dir", self.paths[3], port=self.port), Client(self.port) as client:
-                self.assertEqual(client.command("GET", "k"), b"before")
-                closing.set()
+            task = pool.submit(self.source, listener, capability, closing, answer)
+            args = ["--quorum", str(self.group), *(v.address() for v in self.members),
+                    "--dir", self.paths[3]]
+            if answer != TARGET:
+                result = subprocess.run([SERVER, "--port", str(self.port), *args],
+                                        capture_output=True, timeout=8)
+                self.assertGreater(result.returncode, 0, result)
+                self.assertEqual(self.members[1].ask(FETCH, 2, TARGET)[-1], ORIGINAL)
+            else:
+                with server(*args, port=self.port), Client(self.port) as client:
+                    self.assertEqual(client.command("GET", "k"), b"before")
+                    closing.set()
             task.result(timeout=8)
 
     def test_owner_promotes_only_advertising_source(self):
         self.check_owner(PROMOTE)
+
+    def test_stale_promotion_receipt_cannot_supply_the_second_vote(self):
+        # A valid CRC, the right promise and a stale position must still
+        # fail the election when the only real voter installs successfully.
+        self.check_owner(PROMOTE, PARENT)
 
     def test_owner_installs_on_legacy_source(self):
         self.check_owner(0)
