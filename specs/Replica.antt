@@ -4,16 +4,14 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.specs.Hash use bucket
-from Rattle.ratdis.specs.Recovery use Mutation, width, size, encoded, fold, followed_by
-from Rattle.ratdis.specs.Codec use Valid, stream, stream_length, Legal, join_fields
+from Rattle.ratdis.specs.Recovery use Mutation, encoded, fold
+from Rattle.ratdis.specs.Codec use Legal
 from Rattle.ratdis.specs.Routing use Target
-from Rattle.ratdis.specs.Transition use Table, Image, apply, Enabled, Run, advance, start, single,
-    Accepted, connected, follows, together
-from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Transition use Image, apply, Enabled, Run, advance
 from RattleGenerated.Prelude use Some, ⊤
-from native.List use length, get_elem?, get_or, drop, take, length-take, drop-take
-from std.List use List, [], ◌∷◌, ◌++◌, append-nil
-from std.Path use ◌≡◌, refl, sym
+from native.List use length, get_elem?, get_or, drop, take
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
 from std.Logic use ◌⊎◌
 
 abbrev pub Assigned : ℕ → ℕ → ℕ → List ℕ → Type 0
@@ -51,17 +49,7 @@ pub next_checked : (n i at : ℕ) (bytes : List ℕ) (pos m : ℕ) (s t : Image)
     Verified n i at s (take (pos + m) bytes) (apply t r)
 next_checked n i at bytes pos m s t r inside verified legal enabled exact owned safe =
     let a = verified.0 in
-    let len : pos ≡ size a.changes =
-        grind only (inside, length-take pos bytes, a.exact, stream_length at a.changes) in
-    let joined : take (pos + m) bytes ≡ take pos bytes ++ encoded (at + pos) r =
-        grind only (join_fields bytes pos (pos + m) (omega), drop-take pos (pos + m) bytes, exact) in
-    let merged : Run at s (take (pos + m) bytes) (apply t r) =
-        record {
-            changes = a.changes ++ [ r ];
-            valid = follows at a.changes [ r ] a.valid (grind only (len, legal));
-            accepted = connected s a.changes [ r ] a.accepted (grind only (a.effect, enabled));
-            exact = grind only (len, a.exact, joined, append-nil (encoded (at + pos) r), together at a.changes [ r ]);
-            effect = grind only (a.effect, followed_by apply s a.changes [ r ])
-        } in
-    (merged, append_checks n i s a.changes [ r ] verified.1
-        (grind only (a.effect, owned, safe)))
+    let merged = advance at bytes pos m s t r inside a legal enabled exact in
+    let checks = append_checks n i s a.changes [ r ] verified.1
+        (grind only (a.effect, owned, safe)) in
+    (merged.0, grind only (merged.1, checks))

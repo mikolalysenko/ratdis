@@ -2,7 +2,7 @@
 -- from that read is shared by validation, replay and the returned origin.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
 from Rattle.ratdis.types use startup-Origin
-from Rattle.ratdis.specs.Read use Read, Asked, Loaded, Retains, JournalImage, Healthy, later, extends_one, extends_many
+from Rattle.ratdis.specs.Read use Read, Asked, Loaded, LoadedFor, Retains, JournalImage, Healthy, later, extends_one, extends_many
 from Rattle.ratdis.specs.Boundary use Ask, Inspected, Marker, recognized
 from Rattle.ratdis.specs.Hash use crc32c
 from Rattle.ratdis.specs.Wire use wal_tag
@@ -50,6 +50,7 @@ Scanned fd base end count owner initial current before after floor =
     × (16 + 60901 * (length after - length tagged) ≤ end + 60900)
     × Loaded fd base (length tagged) end initial (start current floor) after
     × Retains tagged after
+    × LoadedFor fd base (length tagged) end count owner initial (start current floor) after
 
 -- A well-formed disk with the requested signature and working positional
 -- reads cannot be rejected. Anchor the signature read in the final trace.
@@ -86,7 +87,7 @@ pub from_replay : (fd base end count owner : ℕ) (initial current : Table)
     TagRead fd base count owner before tagged true →
     ((16 + 60901 * (length after - length tagged) ≤ end + 60900) × Retains tagged after
         × elim answer [
-            Some t ↦ Loaded fd base (length tagged) end initial (start current t) after
+            Some t ↦ LoadedFor fd base (length tagged) end count owner initial (start current t) after
           | None ↦ (disk : List ℕ) → JournalImage count owner end initial disk →
               Healthy fd base (length tagged) disk after → ⊥
         ]) →
@@ -97,7 +98,7 @@ pub from_replay : (fd base end count owner : ℕ) (initial current : Table)
 from_replay fd base end count owner initial current before tagged after None tag replay =
     rejected_body fd base end count owner initial before tagged after tag replay.1 replay.2
 from_replay fd base end count owner initial current before tagged after (Some t) tag replay =
-    (tagged, tag, replay.0, replay.2, replay.1)
+    (tagged, tag, replay.0, (replay.2.0, λ disk fits reads. (replay.2.1 disk fits reads).0), replay.1, replay.2)
 
 abbrev pub Opening : ℕ → ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Type 0
 Opening fd base size count owner before log =

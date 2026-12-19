@@ -160,9 +160,10 @@ from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from Rattle.ratdis.specs.Read use piece, readable, extends_one
 from Rattle.ratdis.crate.needs use journal-replay-io-returns-in_err-used-goal,
     journal-replay-io-returns-then-got-truncating_cast-goal
-from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal
-from Rattle.ratdis.specs.Transition use advance, start, empty as empty_run
-from Rattle.ratdis.specs.Replay use first as first_record
+from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal,
+    journal-replay-io-loop-at-init-goal, journal-replay-io-returns-goal
+from Rattle.ratdis.specs.Transition use start
+from Rattle.ratdis.specs.Replay use first as first_record, begin as start_read, push as read_next
 from Rattle.ratdis.crate.needs use journal-window-returns-then-sub-stop-clause-applied-goal,
     journal-window-loop-x-init-goal, journal-window-loop-x-preserved-goal
 from Rattle.ratdis.specs.Codec use reconstruct, join_fields
@@ -337,36 +338,54 @@ journal-window-returns-then-sub-stop-clause-applied known =
     let x = known.in_ok-x.field-0 in
     let c : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
     let current = known.loop-x in
-    let run = advance known.args.at known.args.bytes.now current.pos x.size
+    let run = read_next known.args.count known.args.owner known.args.at known.args.bytes.now current.pos x.size
         (start known.args.cache.old.buckets known.args.floor.old) (start current.cache.buckets current.floor)
         c current.invariant.0 current.invariant.1
         (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
         (known.restore.ensures.decision.0 (grind only known.if-not-restore.is))
-        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
+        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks))
+        (known.belongs.ensures.correct known.if-not-belongs.is) in
     grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is, known.end-cache, known.end-floor)
 
 pub journal-window-loop-x-init {𝓁} : journal-window-loop-x-init-goal {𝓁}
 journal-window-loop-x-init known =
     let a = known.args in
     let initial = start a.cache.old.buckets a.floor.old in
-    (omega, empty_run a.at initial, first_record a.count a.owner a.at a.bytes.now initial)
+    (omega, start_read a.count a.owner a.at initial, first_record a.count a.owner a.at a.bytes.now initial)
 
 pub journal-window-loop-x-preserved {𝓁} : journal-window-loop-x-preserved-goal {𝓁}
 journal-window-loop-x-preserved known =
     let x = known.in_ok-x.field-0 in
     let c : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
     let current = known.loop-x in
-    let run = advance known.args.at known.args.bytes.now current.pos x.size
+    let run = read_next known.args.count known.args.owner known.args.at known.args.bytes.now current.pos x.size
         (start known.args.cache.old.buckets known.args.floor.old) (start current.cache.buckets current.floor)
         c current.invariant.0 current.invariant.1
         (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
         (known.restore.ensures.decision.0 (grind only known.if-not-restore.is))
-        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
+        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks))
+        (known.belongs.ensures.correct known.if-not-belongs.is) in
     (grind only (current.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
         known.checked_subslice.ensures.picks, length-drop current.pos known.args.bytes.now),
         grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is),
         λ ready. ready.3 known.pos.result _
-            (grind) (grind) (grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is)))
+            (grind) (grind) (grind only (run.0, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is)))
+
+pub journal-replay-io-loop-at-init {𝓁} : journal-replay-io-loop-at-init-goal {𝓁}
+journal-replay-io-loop-at-init known =
+    let a = known.args in
+    let empty = start_read a.count a.owner 16 (start a.cache.old.buckets 0) in
+    (omega, grind, grind, (omega, λ disk fits _.
+        let gone = drop_of_length-le (take 16 disk) {i = 16} (omega only (length-take 16 disk)) in
+        grind only (gone, empty)),
+     λ _. omega, omega, (omega, take-length known.io.old))
+
+pub journal-replay-io-returns {𝓁} : journal-replay-io-returns-goal {𝓁}
+journal-replay-io-returns known =
+    let cur = known.loop-at in
+    let last : cur.at ≡ known.args.end = omega only (cur.invariant.1, known.loop-at-test.is) in
+    record { plain = _; io = (omega only (last, cur.invariant.5), cur.invariant.6,
+        grind only (last, known.end-cache, cur.invariant.3)) }
 
 pub journal-replay-io-loop-at-preserved {𝓁} : journal-replay-io-loop-at-preserved-goal {𝓁}
 journal-replay-io-loop-at-preserved known =
@@ -384,7 +403,7 @@ journal-replay-io-loop-at-preserved known =
             known.checked_subslice-2.ensures.picks, known.borrow.length, size, take-take, take-length, take-append_of_le, known.checked_subslice.range-last_length) in
     let fits : used ≤ length src =
         grind only (ready, known.borrow.length, known.window-used.ensures.progress, known.in_ok-used.is) in
-    let step = piece args.fd args.base _ current.at args.cache.old.buckets
+    let step = piece args.fd args.base _ current.at args.count args.owner args.cache.old.buckets
         (start current.cache.buckets current.floor)
         (start known.borrow-window-2.new.buckets known.borrow-window.new)
         current.io known.pread64-got.io src got used current.invariant.0 current.invariant.3

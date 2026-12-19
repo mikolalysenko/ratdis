@@ -295,6 +295,7 @@ BUGS = [
     ("journal-replay-io", "    Some(floor)\n}", "    Some(0)\n}"),
     ("journal-replay-io", "if got != n as isize { return None; }\n        let used = window(",
      "if got != n as isize { return None; }\n        if n == 65536 { return None; }\n        let used = window("),
+    ("journal-window", "if !belongs(&x, count, owner) || !restore", "if !belongs(&x, 1, 0) || !restore"),
     ("journal-window", "let mut pos = 0;\n    loop {\n        let x = inspect(",
      "let mut pos = 0;\n    if bytes.len() == 65536 { return None; }\n    loop {\n        let x = inspect("),
     ("journal-inspect", "if size > bytes.len()", "if size >= bytes.len()"),

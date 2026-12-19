@@ -840,7 +840,7 @@ pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize
         (16 + 60901 * (length io.new - length io.old) ≤ end + 60900)
         × specs.Retains io.old io.new
         × elim result [
-            Some f ↦ specs.Loaded fd base (length io.old) end cache.old.buckets (specs.start cache.new.buckets f) io.new
+            Some f ↦ specs.LoadedFor fd base (length io.old) end count owner cache.old.buckets (specs.start cache.new.buckets f) io.new
           | None ↦ (disk : List ℕ) → specs.JournalImage count owner end cache.old.buckets disk →
               specs.Healthy fd base (length io.old) disk io.new → ⊥
         ]
@@ -1012,7 +1012,7 @@ fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u1
     }
     ensures applied {
         elim result [
-            Some n ↦ specs.Run at (specs.start cache.old.buckets floor.old) (take n bytes.now)
+            Some n ↦ specs.RoutedRun count owner at (specs.start cache.old.buckets floor.old) (take n bytes.now)
                 (specs.start cache.new.buckets floor.new)
           | None ↦ ⊤
         ]
