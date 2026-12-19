@@ -1,0 +1,261 @@
+-- Exact logical bytes for all children of an offline expansion. Each
+-- entry contributes its encoded width once iff visible at the cut.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌
+from Rattle.ratdis.types use cache-Entry, split-Plan, journal-Journal
+from Rattle.ratdis.specs.Partition use children
+from Rattle.ratdis.specs.Transition use Table, Image, Run, start, apply, Enabled, Accepted
+from Rattle.ratdis.specs.Projection use retain
+from Rattle.ratdis.specs.Snapshot use entry_bytes, row_bytes, table_bytes, added, emitted
+from Rattle.ratdis.specs.Store use Placed, Sound, Empty
+from Rattle.ratdis.specs.Split use Expansion, Routed, Routes, Planned, pick, Projected
+from Rattle.ratdis.specs.Install use SplitOff
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, at_set_same, at_set_other
+from RattleGenerated.Prelude use Some
+from native.List use get_elem?, get_or, get_elem?-eq-get_or, length, length-append, take, take-length, set, length-set, length-eq-zero_iff
+from native.Bool use ltb, leb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inr, inl, ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌, refl
+from Rattle.ratdis.specs.Recovery use Mutation, fold, width, size as stream_size
+from Rattle.ratdis.specs.Codec use stream_length
+
+abbrev pub sum : (ℕ → ℕ) → ℕ → ℕ
+sum f zero = 0
+sum f (suc i) = sum f i + f i
+
+abbrev share : ℕ → ℕ → ℕ → cache-Entry → ℕ
+share first k id e = cond (leb first id && ltb id (first + k)) (entry_bytes e) 0
+
+-- When adding one source entry to the prefix, the sum over a range of
+-- children increases by its width exactly when its id is in that range.
+abbrev total : List cache-Entry → List ℕ → ℕ → ℕ → ℕ → ℕ
+total xs ids first k n = sum (λ j. row_bytes (pick xs ids (first + j) n)) k
+
+zero_row : (xs : List cache-Entry) (ids : List ℕ) (first k : ℕ) → total xs ids first k 0 ≡ 0
+zero_row xs ids first zero = refl
+zero_row xs ids first (suc k) = omega only (zero_row xs ids first k)
+
+step : (xs : List cache-Entry) (ids : List ℕ) (first i : ℕ) (e : cache-Entry) (k : ℕ) →
+    get_elem? xs i ≡ Some e →
+    total xs ids first k (suc i) ≡ total xs ids first k i + share first k (get_or ids i 65535) e
+step xs ids first i e zero found = grind
+step xs ids first i e (suc k) found =
+    let prior = step xs ids first i e k found in
+    grind only (prior, found, added (pick xs ids (first + k) i) e)
+
+portion : (p : split-Plan) (k id : ℕ) (e : cache-Entry) → Expansion p k → Routed p e id →
+    share p.first k id e ≡ cond (ltb p.at e.deadline) (entry_bytes e) 0
+portion p k id e valid route =
+    elim route [
+        inl expired ↦ grind only (expired, valid.4, valid.6)
+      | inr live ↦
+            let group = (children p.input k p.index id live.1 (omega only valid.2)
+                (grind only (live.3.2, valid.3))).0 live.2.2 in
+            grind only (group, valid.5, live.0)
+    ]
+
+extend : (at : ℕ) (xs : List cache-Entry) (e : cache-Entry) →
+    row_bytes (retain at (xs ++ [ e ])) ≡ row_bytes (retain at xs) + cond (ltb at e.deadline) (entry_bytes e) 0
+extend at [] e = grind
+extend at (x ∷ xs) e = grind only (extend at xs e)
+
+row : (p : split-Plan) (k b : ℕ) (xs : List cache-Entry) (ids : List ℕ) (n : ℕ) →
+    Expansion p k → length ids ≡ length xs → Routes p xs ids → Placed xs b → n ≤ length xs →
+    (total xs ids p.first k n ≡ row_bytes (retain p.at (take n xs)))
+    × (total xs ids p.first k n ≤ 4636 * n)
+row p k b xs ids zero valid same routes placed bound = grind only (zero_row xs ids p.first k)
+row p k b xs ids (suc i) valid same routes placed bound =
+    let old = row p k b xs ids i valid same routes placed (omega only bound) in
+    let blank : cache-Entry = record { key = []; value = []; deadline = 0 } in
+    let e = get_or xs i blank in
+    let found = get_elem?-eq-get_or xs blank (omega only bound) in
+    let route = routes i e (omega only (same, bound)) found in
+    let exact = portion p k (get_or ids i 65535) e valid route in
+    let increase = step xs ids p.first i e k found in
+    let good = placed i e found in
+    (grind only (old.0, increase, exact, extend p.at (take i xs) e, take_next xs i found),
+        grind only (old.1, increase, exact, good.0, good.1))
+
+-- Indexing images by relative child number avoids counting any owner
+-- outside this source's range.
+abbrev pub Images : split-Plan → Table → List (List ℕ) → (ℕ → Table) → ℕ → Type 0
+Images p t ids images k = (j : ℕ) → j < k →
+    (length (images j) ≡ length t) × Projected t ids (p.first + j) (images j)
+
+abbrev family : (ℕ → Table) → ℕ → ℕ → ℕ
+family images k b = sum (λ j. table_bytes (images j) b) k
+
+empty : (images : ℕ → Table) (k : ℕ) → family images k 0 ≡ 0
+unfolding table_bytes
+empty images zero = refl
+empty images (suc k) = omega only (empty images k)
+
+next : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (images : ℕ → Table)
+    (b : ℕ) (xs : List cache-Entry) (k : ℕ) →
+    Images p t ids images k → b < length t → get_elem? t b ≡ Some xs →
+    family images k (suc b) ≡ family images k b + total xs (get_or ids b []) p.first k (length xs)
+unfolding table_bytes
+next p t ids images b xs zero output inside found = refl
+next p t ids images b xs (suc k) output inside found =
+    let prior = next p t ids images b xs k (λ j less. output j (omega only less)) inside found in
+    let child = output k (omega) in
+    let here : b < length (images k) = omega only (inside, child.0) in
+    grind only (prior, child.1 b xs here found, get_elem?-eq-get_or (images k) [] here)
+
+abbrev pub live_bytes : Table → ℕ → ℕ → ℕ
+live_bytes t at zero = 0
+live_bytes t at (suc b) = live_bytes t at b + row_bytes (retain at (get_or t b []))
+
+payload : (p : split-Plan) (k : ℕ) (t : Table) (ids : List (List ℕ)) (images : ℕ → Table)
+    (n : ℕ) → Expansion p k → Sound t → length ids ≡ length t → Planned p t ids →
+    Images p t ids images k → n ≤ length t →
+    (family images k n ≡ live_bytes t p.at n) × (family images k n ≤ 74176 * n)
+payload p k t ids images zero valid sound count planned output bound = grind only (empty images k)
+payload p k t ids images (suc b) valid sound count planned output bound =
+    let prior = payload p k t ids images b valid sound count planned output (omega only bound) in
+    let xs = get_or t b [] in
+    let found = get_elem?-eq-get_or t [] (omega only bound) in
+    let routes = planned b xs (omega only (bound, count)) found in
+    let good = sound b xs found in
+    let exact = row p k b xs (get_or ids b []) (length xs) valid routes.0 routes.1 good.2 (omega) in
+    let more = next p t ids images b xs k output (omega only bound) found in
+    grind only (prior, exact, more, take-length xs, good.0)
+
+-- A shorter source WAL gives a second, often much tighter bound. Each
+-- replay step can add at most the bytes of the record consumed there.
+
+retained : (xs : List cache-Entry) (at : ℕ) → row_bytes (retain at xs) ≤ row_bytes xs
+retained [] at = omega
+retained (e ∷ xs) at = grind only (retained xs at)
+
+smaller : (t : Table) (at n : ℕ) → live_bytes t at n ≤ table_bytes t n
+unfolding table_bytes
+smaller t at zero = omega
+smaller t at (suc b) = omega only (smaller t at b, retained (get_or t b []) at)
+
+update : (xs : List cache-Entry) (i : ℕ) (e : cache-Entry) →
+    row_bytes (set xs i e) ≤ row_bytes xs + entry_bytes e
+update [] i e = omega
+update (x ∷ xs) zero e = omega
+update (x ∷ xs) (suc i) e = omega only (update xs i e)
+
+replace : (t : Table) (b : ℕ) (xs : List cache-Entry) (n : ℕ) → b < length t → n ≤ length t →
+    table_bytes (set t b xs) n + cond (ltb b n) (row_bytes (get_or t b [])) 0
+    ≡ table_bytes t n + cond (ltb b n) (row_bytes xs) 0
+unfolding table_bytes
+replace t b xs zero fit bound = grind
+replace t b xs (suc i) fit bound =
+    let old = replace t b xs i fit (omega only bound) in
+    let inside : i < length (set t b xs) = omega only (length-set, bound) in
+    let was : i < length t = omega only bound in
+    let right = get_elem?-eq-get_or (set t b xs) [] inside in
+    let cases : (i ≡ b) ⊎ (i ≢ b) = grind in
+    elim cases [
+        inl same ↦ grind only (old, right, same, at_set_same t b xs fit)
+      | inr other ↦ grind only (old, right, other, at_set_other t b i xs other,
+            get_elem?-eq-get_or t [] was)
+    ]
+
+increase : (s : Image) (r : Mutation) → Enabled s r →
+    let t = s.table in
+    let u = (apply s r).table in
+    (length u ≡ length t) × (table_bytes u (length u) ≤ table_bytes t (length t) + width r)
+increase s r ok =
+    let t = s.table in
+    let b = r.cell / 16 in
+    let i = r.cell % 16 in
+    let xs = get_or t b [] in
+    let e : cache-Entry = record { key = r.key; value = r.value; deadline = r.deadline } in
+    let blank : cache-Entry = record { key = []; value = []; deadline = 0 } in
+    elim ok [
+        inl stamp ↦ grind only stamp.0
+      | inr slot ↦
+            let changed = replace t b (set xs i e) (length t) slot.1 (omega) in
+            let cleared = replace t b (set xs i blank) (length t) slot.1 (omega) in
+            let appended = replace t b (xs ++ [ e ]) (length t) slot.1 (omega) in
+            grind only (slot.0, slot.1, length-set, changed, cleared, appended,
+                update xs i e, update xs i blank, added xs e)
+    ]
+
+used : (s : Image) (rs : List Mutation) → Accepted s rs →
+    let t = s.table in
+    let u = (fold apply s rs).table in
+    table_bytes u (length u) ≤ table_bytes t (length t) + stream_size rs
+used s [] ok = omega
+used s (r ∷ rs) ok = omega only ((increase s r ok.0).1, used (apply s r) rs ok.1)
+
+vacant : (t : Table) (n : ℕ) → Empty t → n ≤ length t → table_bytes t n ≡ 0
+unfolding table_bytes
+vacant t zero initial bound = refl
+vacant t (suc b) initial bound =
+    let inside : b < length t = omega only bound in
+    let none = initial.1 b (get_or t b []) (get_elem?-eq-get_or t [] inside) in
+    grind only (vacant t b initial (omega only bound), (length-eq-zero_iff (get_or t b [])).0 none)
+
+pub from_source : (initial t : Table) (floor at : ℕ) (bytes : List ℕ) →
+    Empty initial → Run 16 (start initial 0) bytes (start t floor) →
+    live_bytes t at (length t) ≤ length bytes
+from_source initial t floor at bytes fresh run =
+    let prior = vacant initial (length initial) fresh (omega) in
+    let cost = used (start initial 0) run.changes run.accepted in
+    grind only (prior, cost, run.effect, run.exact, stream_length 16 run.changes,
+        smaller t at (length t))
+
+-- The publication witness identifies the actual bytes of each successful
+-- stage's writes, before the frontier and readback and atomic rename.
+
+pub record Published (p : split-Plan) (child : ℕ) (image : Table) (bytes : List ℕ) : Type 0 where
+    pub dir : ℕ
+    pub fd : ℕ
+    pub initial : Table
+    pub tag : List ℕ
+    pub staged : journal-Journal
+    pub before : List Exchange
+    pub after : List Exchange
+    pub result : SplitOff dir fd p.count child p.at tag initial image staged before after
+    pub content : bytes ≡ emitted result.1.3.1.calls
+
+pub file : (p : split-Plan) (child : ℕ) (image : Table) (bytes : List ℕ) →
+    (done : Published p child image bytes) → 0 < p.at →
+    (length bytes ≡ done.staged.synced) × (length bytes ≡ 44 + table_bytes image (length image))
+file p child image bytes done stamped =
+    let ready = done.result.1 in
+    let log = ready.3 in
+    let exact : length bytes ≡ done.staged.synced =
+        grind only (done.content, log.1.content, log.3, ready.0.0, length-append) in
+    (exact, grind only (exact, log.4, ready.1, ready.2, stamped))
+
+abbrev pub Files : split-Plan → (ℕ → Table) → (ℕ → List ℕ) → ℕ → Type 0
+Files p images files k = (j : ℕ) → j < k → Published p (p.first + j) (images j) (files j)
+
+abbrev pub footprint : (ℕ → List ℕ) → ℕ → ℕ
+footprint files k = sum (λ j. length (files j)) k
+
+headers : (p : split-Plan) (t : Table) (ids : List (List ℕ)) (images : ℕ → Table)
+    (files : ℕ → List ℕ) (k : ℕ) →
+    0 < p.at → Images p t ids images k → Files p images files k →
+    footprint files k ≡ 44 * k + family images k (length t)
+headers p t ids images files zero positive valid done = refl
+headers p t ids images files (suc k) positive valid done =
+    let prior = headers p t ids images files k positive (λ j inside. valid j (omega only inside))
+        (λ j inside. done j (omega only inside)) in
+    let last = file p (p.first + k) (images k) (files k) (done k (omega)) positive in
+    grind only (prior, last.1, (valid k (omega)).0)
+
+pub budget : (p : split-Plan) (k : ℕ) (t : Table) (ids : List (List ℕ))
+    (images : ℕ → Table) (files : ℕ → List ℕ) →
+    Expansion p k → length t ≡ 4096 → Sound t → length ids ≡ length t → Planned p t ids →
+    Images p t ids images k → Files p images files k →
+    (footprint files k ≡ 44 * k + live_bytes t p.at (length t))
+    × (footprint files k ≤ 44 * k + 303824896)
+    × ((initial : Table) (floor : ℕ) (body : List ℕ) →
+        Empty initial → Run 16 (start initial 0) body (start t floor) →
+        footprint files k ≤ 44 * k + length body)
+budget p k t ids images files valid shape sound count planned output done =
+    let rows = payload p k t ids images (length t) valid sound count planned output (omega) in
+    let total_bytes = headers p t ids images files k valid.7 output done in
+    (omega only (rows.0, total_bytes), omega only (rows.1, total_bytes, shape),
+     λ initial floor body fresh run.
+        omega only (total_bytes, rows.0, from_source initial t floor p.at body fresh run))

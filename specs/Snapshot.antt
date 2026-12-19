@@ -26,6 +26,27 @@ from std.Logic use inr, inl, ◌⊎◌, ◌≢◌
 abbrev pub record_at : (b i : ℕ) → cache-Entry → Mutation
 record_at b i e = record { cell = b * 16 + i; key = e.key; value = e.value; deadline = e.deadline }
 
+-- Snapshot bytes include the physical record header even for empty
+-- keys and values. Packing uses Codec.exact_width at the actual offset.
+abbrev pub entry_bytes : cache-Entry → ℕ
+entry_bytes e = width (record_at 0 0 e)
+
+abbrev pub row_bytes : List cache-Entry → ℕ
+row_bytes [] = 0
+row_bytes (e ∷ es) = entry_bytes e + row_bytes es
+
+pub added : (es : List cache-Entry) (e : cache-Entry) → row_bytes (es ++ [ e ]) ≡ row_bytes es + entry_bytes e
+added [] e = omega
+added (x ∷ xs) e = omega only (added xs e)
+
+-- Keep a complete 4096-row prefix opaque in generated caller goals.
+unfoldable pub table_bytes : Table → ℕ → ℕ
+table_bytes t zero = 0
+table_bytes t (suc b) = table_bytes t b + row_bytes (get_or t b [])
+
+abbrev pub preamble : ℕ → ℕ
+preamble floor = cond (ltb 0 floor) 44 16
+
 abbrev pub Ready : ℕ → List cache-Entry → Type 0
 Ready b es = (b < 4096) × (length es ≤ 16)
     × ((i : ℕ) (e : cache-Entry) → get_elem? es i ≡ Some e → Resident b e × (0 < e.deadline))
@@ -36,6 +57,7 @@ pub record Packed (b : ℕ) (es : List cache-Entry) (j k : journal-Journal) : Ty
     pub clock : k.floor ≡ j.floor
     pub bytes : List ℕ
     pub exact : k.pending ≡ j.pending ++ bytes
+    pub count : length bytes ≡ row_bytes es
     pub bound : length k.pending ≤ length j.pending + 4636 * length es
     pub run : (t : Table) → b < length t → get_elem? t b ≡ Some [] →
         Run (end j) (start t j.floor) bytes (start (set t b es) k.floor)
@@ -43,7 +65,7 @@ pub record Packed (b : ℕ) (es : List cache-Entry) (j k : journal-Journal) : Ty
 pub zero_cells : (b : ℕ) (j : journal-Journal) → Packed b [] j j
 zero_cells b j = record {
     target = (refl, refl, refl, refl, refl);
-    offset = refl; clock = refl; bytes = []; exact = sym (append-nil j.pending); bound = omega;
+    offset = refl; clock = refl; bytes = []; exact = sym (append-nil j.pending); count = refl; bound = omega;
     run = λ t inside found. grind only (found, get_elem?-eq-get_or t [] inside,
         set-get_or t b [], empty (end j) (start t j.floor))
 }
@@ -86,6 +108,7 @@ push es b i e j k m ready found prev offset clock target exact legal =
         offset = grind only (offset, prev.offset); clock = grind only (clock, prev.clock);
         bytes = prev.bytes ++ change;
         exact = grind only (exact, prev.exact, append_assoc);
+        count = grind only (next, added old e, prev.count, length-append, exact_width (end k) r);
         bound = grind only (next, exact, prev.bound, length-append, exact_width (end k) r, legal.2, legal.3);
         run = λ t inside vacant.
             let mid = start (set t b old) k.floor in
@@ -217,6 +240,11 @@ Reset j =
     (j.synced ≡ 16) × (j.floor ≤ 9223372036854775807)
     × (j.pending ≡ cond (ltb 0 j.floor) (encoded 16 (stamp j.floor)) [])
 
+pub fresh_size : (j : journal-Journal) (t : Table) → Reset j →
+    end j ≡ preamble j.floor + table_bytes t 0
+unfolding table_bytes
+fresh_size j t reset = grind only (reset.0, reset.2, exact_width 16 (stamp j.floor))
+
 pub fresh : (j : journal-Journal) (t : Table) → Reset j → Aligned t 0 [] j
 fresh j t reset initial unused =
     let first = clock initial 16 0 j.floor (ltb 0 j.floor)
@@ -231,15 +259,21 @@ pub record Checkpoint (fd : ℕ) (tag : List ℕ) (t : Table) (b : ℕ) (j : jou
     pub stable : List ℕ
     pub written : Written fd before log (tag ++ stable)
     pub aligned : Aligned t b stable j
+    pub offset : j.synced ≡ 16 + length stable
+    pub count : end j ≡ preamble j.floor + table_bytes t b
 
 pub packed : (fd : ℕ) (tag : List ℕ) (t : Table) (b : ℕ) (j k : journal-Journal)
     (before log : List Exchange) (es : List cache-Entry) → length t ≡ 4096 →
     get_elem? t b ≡ Some es → Checkpoint fd tag t b j before log → Packed b es j k →
     Checkpoint fd tag t (b + 1) k before log
+unfolding table_bytes
 packed fd tag t b j k before log es shape found prefix row =
     record {
         stable = prefix.stable; written = prefix.written;
-        aligned = aligned_next t b es prefix.stable j k shape found prefix.aligned row
+        aligned = aligned_next t b es prefix.stable j k shape found prefix.aligned row;
+        offset = grind only (row.offset, prefix.offset);
+        count = grind only (row.offset, row.clock, row.exact, row.count, length-append, prefix.count,
+            get_elem?-eq-get_or t [] (at_bound t b found), found)
     }
 
 pub flushed : (fd : ℕ) (tag : List ℕ) (t : Table) (b : ℕ) (j k : journal-Journal)
@@ -252,19 +286,24 @@ flushed fd tag t b j k before mid after prefix offset cleared same drain =
         stable = prefix.stable ++ j.pending;
         written = grind only (out, append_assoc tag prefix.stable j.pending);
         aligned = λ initial empty. publish initial prefix.stable (partial initial t b) j k
-            (prefix.aligned initial empty) offset cleared same
+            (prefix.aligned initial empty) offset cleared same;
+        offset = grind only (offset, prefix.offset, length-append);
+        count = grind only (offset, cleared, same, prefix.count)
     }
 
 abbrev pub ImageLog : ℕ → List ℕ → Table → journal-Journal → List Exchange → List Exchange → Type 0
 ImageLog fd tag t j before after =
     (stable : List ℕ) × Written fd before after (tag ++ stable)
     × ((initial : Table) → Empty initial → Stored initial stable t j)
+    × (j.synced ≡ 16 + length stable)
+    × (end j ≡ preamble j.floor + table_bytes t (length t))
 
 pub finish : (fd : ℕ) (tag : List ℕ) (t : Table) (j : journal-Journal)
     (n : ℕ) (before after : List Exchange) → length t ≡ n → n ≡ 4096 →
     Checkpoint fd tag t n j before after → ImageLog fd tag t j before after
 finish fd tag t j n before after shape bound prefix =
-    (prefix.stable, prefix.written, λ initial empty.
+    (prefix.stable, prefix.written, (λ initial empty.
         let gone = drop_of_length-le initial {i = n} (omega only (empty.0, bound)) in
         let complete : partial initial t n ≡ t = grind only (gone, shape, take-length t, append-nil t) in
-        grind only (complete, prefix.aligned initial empty))
+        grind only (complete, prefix.aligned initial empty)),
+        prefix.offset, grind only (prefix.count, shape))

@@ -143,6 +143,11 @@ class Split(unittest.TestCase):
                         answer = values.get(key) if owner == i else moved(slot(key), base + owner)
                         self.assertEqual(c.command("GET", key), answer)
         self.assertEqual(seen, values)
+        total = sum((child / "ratdis.wal").stat().st_size for child in children)
+        headers = 44 * len(children)
+        payload = sum(28 + len(k) + len(v) for k, v in values.items())
+        self.assertEqual(total, headers + payload)
+        self.assertLessEqual(total, headers + min(self.wal.stat().st_size - 16, 303824896))
 
     def test_expand_past_byte_boundary_and_to_last_redis_slot(self):
         keys = slot_keys()

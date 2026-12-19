@@ -95,7 +95,35 @@ can require such a combination and is outside the command's scope.
 The splitter holds one source, its route table, one child image and one
 readback table. Directory identities grow with the actual number of
 destinations. A wider split still takes longer. Each child scans the
-source rows and incurs its own file and directory syncs.
+source rows and incurs its own file and directory syncs. In a
+[checked 97-owner run](../bench/README.md#a-checked-97-owner-run), the
+65,536 entries filled every source bucket. The new owners served all
+those entries. They also accepted all 196,608 previously refused keys.
+
+### Space for an offline split
+
+Let W be the byte length of a clean, replayable standalone journal,
+including its 16-byte signature. For k children the [footprint theorem](../specs/Footprint.antt)
+computes the total logical length of all successful output WALs.
+
+```text
+44 × k + Σ(28 + key bytes + value bytes) over entries live at the cut
+    ≤ 44 × k + min(W − 16, 303824896)
+```
+
+The 44 bytes cover one new signature and clock. The remaining term
+counts each retained entry once even when all entries choose one child.
+The proof follows the bytes emitted by [the snapshot writer](../specs/Snapshot.antt)
+and the exact widths of its encoded records. Replaying a source record
+adds at most that record's own width to the table. The second bound
+comes from 4,096 buckets of at most 16 entries with at most 4,636 bytes
+per record. For example, a 10 MiB source and three children require at
+most 10,485,876 bytes of additional logical WAL contents.
+
+Use this bound separately for each source. Avoid dividing it evenly
+across volumes. A single child can receive every retained entry.
+[Reserve additional space](operations.md#splitting-a-durable-owner) for
+physical allocation, restart copies, writes and the fenced source.
 
 ## Losing part of the cluster
 
