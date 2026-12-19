@@ -162,6 +162,13 @@ the accepted position in the ordered voter history. `committed` combines
 the three checks with the sender's quorum test to prove that a majority
 published the advanced position in those histories.
 
+[ConfirmedTurn.released](../specs/ConfirmedTurn.antt) starts from a
+successful replicated `net::turn`. It selects that turn's authorization
+boundary and derives both the published position and the exact send
+request for every queued client reply. The reply at index k occupies
+system call k after that boundary. A send request can still return a short
+count or an error, so the cursor proof handles its outcome separately.
+
 The position consists of a term, generation and byte offset. The proof
 requires complete histories and correct transport associations as above.
 Preserving the contents of an entire prefix across elections additionally

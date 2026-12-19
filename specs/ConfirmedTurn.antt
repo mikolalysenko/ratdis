@@ -1,0 +1,55 @@
+-- A successful replicated turn publishes the exact staged end at a
+-- majority before issuing the client sends. This theorem also covers
+-- groups with no writes. Each call index is relative to that barrier.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use journal-Journal, quorum-Owner, delivery-Reply
+from Rattle.ratdis.specs.AppendLink use Links, committed
+from Rattle.ratdis.specs.Confirm use advanced
+from Rattle.ratdis.specs.Consensus use Voter, Published
+from Rattle.ratdis.specs.Election use position
+from Rattle.ratdis.specs.Emit use Ticket
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Finish use CompletedGroup
+from Rattle.ratdis.specs.Group use Log, Peers, State
+from Rattle.ratdis.specs.Observation use completed
+from Rattle.ratdis.specs.Phase use Authorized, PublishedAt
+from Rattle.ratdis.specs.Receipt use Requested
+from Rattle.ratdis.specs.VoterStep use History, recorded
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use Some, Option
+from RattleIntegers.Integer use ℤ
+from native.List use length, get_elem?, get_or
+from std.Bool use true
+from std.List use List
+from std.Path use ◌≡◌, subst
+
+abbrev pub issued : (log : Option journal-Journal) (j : journal-Journal)
+    (owner : quorum-Owner) (before ready : Log) →
+    log ≡ Some j → j.leader ≡ Some owner → Authorized log before ready →
+    PublishedAt j (Some owner) before ready
+issued log j owner before ready active replicated released =
+    let disk = subst (λ mode. Authorized mode before ready) active released in
+    subst (λ leader. PublishedAt j leader before ready) replicated disk.2
+
+pub released : (h : Voter → History) (ep now : ℕ) (initial : State)
+    (events : List ℕ) (n : ℕ) (masks : List ℕ) (final : command-Store)
+    (peers : Peers) (positions : List ℕ) (results : List ℤ) (after : Log)
+    (space : length initial.actions ≡ 64) (bound : n ≤ 64)
+    (done : CompletedGroup ep now initial events n masks final peers positions results after true)
+    (j : journal-Journal) (owner : quorum-Owner)
+    (active : done.2.1.journal ≡ Some j) (replicated : j.leader ≡ Some owner) →
+    let r = completed ep now initial events n masks final peers positions results after space bound done in
+    let p = issued done.2.1.journal j owner done.2.0 r.0 active replicated r.2 in
+    Links h owner.peers owner.point j.pending p.0 r.0 p.4 p.5 →
+    Published (recorded h) (position (advanced owner.point j.pending))
+    × (owner.point.bytes ≡ j.synced)
+    × (length after ≡ length r.0 + length r.1)
+    × ((k : ℕ) (reply : delivery-Reply) → get_elem? r.1 k ≡ Some reply →
+        (i : ℕ) × (i < n)
+        × Ticket done.0 final.topology.slots (get_or events i 0) (get_or done.1 i 0) (Some reply)
+        × (call : Exchange) × (get_elem? after (length r.0 + k) ≡ Some call) × Requested reply call)
+released h ep now initial events n masks final peers positions results after space bound done
+        j owner active replicated links =
+    let r = completed ep now initial events n masks final peers positions results after space bound done in
+    let p = issued done.2.1.journal j owner done.2.0 r.0 active replicated r.2 in
+    (committed h j owner done.2.0 r.0 p links, p.2, r.3, r.6)
