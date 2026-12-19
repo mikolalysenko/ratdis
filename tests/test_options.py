@@ -68,6 +68,30 @@ class SetOptions(unittest.TestCase):
                                 self.assertAlmostEqual(actual, expected, delta=10000,
                                                        msg=(initial, cmds[i + 1]))
 
+    def test_short_dispatch_accepts_only_complete_ascii_names(self):
+        # All 256 byte choices at each position. A packed equality must
+        # never accept a control or high-bit character as an ASCII letter.
+        cases = []
+        for word in (b"GET", b"SET", b"DEL"):
+            for i in range(3):
+                cases.extend(word[:i] + bytes([v]) + word[i + 1:] for v in range(256))
+            cases.extend(bytes(letters) for letters in itertools.product(*zip(word, word.lower())))
+            cases.extend((word[:1], word[:2], word + b"\0", word + b"\xff"))
+        key = b"short\x00key"
+        with server() as (port, _), Client(port) as c:
+            for start in range(0, len(cases), 64):
+                commands, want = [], []
+                for name in cases[start:start + 64]:
+                    normalized = name.upper()
+                    args = (name, key, "new") if normalized == b"SET" else (name, key)
+                    commands.extend((("SET", key, "old"), args, ("GET", key)))
+                    value, after = {b"GET": (b"old", b"old"), b"SET": (b"OK", b"new"),
+                                    b"DEL": (1, None)}.get(normalized, (Error(b"ERR unknown command"), b"old"))
+                    want.extend((b"OK", value, after))
+                for expected, actual, cmd in zip(want, c.pipeline(commands), commands, strict=True):
+                    self.assertIs(type(actual), type(expected), cmd)
+                    self.assertEqual(actual, expected, cmd)
+
     def test_full_option_word_required(self):
         # A Redis keyword has no embedded NUL. Never silently truncate a
         # token and execute an unexpected write, even if a C client would.

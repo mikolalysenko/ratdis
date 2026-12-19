@@ -127,7 +127,7 @@ fn digits(bytes: &[u8], start: usize) -> Option<(usize, usize)>
     Some((end + 2, n))
 }
 
-#[inline]
+#[inline(always)]
 #[total]
 fn payload(bytes: &[u8], start: usize) -> Option<(&[u8], usize)>
     ensures {

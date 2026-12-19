@@ -16,6 +16,8 @@ pub mod Routing
 pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
 pub mod Options
 pub from Options use plain_flags, set_token, scanned_options, set_tail, SetOptions
+pub mod Short
+pub from Short use Codes
 pub mod Dispatch
 pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, Command, Handled
 pub mod Copy

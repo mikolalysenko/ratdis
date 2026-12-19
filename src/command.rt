@@ -138,6 +138,17 @@ enum Plan<'a> {
     Data(Action<'a>),
 }
 
+// Loading exactly three bytes keeps short or binary command names safe.
+// The case bit is ignored only when comparing to known ASCII letters.
+#[inline(always)]
+#[total]
+fn short(name: &[u8]) -> u32
+    ensures { specs.Codes name.now result }
+{
+    if name.len() != 3 { return 0; }
+    u32::from_le_bytes([name[0], name[1], name[2], 0]) | 0x202020
+}
+
 #[total]
 fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     requires time { now ≤ 9223372036854775807 }
@@ -168,9 +179,10 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     let args = &request.args;
     let count = request.count;
     let name = args[0];
-    let get = word(name, b"GET");
-    let set = !get && word(name, b"SET");
-    let del = !get && !set && word(name, b"DEL");
+    let code = short(name);
+    let get = code == 0x746567;
+    let set = code == 0x746573;
+    let del = code == 0x6c6564;
     if !get && !set && !del {
         let Some((view, delete, wrong)) = extra(name) else { return Plan::Control; };
         if count != 2 { return Plan::Reply(wrong); }

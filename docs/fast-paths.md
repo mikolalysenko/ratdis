@@ -106,6 +106,28 @@ try each fragment boundary, corrupt individual markers and exercise the
 compare raw RESP2 and RESP3 reply bytes around each decimal width boundary
 and check that a bad length prevents the next pipelined write.
 
+## Command dispatch
+
+A single frame lives for the duration of one pipeline. On success the
+[parser](../src/resp.rt) writes the entire frame, including all borrowed
+argument slices. An incomplete or malformed request must leave the previous
+frame intact. Only success can reach dispatch. A short request following a
+seven-argument SET cannot inherit any old options.
+
+[Dispatch](../src/command.rt) packs exactly three bytes into a little-endian
+word and sets the three ASCII case bits once for GET, SET and DEL. The
+[proof](../specs/Short.antt) covers arbitrary input bytes. Setting bit 5
+would collapse other pairs of characters, so this trick only compares to
+known ASCII letters. At each position the two possible matches are the
+uppercase and lowercase spelling. Other lengths take the ordinary path.
+[Socket checks](../tests/test_options.py) try every byte in each position
+and check the key after every reply.
+
+[Execution](../src/kv.rt) borrows the original action unless it has to
+resolve an existence condition or copy an existing deadline. Both paths
+use the same response, mutation and journal contracts. Inlining the probe
+and length reader is a compiler hint.
+
 ## Inspecting a build
 
 The compiler is free to choose a different instruction sequence in another

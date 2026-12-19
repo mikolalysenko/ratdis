@@ -159,8 +159,12 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
     entries.adjust(now);
     let mask = entries.mask(tag, now);
     let (i, hit) = policy::probe(entries.rows(), request.key, now, mask);
-    let chosen = decide(request, entries.rows(), i, hit, now);
-    let q = &chosen;
+    // Plain accesses, including SET GET, use the original borrowed action.
+    let chosen;
+    let q = if request.flags.nx || request.flags.xx || request.flags.keep {
+        chosen = decide(request, entries.rows(), i, hit, now);
+        &chosen
+    } else { request };
     let set = q.deadline != 0;
     if set && i == WAYS {
         out.extend_from_slice(b"-OOM bucket full\r\n");
