@@ -129,6 +129,14 @@ group. The event loop decodes both low bytes of each token, so client slot
 both identities, rapid reuse, low process limits and an active reduction of
 the limit beneath the process's open descriptor count.
 
+The [full connection check](../tests/full_connections.py) holds 16,384
+sessions, checks an excess connection is refused, and replaces 4,096
+sessions with unfinished writes. On [this build](evidence/3d45a7a-connections.json)
+the test saw 20,480 distinct IDs and checked 65,536 replies per round,
+including the four-command pipelines after replacement. The server's peak
+resident set was 202,660 KiB. This run used short keys and responses with
+an almost empty cache. It excludes client and kernel memory.
+
 Size memory for the cache, the current journal group and per-connection
 buffers. At 16,384 sessions, 8 KiB input and the initial 16 KiB output
 capacity per peer already reserve 384 MiB. The logical input and private

@@ -69,8 +69,8 @@ def main():
         "durable": ["--durable"],
     }
     for label, switches in cases.items():
-        # Keep the reference workloads explicit, including depth one and sync.
-        for name in (["baseline", "redis"] if label in ("mixed", "depth1", "durable") else ["baseline"]):
+        # Run the same trace and reply checks against both references.
+        for name in ("baseline", "redis"):
             reference = [opts.baseline, "--baseline"] if name == "baseline" else [opts.redis]
             repeats = {"durable": 8, "depth1": 1}.get(label, 16)
             args = ["--trials", 6, "--repeats", repeats]

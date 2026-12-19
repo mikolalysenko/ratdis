@@ -7,7 +7,8 @@ from Rattle.ratdis.specs.Replay use CanRead
 from Rattle.ratdis.specs.Read use Retains
 from Rattle.ratdis.specs.Emit use TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
-from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given
+from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given, net-pool-given
+from Rattle.ratdis.specs.Pool use Built
 from Rattle.ratdis.specs.Sweep use Swept
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
@@ -302,6 +303,12 @@ net-gather-io generics = record {
     × Recorded now.args.store.old now.store.old;
 }
 
+abbrev pub net-pool {𝓁} : net-pool-given {𝓁, _}
+net-pool = record {
+  loop-i = λ now. (now.i ≤ now.cap) × Built now.cap now.i now.peers now.free;
+  loop-i-measure = λ now. now.cap - now.i;
+}
+
 abbrev pub net-reclaim {𝓁} : net-reclaim-given {𝓁, _}
 net-reclaim = record {
   loop-i = λ now. (now.i ≤ length now.args.peers.old)
@@ -312,7 +319,6 @@ net-reclaim = record {
 abbrev pub net-serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → net-serve-given {𝓁, _} generics
 net-serve generics = record {
-  loop-i = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-n = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j-2 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;

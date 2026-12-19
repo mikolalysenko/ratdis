@@ -1,6 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.specs.Pool use popped
+from Rattle.ratdis.crate.needs use net-activate-returns-then-next_id-truncating_cast-clause-change-goal,
+    net-activate-returns-clause-change-goal
 from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
 from Rattle.ratdis.specs.Multiplex use Register
 from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag
@@ -1660,3 +1663,29 @@ startup-open-io-returns-in_err-floor known =
         a.cache.old.buckets known.io.old known.inspect-end.io known.scan-floor.io
         (grind only (known.inspect-end.ensures.io, known.in_ok-end.is))
         (grind only (known.scan-floor.ensures.io, known.in_err-floor.is)) }
+
+pub net-activate-returns-then-next_id-truncating_cast-clause-change {𝓁} :
+    net-activate-returns-then-next_id-truncating_cast-clause-change-goal {𝓁}
+net-activate-returns-then-next_id-truncating_cast-clause-change known =
+    let pop = known.pop-i.ensures in
+    let original = popped known.args.free.old known.borrow-pop.new known.in-Some.field-0
+        (sym pop.last ∙ known.in-Some.is) pop.rest in
+    inl (known.end-next_id, known.end-peers, known.push.ensures.value ∙ sym original)
+
+pub net-activate-returns-clause-change {𝓁} : net-activate-returns-clause-change-goal {𝓁}
+net-activate-returns-clause-change known =
+    let pop = known.pop-i.ensures in
+    let i = known.in-Some.field-0 in
+    let original = popped known.args.free.old known.borrow-pop.new i
+        (sym pop.last ∙ known.in-Some.is) pop.rest in
+    elim known.after-if-is_ok.branch [
+        inl opened ↦
+            let p = opened.new.result in
+            inr (i, p.fd, p, known.end-next_id ∙ opened.next_id-is,
+                grind only (original, opened.end-free),
+                grind only (known.element-peers.is, known.is_some.ensures.value, known.if-is_some.is),
+                known.end-peers ∙ opened.peers-is, grind only opened.new.ensures.fresh)
+      | inr failed ↦
+            inl (known.end-next_id ∙ failed.next_id-is, known.end-peers ∙ failed.peers-is,
+                failed.push-else-is_ok.ensures.value ∙ sym original)
+    ]

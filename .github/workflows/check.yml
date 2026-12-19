@@ -29,7 +29,7 @@ permissions:
 jobs:
   prove:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,10 +198,11 @@ jobs:
         with:
           name: ratdis-checked
           path: build
-      - name: Check the maximum snapshot and log on the checked executable
+      - name: Check full connection occupancy, snapshot and log on the checked executable
         run: |
           (cd build && tar xzf ratdis-linux-x86_64.tar.gz ratdis SHA256SUMS && sha256sum -c SHA256SUMS)
           export RATDIS="$PWD/build/ratdis"
+          python3 -B tests/full_connections.py
           python3 -B tests/full_table.py "$RUNNER_TEMP"
           python3 -B tests/full_group.py "$RUNNER_TEMP"
           # This checks size arithmetic and recovery. Device faults have a separate harness.

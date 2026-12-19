@@ -1,0 +1,1 @@
+{"sha256": "dd5410ed974717ce7cc8287af0c0f25ea4796f2c0370acdce271b5eea584668c", "clients": 16384, "replaced": 4096, "distinct_ids": 20480, "outstanding_pipeline_commands": 65536, "checked_rounds": 5, "owner_peak_rss_kib": 202660, "admission_seconds": 8.924, "elapsed_seconds": 14.31}

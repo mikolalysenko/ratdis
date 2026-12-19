@@ -67,7 +67,7 @@ Inventory ps free =
         (get_elem? ps i ≡ Some None)
         × ((k : ℕ) → get_elem? free k ≡ Some i → k ≡ j))
 
-insertion : (xs : List ℕ) (last j i : ℕ) → get_elem? (xs ++ [ last ]) j ≡ Some i →
+pub insertion : (xs : List ℕ) (last j i : ℕ) → get_elem? (xs ++ [ last ]) j ≡ Some i →
     (get_elem? xs j ≡ Some i) ⊎ ((j ≡ length xs) × (i ≡ last))
 insertion xs last j i found =
     let inside = at_bound (xs ++ [ last ]) j found in

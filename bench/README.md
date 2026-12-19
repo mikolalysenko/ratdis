@@ -226,7 +226,9 @@ python3 -B bench/suite.py ./new/ratdis ./old/ratdis ./redis-server ./results
 cores when Linux exposes them. It writes per-trial JSONL into a new directory
 and prints summaries. The matrix covers reads, writes, misses, occupancy,
 leases, skew, a depth-one pipeline, durability, slot queries and recovery.
-Redis is included for the primary mixed workload, depth one and durability.
+Every single-owner case pairs the candidate with Redis and with the earlier
+checked Ratdis executable. Slot and recovery comparisons use only the two
+Ratdis builds.
 Use `--smoke` to exercise the harness with short traces.
 
 The optional `measure_server` input of the [check workflow](../.github/workflows/check.yml)
