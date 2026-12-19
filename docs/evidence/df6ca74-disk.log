@@ -1,0 +1,68 @@
+ratdis: OK
+ratdis_revision=df6ca7495d277e39934e62b98fe52ca7a7c41712
+linux-image-6.12.113+deb13-cloud-amd64_6.12.113-1_amd64.deb: OK
+busybox-static_1.37.0-6+b9_amd64.deb: OK
+server 160fa25e1c15da6f236bad2408697c1cbeea4d959f42090b1b4a5f8a655ee8e7
+device rejected write offset=8462336 length=4096
+NO_DEPENDENT_REPLY writes=14 flushes=11 errors=1
+old RECOVERY_OK writes=35 flushes=25 errors=1
+device rejected a flush after the write
+NO_DEPENDENT_REPLY writes=16 flushes=11 errors=1
+old RECOVERY_OK writes=39 flushes=26 errors=1
+AFTER_ACK writes=17 flushes=13 errors=0
+new RECOVERY_OK writes=36 flushes=25 errors=0
+cut 0 at before write, SHA256 0eb8b96303a4052a62ba7b08a6ca460cc2afb5edd87282f8bac2972c0962eed0
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 1 at flush, SHA256 fc1fccfdf2429d91817ad634c1a4dc7715336669f9f23cd82dac9d6476757aba
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 2 at flush, SHA256 1f7f60a638cd3b54f4a3e1131c6449b2355bfe331ae613a66dca855f108b292a
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 3 at flush, SHA256 18eb6b782fc36ed8fda96acfbd0ffb6c0c6037de561dd32bfc8b688e022bd289
+old RECOVERY_OK writes=20 flushes=12 errors=0
+cut 4 at flush, SHA256 0dc0a09d3481f7d292bdb1a09cc24a501d827d4eddedd6083e0f82a8bae1ffc1
+new RECOVERY_OK writes=19 flushes=12 errors=0
+quorum server 160fa25e1c15da6f236bad2408697c1cbeea4d959f42090b1b4a5f8a655ee8e7
+fault=write
+node 1 VOTER_UP 1
+node 0 VOTER_UP 0
+owner clock difference 10800s
+node 0 FIRST_ACK_AND_EXPIRY
+node 0 powered off, 25 flushes, 0 errors
+node 2 VOTER_UP 2
+node 1 SECOND_ACK
+device rejected write offset=8482816 length=4096
+node 1 NO_QUORUM_REPLY
+node 2 VOTER_RETIRED
+voter storage marked
+node 2 powered off, 19 flushes, 1 errors
+node 1 powered off, 41 flushes, 0 errors
+node 0 VOTER_UP 0
+node 2 VOTER_UP 2
+recovery fence marker
+node 2 LAST_ACK_RECOVERED
+node 2 ISOLATED_OWNER_STOPPED
+node 2 powered off, 45 flushes, 1 errors
+node 0 powered off, 41 flushes, 0 errors
+QUORUM_OK fault=write forwarded=144 dropped=11
+fault=flush
+node 1 VOTER_UP 1
+node 0 VOTER_UP 0
+owner clock difference 10800s
+node 0 FIRST_ACK_AND_EXPIRY
+node 0 powered off, 25 flushes, 0 errors
+node 2 VOTER_UP 2
+node 1 SECOND_ACK
+device rejected a flush after the write
+node 1 NO_QUORUM_REPLY
+node 2 VOTER_RETIRED
+voter storage read-only
+node 2 powered off, 19 flushes, 1 errors
+node 1 powered off, 41 flushes, 0 errors
+node 0 VOTER_UP 0
+node 2 VOTER_UP 2
+recovery fence external
+node 2 LAST_ACK_RECOVERED
+node 2 ISOLATED_OWNER_STOPPED
+node 2 powered off, 46 flushes, 1 errors
+node 0 powered off, 41 flushes, 0 errors
+QUORUM_OK fault=flush forwarded=146 dropped=11

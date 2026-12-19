@@ -104,7 +104,11 @@ fn create(dir: &Directory, id: Identity, source: Option<&mut Voter>) -> io::Resu
 
 impl Voter {
     #[unconfined]
-    fn open(dir: Directory, id: Identity, offline: bool, recover: bool) -> io::Result<Self> {
+    fn open(dir: Directory, id: Identity, offline: bool, recover: bool) -> io::Result<Self>
+        ensures ready {
+            elim result [ Ok v ↦ (v.id ≡ id) × specs.Voting v | Err _ ↦ ⊤ ]
+        }
+    {
         if frontier::standalone(&dir)? || crate::quorum::present(&dir)? {
             return Err(rpc::invalid());
         }
@@ -143,6 +147,13 @@ impl Voter {
     // here stops the voter, and the next start validates the same prefix.
     #[unconfined]
     fn reload(&mut self) -> io::Result<()>
+        ensures ready {
+            elim result [
+                Ok _ ↦ (length self.new.cache.buckets ≡ 4096) × specs.Sound self.new.cache.buckets
+              | Err _ ↦ ⊤
+            ]
+        }
+        ensures spare { length self.new.buffer ≡ length self.old.buffer }
         ensures vote { specs.SameVote self.old self.new }
     {
         self.cache = Cache::new();
@@ -170,6 +181,7 @@ impl Voter {
             × (next ≤ self.old.promise + 1048576)
         }
         ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+        ensures spare { length self.new.buffer ≡ length self.old.buffer }
         ensures stable {
             (self.new.id ≡ self.old.id) × (self.new.point ≡ self.old.point)
             × (self.new.cache ≡ self.old.cache) × (self.new.floor ≡ self.old.floor)
@@ -187,6 +199,12 @@ impl Voter {
 
     #[unconfined]
     fn grant(&mut self, peer: &mut TcpStream, next: u64) -> io::Result<bool>
+        ensures ready {
+            specs.Voting self.old → elim result [
+                Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures vote {
             elim result [
                 Ok keep ↦ ((keep ≡ false) × specs.SameVote self.old self.new)
@@ -212,6 +230,12 @@ impl Voter {
 
     #[unconfined]
     fn send_file(&mut self, peer: &mut TcpStream) -> io::Result<bool>
+        ensures ready {
+            specs.Voting self.old → elim result [
+                Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures vote { specs.SameVote self.old self.new }
     {
         self.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
@@ -227,6 +251,12 @@ impl Voter {
 
     #[unconfined]
     fn install(&mut self, peer: &mut TcpStream, next: Position) -> io::Result<u8>
+        ensures ready {
+            specs.Voting self.old → elim result [
+                Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures vote {
             elim result [
                 Ok status ↦
@@ -286,6 +316,12 @@ impl Voter {
     // immediately following request, while its promised parent is current.
     #[unconfined]
     fn promote(&mut self, peer: &mut TcpStream, offered: Option<Message>, req: Message) -> io::Result<bool>
+        ensures ready {
+            specs.Voting self.old → elim result [
+                Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures adopted {
             elim result [
                 Ok sent ↦ (self.new.promise ≡ self.old.promise) × (self.new.id ≡ self.old.id)
@@ -325,6 +361,10 @@ impl Voter {
     #[unconfined]
     fn append(&mut self, peer: u32, file: u32, request: Message) -> u8
         ensures status { result ≤ 4 }
+        ensures spare { length self.new.buffer ≡ length self.old.buffer }
+        ensures ready {
+            specs.Voting self.old → result ≢ 1 → specs.Voting self.new
+        }
         ensures member { (self.new.id ≡ self.old.id) × (self.new.promise ≡ self.old.promise) }
         ensures position {
             (result < 3 → self.new.point ≡ self.old.point)
@@ -352,6 +392,12 @@ impl Voter {
 
     #[unconfined]
     fn accept(&mut self, peer: &mut TcpStream, request: Message) -> io::Result<bool>
+        ensures ready {
+            specs.Voting self.old → elim result [
+                Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures vote {
             elim result [
                 Ok keep ↦ ((keep ≡ false) × specs.SameVote self.old self.new)
@@ -382,6 +428,12 @@ impl Voter {
     // loop and retires the voter before any dependent response can be sent.
     #[unconfined]
     fn handle(&mut self, connection: &mut Connection, req: Message) -> io::Result<bool>
+        ensures ready {
+            specs.Voting self.old → elim result [
+                Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures vote {
             elim result [ Ok keep ↦ specs.Voted self.old self.new req keep | Err _ ↦ ⊤ ]
         }
@@ -440,6 +492,12 @@ impl Voter {
 
     #[unconfined]
     fn process(&mut self, peer: &mut TcpStream, req: Message) -> io::Result<bool>
+        ensures ready {
+            specs.Voting self.old → elim result [
+                Ok _ ↦ (self.new.id ≡ self.old.id) × specs.Voting self.new
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures vote {
             elim result [ Ok keep ↦ specs.Voted self.old self.new req keep | Err _ ↦ ⊤ ]
         }
@@ -486,14 +544,18 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
         return Err(ErrorKind::Other.into());
     }
     let mut clients: Vec<Option<Connection>> = Vec::new();
-    for _ in 0..CLIENTS { clients.push(None); }
-    let mut events = [0u8; 12 * (CLIENTS + 2)];
+    let mut slot = 0usize;
+    while slot < CLIENTS {
+        clients.push(None);
+        slot += 1;
+    }
+    let mut events = [0usize; net::EVENTS];
     loop {
-        let n = linux::epoll_wait(epoll as u32, &mut events, (CLIENTS + 2) as u32, u32::MAX);
+        let n = crate::mux::wait(epoll as u32, &mut events, u32::MAX);
         if n == -4 { continue; }
-        if n < 0 { return Err(ErrorKind::Other.into()); }
+        if n < 0 || n as usize > net::EVENTS { return Err(ErrorKind::Other.into()); }
         for j in 0..n as usize {
-            let i = events[12 * j + 4] as usize;
+            let i = events[j];
             if i == CLIENTS + 1 {
                 let _ = signals.wait()?;
                 return Ok(());

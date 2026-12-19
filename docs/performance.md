@@ -1,5 +1,28 @@
 # Ratdis performance
 
+## Ten workloads
+
+[The checked executable at df6ca74](https://github.com/mikolalysenko/ratdis/actions/runs/50511807026) had higher throughput than Redis 8.12.2 in **60 of 60 paired trials** on an Intel Xeon Platinum 8573C. The primary workload reached 8.90 million commands/s. The slowest primary pair was 3.73× Redis. At depth one the median was 1.13×. Five of six durable pairs reached 2×.
+
+[The raw trials](../bench/results/server-df6ca74) include server, reference and load-generator digests. The host ran Linux 7.0.0-1020-azure. Each server and the driver had separate physical cores. The driver alternated server order and checked the expected replies. Rates are independent medians in millions of commands per second. The speedup column gives the median and range of six within-pair ratios. Each p99 column is the median of per-trial 99th percentiles for a **pipeline**, in microseconds.
+
+| Workload | Ratdis M/s | Redis M/s | Paired speedup (range) | Ratdis p99 µs | Redis p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Primary mix | 8.901 | 2.357 | 3.783× (3.726–3.973) | 354.8 | 1284.4 |
+| GET hits | 9.141 | 2.502 | 3.652× (3.596–3.710) | 353.6 | 1204.4 |
+| SET overwrites | 6.384 | 2.060 | 3.099× (3.077–3.144) | 475.1 | 1374.6 |
+| GET misses | 15.791 | 2.962 | 5.324× (5.187–5.353) | 190.8 | 1010.6 |
+| Full buckets | 7.586 | 2.304 | 3.275× (3.234–3.295) | 410.0 | 1287.2 |
+| Leased keys | 8.576 | 2.238 | 3.837× (3.816–3.845) | 370.5 | 1331.6 |
+| Leased, full buckets | 7.329 | 2.184 | 3.355× (3.279–3.388) | 419.6 | 1391.2 |
+| Skewed mix | 11.912 | 2.475 | 4.800× (4.686–4.854) | 257.1 | 1170.9 |
+| Durable mix | 2.812 | 1.376 | 2.044× (1.799–2.096) | 834.9 | 2007.5 |
+| Depth one | 0.226 | 0.200 | 1.126× (1.114–1.135) | 110.5 | 135.4 |
+
+The [suite](../bench/suite.py) defaults to 16 clients, depth 128, 16,384 keys, 64-byte values and a 90% GET hit, 10% SET overwrite mix. Full buckets use 65,536 deliberately balanced keys, leased runs use one-hour TTLs and skew sets `--hot-percent 90`. The durable case uses local storage, Redis AOF with `appendfsync always` and no automatic rewrite. There are no voters in this comparison. The test does not measure the cost of authentication, a WAN or a replica round trip.
+
+Against the separately measured [earlier checked Ratdis executable](https://github.com/mikolalysenko/ratdis/commit/5c3a836), the primary speedup was 1.209×, durable 1.275× and depth one 0.999×. Use paired ratios on each host. Comparing absolute rates across different runner models confounds the code change with hardware and scheduling differences.
+
 ## Checked owner comparison
 
 On an Intel Xeon 6975P-C, a single checked Ratdis owner served **9.05M commands/s** on the primary pipelined mix. Redis 8.12.2 served **2.54M**. Across six alternating pairs the median speedup was **3.56×**. At pipeline depth one both the driver and the owner used a full CPU. Throughput there was within 1% of the earlier Ratdis build.

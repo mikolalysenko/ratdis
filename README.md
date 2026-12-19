@@ -8,15 +8,15 @@ A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropic
 
 ## Measured throughput
 
-The [checked build at `81b8240`](https://github.com/mikolalysenko/ratdis/actions/runs/50505720602) served **9.05 million commands/s** on the planned in-memory workload, **3.56× Redis 8.12.2**. Six paired loopback trials used one server core and one driver core, 16 clients, 16,384 keys and 64-byte values. Clients issued 90% GET hits and 10% SET overwrites. The driver checked every reply.
+The [checked build at `df6ca74`](https://github.com/mikolalysenko/ratdis/actions/runs/50511807026) served **8.90 million commands/s** on the planned in-memory workload, **3.78× Redis 8.12.2**. Six paired loopback trials used one server core and one driver core, 16 clients, 16,384 keys and 64-byte values. Clients issued 90% GET hits and 10% SET overwrites. The driver checked every reply.
 
 | Mode | Commands per pipeline | Ratdis ops/s | Redis ops/s | Speedup vs Redis | Speedup vs Ratdis `5c3a836` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| In memory | 128 | 9,052,044 | 2,539,814 | 3.56× | 1.23× |
-| Durable local journal | 128 | 3,971,502 | 1,726,423 | 2.24× | 1.35× |
-| In memory | 1 | 259,078 | 238,597 | 1.10× | 0.99× |
+| In memory | 128 | 8,901,033 | 2,356,847 | 3.78× | 1.21× |
+| Durable local journal | 128 | 2,812,295 | 1,376,104 | 2.04× | 1.28× |
+| In memory | 1 | 225,773 | 200,020 | 1.13× | 1.00× |
 
-Throughput columns give the median rates in the Redis comparison. Each speedup is the median of six [paired ratios](docs/performance.md#checked-owner-comparison), with separate trials for each reference. The durable comparison used two barriers per modified group and Redis AOF with `appendfsync always`. Actual flush latency depends on the storage stack. The 2× target held for these pipelined runs. At depth one the gap narrowed, and Redis won on an earlier host.
+Throughput columns give the median rates in the Redis comparison. Each speedup is the median of six [paired ratios](docs/performance.md#ten-workloads), with separate trials for each reference. The durable comparison used two barriers per modified group and Redis AOF with `appendfsync always`. Actual flush latency depends on the storage stack. All 48 pipelined in-memory pairs exceeded 2× Redis across eight workloads. One durable pair fell below 2×. At depth one the gap narrowed, and Redis won on an earlier host.
 
 Two balanced owners served 11.77M commands/s on separate cores and 5.90M when sharing a core in the [source-build rehearsal](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714). The [load model](docs/scaling.md) shows how a hot key limits the benefit of sharding. [All results, trial data and limitations](docs/performance.md) are public.
 
