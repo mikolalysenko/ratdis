@@ -1,0 +1,68 @@
+-- Use a single choice from the election throughout FETCH. The transfer
+-- starts only after the exact parent was requested and acknowledged.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position,
+    election-Votes, election-Choice
+from Rattle.ratdis.specs.Election use Highest, Prior
+from Rattle.ratdis.specs.Promote use invitation
+from Rattle.ratdis.specs.Wire use packet, Member
+from Rattle.ratdis.specs.Transfer use Push, Pull, Pushed, Incoming
+from Rattle.ratdis.specs.Relay use Passing, Relayed
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request
+from RattleGenerated.Prelude use Some, Option
+from RattleIntegers.Integer use pos
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+abbrev pub SelectedSource : replication-Identity → ℕ → election-Votes → election-Choice → Type 0
+SelectedSource id term votes choice =
+    Highest votes choice × Prior term votes × (choice.parent.term < term)
+    × (id.member ≡ choice.member) × Member id.group id.count id.owner id.member
+
+abbrev pub fetch : ℕ → consensus-Position → replication-Message
+fetch term parent = record { op = 3; promise = term; point = parent; size = 0; checksum = 0 }
+
+abbrev pub SourceReply : ℕ → consensus-Position → replication-Message → Type 0
+SourceReply term parent reply =
+    (reply ≡ record { op = 6; promise = term; point = parent; size = 0; checksum = 0 })
+    ⊎ ((reply ≡ invitation term parent) × (parent.term < term)
+        × (16 < parent.bytes) × (parent.bytes ≤ 1073741824))
+
+abbrev pub Seeking : ℕ → replication-Identity → ℕ → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Seeking peer id term parent before log =
+    let bytes = packet id (fetch term parent) in
+    Push peer bytes before log
+    ⊎ ((sent : List Exchange) × Pushed peer bytes before sent true × Pull peer 60 sent log)
+
+abbrev pub Agreed : ℕ → replication-Identity → ℕ → consensus-Position →
+    List Exchange → List Exchange → replication-Message → Type 0
+Agreed peer id term parent before after reply =
+    (sent : List Exchange) × Pushed peer (packet id (fetch term parent)) before sent true
+    × Incoming peer id sent after (Some reply) × SourceReply term parent reply
+
+-- Linux x86-64 timeval with a 120 second timeout for a transfer page.
+abbrev pub WaitingForBody : ℕ → List Exchange → List Exchange → Type 0
+WaitingForBody peer = Appends (request "setsockopt_rcvtimeo" [ peer, 1, 20, 1, 16 ]
+    [ [ 120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ] ])
+
+abbrev pub Fetching : ℕ → ℕ → replication-Identity → ℕ → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Fetching file peer id term parent before log =
+    Seeking peer id term parent before log
+    ⊎ ((reply : replication-Message) × (ready : List Exchange) × Agreed peer id term parent before ready reply
+        × (WaitingForBody peer ready log
+            ⊎ ((start : List Exchange) × (limit : WaitingForBody peer ready start)
+                × (limit.call.result ≡ pos 0) × Passing file peer true 0 parent.bytes log)))
+
+abbrev pub Fetched : ℕ → ℕ → replication-Identity → ℕ → election-Votes → election-Choice →
+    List Exchange → List Exchange → Option replication-Message → Type 0
+Fetched file peer id term votes choice before after answer =
+    SelectedSource id term votes choice
+    × (reply : replication-Message) × (answer ≡ Some reply)
+    × (ready start : List Exchange) × Agreed peer id term choice.parent before ready reply
+    × (limit : WaitingForBody peer ready start) × (limit.call.result ≡ pos 0)
+    × Relayed file peer true 0 start choice.parent.bytes after

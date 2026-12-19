@@ -133,6 +133,8 @@ pub mod Promise
 pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod VoteInstall
 pub from VoteInstall use PublishingVote, PublishedVote
+pub mod Acquire
+pub from Acquire use SelectedSource, SourceReply, Seeking, Agreed, WaitingForBody, Fetching, Fetched
 pub mod AppendLink
 pub mod ConfirmedTurn
 pub mod GrantLink

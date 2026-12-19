@@ -1,6 +1,7 @@
 #![dialect(Rattle)]
 #![targets("x86_64-linux")]
 
+mod acquire;
 mod cache;
 mod checksum;
 mod client;

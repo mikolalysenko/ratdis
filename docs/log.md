@@ -440,3 +440,19 @@ Rebuilt the Go fixture to include the largest topology. The checked
 `50e36f9` package passed the redis-py, node-redis, ioredis and go-redis
 matrix including 16,384 advertised owners with one active endpoint. That
 last case exercises discovery and routing without running 16,384 servers.
+
+### 2026-12-19 · Follow the winning report through FETCH
+
+The election proof chose a highest parent. The next step could still
+read a different link or request a different image. The owner now passes
+the actual votes and choice into the [checked transfer](replication.md#installing-at-the-selected-source).
+It verifies the selected link's identity against the configuration.
+
+The checked `50e36f9` owner stayed running after a FETCH response with
+an undefined capability, a nonzero checksum or an invitation to promote
+an empty WAL. Each response had a valid header CRC. The new owner stops
+on each of those responses. With a valid image it recovered the value
+from each of the three possible winning members after that member
+disconnected. Two real voters installed the exact bytes in all three
+cases. The header, page loop and election call sites passed focused
+verification before the full build.

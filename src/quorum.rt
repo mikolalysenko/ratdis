@@ -67,35 +67,37 @@ impl Link {
     }
 
     #[unconfined]
-    fn fetch(&mut self, term: u64, point: Position, file: &mut File) -> io::Result<Option<Ticket>>
+    fn fetch(&mut self, expected: Identity, term: u64, votes: election::Votes, choice: election::Choice,
+        file: &mut File)
+        -> io::Result<Option<Ticket>>
+        requires matched { self.old.id ≡ expected }
+        requires selected { specs.SelectedSource expected term votes choice }
         ensures bound {
             elim result [
-                Ok choice ↦ elim choice [
-                    Some ticket ↦ (ticket.member ≡ self.old.id.member) × (ticket.parent ≡ point)
-                        × (ticket.offer ≡ specs.invitation term point) × (point.term < term)
+                Ok picked ↦ elim picked [
+                    Some ticket ↦ (ticket.member ≡ choice.member) × (ticket.parent ≡ choice.parent)
+                        × (ticket.offer ≡ specs.invitation term choice.parent) × (choice.parent.term < term)
                   | None ↦ ⊤
                 ]
               | Err _ ↦ ⊤
             ]
         }
     {
-        let member = self.id.member;
-        let reply = self.request(Message::new(rpc::FETCH, term, point))?;
-        if reply.promise != term || !rpc::same(point, reply.point) { return Err(rpc::unavailable()); }
-        let ticket = if promote::offered(reply, point, term) {
-            Some(Ticket { member, parent: point, offer: reply })
-        } else { None };
+        let id = self.id;
         let stream = self.socket()?;
-        rpc::timeout(stream, true)?;
         let mut buffer = vec![0u8; rpc::CHUNK];
-        let status = transport::copy(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
-            true, 0, point.bytes, &mut buffer);
+        let (status, answer) = crate::acquire::fetch(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+            id, term, votes, choice, &mut buffer);
         if status == transport::STORAGE {
             return Err(io::Error::new(io::ErrorKind::Other, "mirror write failed"));
         }
         if status != transport::DONE { return Err(rpc::unavailable()); }
         rpc::timeout(stream, false)?;
-        Ok(ticket)
+        let reply = answer.ok_or_else(rpc::unavailable)?;
+        if promote::offered(reply, choice.parent, term) {
+            return Ok(Some(Ticket { member: id.member, parent: choice.parent, offer: reply }));
+        }
+        Ok(None)
     }
 
     #[unconfined]
@@ -276,7 +278,7 @@ impl Owner {
         if crate::frontier::standalone(dir)? || crate::voter::present(dir)? {
             return Err(rpc::invalid());
         }
-        let (mut active, _, choice) = loop {
+        let (mut active, votes, choice) = loop {
             if let Some(result) = campaign(&group, count, owner)? { break result; }
             if !wait { return Err(rpc::unavailable()); }
             let stagger = std::os::linux::getpid() as u64 % 250;
@@ -291,7 +293,15 @@ impl Owner {
         let source = choice.member as usize;
         let parent = choice.parent;
         let term = active.point.term;
-        let ticket = active.links[source].fetch(term, parent, &mut file)?;
+        if source >= active.links.len() { return Err(rpc::invalid()); }
+        let selected = &mut active.links[source];
+        let expected = Identity::new(group.number, count, owner, choice.member).ok_or_else(rpc::invalid)?;
+        let id = selected.id;
+        if id.member != expected.member || id.group != expected.group ||
+            id.count != expected.count || id.owner != expected.owner {
+            return Err(rpc::invalid());
+        }
+        let ticket = selected.fetch(expected, term, votes, choice, &mut file)?;
         file.seek(SeekFrom::Start(0))?;
         let floor = journal::validate(&mut file, cache, 0, parent.bytes, count, owner)?;
         dir.replace(&file, NEXT, MIRROR)?;
