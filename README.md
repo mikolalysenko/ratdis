@@ -10,7 +10,7 @@ A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropic
 
 The [original MVP](https://github.com/mikolalysenko/ratdis/tree/50f455f) reached **2.82× Redis 8.12.2** on the planned pipelined in-memory mix. Seven paired loopback trials gave median rates of 5.18M vs 1.83M ops/s for 90% GET hits and 10% SET overwrites, 16,384 keys, 64-byte values, 16 clients and depth 128. With those 16 clients at depth 1, Redis was faster (120k vs 131k ops/s). The durable protocol has since changed. Its previous measurements do not describe the current two-barrier implementation.
 
-Two balanced owners on separate cores served 1.73× as many requests as the same two sharing a CPU in a separate experiment. [All results, trial data and limitations](docs/performance.md) are public.
+Two balanced owners served 11.77M commands/s on separate cores and 5.90M when sharing a core in the [source-build rehearsal](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714). The [load model](docs/scaling.md) shows how a hot key limits the benefit of sharding. [All results, trial data and limitations](docs/performance.md) are public.
 
 ## Try it
 
@@ -33,7 +33,7 @@ redis-cli -2 -p 6380 DEL greeting
 
 Connections start in RESP2. Use `HELLO 3` or `redis-cli -3` to negotiate RESP3. Nontransactional pipelines are supported. A rejected `MULTI` or `WATCH` closes the connection before any queued writes can run.
 
-The data interface is `PING [message]`, `GET key`, `SET key value [EX seconds | PX milliseconds]`, and single-key `DEL key`. A plain SET replaces the old TTL. Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame and 128 clients per owner. A full 16-way bucket returns `-OOM` without evicting any live key. That can happen before the 65,536-position table is full. See the [protocol and error contract](docs/design.md).
+The data interface is `PING [message]`, `GET key`, `SET key value [EX seconds | PX milliseconds]`, and single-key `DEL key`. A plain SET replaces the old TTL. Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame and 128 clients per owner by default. Set `--max-clients` from 1 to 16,384 within the [file and memory budget](docs/operations.md#connection-capacity). A full 16-way bucket returns `-OOM` without evicting any live key. That can happen before the 65,536-position table is full. See the [protocol and error contract](docs/design.md).
 
 ## Durability and scale
 

@@ -78,6 +78,10 @@ Let F be request bytes, K and V be key and value sizes, and W be the number of c
 
 This gives **O(F + W·K + V)** algorithmic work for a data command, with amortized vector growth, and **O(1)** additional storage at the configured caps. Per-turn buffer movement is accounted for separately. Allocator pauses, scheduling, I/O and transport costs are outside the model. The [performance experiment](../bench/README.md) measures throughput separately.
 
+## Composing independent owners
+
+[The load model](scaling.md) charges each request once to its key's owner. [Load.antt](../specs/Load.antt) proves conservation of work, the common per-worker budget and exact balanced and hot-shard cases. A partition preventing one owner's quorum removes exactly its assigned demand from eligible work when the others are unchanged. This assumes a fixed interval with the specified confirmations.
+
 ## Deriving the per-owner bounds
 
 | Quantity | Bound | Reason |
@@ -85,12 +89,12 @@ This gives **O(F + W·K + V)** algorithmic work for a data command, with amortiz
 | Logical key/value bytes | 288 MiB | 4,096 buckets × 16 positions × (512 + 4,096). Collisions can cause an earlier refusal. |
 | Requests per peer turn | 819 | The shortest accepted frame is 10 bytes, including an empty command name. |
 | Requests per group | 52,416 | At most 64 ready events × 819. A socket is registered once with the level-triggered epoll loop. |
-| Logical input and output | < 12.2 MiB | 128 × (8,192 input + 65,536 high-water mark + 25,761 extra bytes). The largest slot map has a six-byte array header and at most 255 rows of 101 bytes with dotted IPv4 addresses. |
+| Logical client buffers | ≤ 99,489 bytes per connection | 8,192 input + 65,536 high-water mark + 25,761 extra bytes. The largest slot map has a six-byte array header and at most 255 rows of 101 bytes with dotted IPv4 addresses. |
 | Journal bytes per group | 772,636 | Checked as 64 × floor(8,192 × 28 / 19) + 28. A byte-level calculation using complete commands gives a slightly smaller upper bound. |
 | Sync calls per active journal or voter | 2 | One combined append and fdatasync followed by a boundary update and fsync. Empty groups skip both. Replacement and recovery have additional barriers. |
 | Complete records per restart | 38,347,921 | Floor of (1 GiB − 16) / 28. The model proves 28 × recovered count ≤ available record bytes. |
 
-When a write has been staged, the event loop can make up to three further nonblocking readiness probes. The [checked merger](../specs/Batch.antt) leaves all previous peer tokens in order. Each new token must have appeared in that poll, be below 128 and differ from every preceding token. If the group has room left, no eligible token in the result can be absent. Each merge scans at most 64 old and 64 new events. The initial epoll result is assumed to include each registered descriptor at most once.
+When a write has been staged, the event loop can make up to three further nonblocking readiness probes. The [checked merger](../specs/Batch.antt) leaves all previous peer tokens in order. Each new token must have appeared in that poll, be below 16,384 and differ from every preceding token. If the group has room left, no eligible token in the result can be absent. Each merge scans at most 64 old and 64 new events. The initial epoll result is assumed to include each registered descriptor at most once.
 
 Limits on logical bytes exclude allocation slack, descriptors, metadata, runtime, stack, code and kernel buffers. Large response queues can remain pinned by slow readers. Each peer gets one nonblocking read and at most one nonblocking write per ready event. A single blocked sync stalls that shard. For a journal of J bytes, recovery takes **O(J)** work with a fixed header and a 65,536-byte replay window in addition to the cache.
 
