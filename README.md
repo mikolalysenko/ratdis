@@ -12,11 +12,11 @@ The [checked build at `81b8240`](https://github.com/mikolalysenko/ratdis/actions
 
 | Mode | Commands per pipeline | Ratdis ops/s | Redis ops/s | Speedup vs Redis | Speedup vs Ratdis `5c3a836` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| In memory | 128 | 9,052,044 | 2,539,814 | 3.56× | 1.21× |
-| Durable local journal | 128 | 3,971,502 | 1,726,423 | 2.30× | 1.33× |
-| In memory | 1 | 259,078 | 238,597 | 1.09× | 1.00× |
+| In memory | 128 | 9,052,044 | 2,539,814 | 3.56× | 1.23× |
+| Durable local journal | 128 | 3,971,502 | 1,726,423 | 2.24× | 1.35× |
+| In memory | 1 | 259,078 | 238,597 | 1.10× | 0.99× |
 
-Each speedup compares median throughputs from a separate set of [paired trials](docs/performance.md#checked-owner-comparison). The durable comparison used two barriers per modified group and Redis AOF with `appendfsync always`. Actual flush latency depends on the storage stack. The 2× target held for these pipelined runs. At depth one the gap narrowed, and Redis won on an earlier host.
+Throughput columns give the median rates in the Redis comparison. Each speedup is the median of six [paired ratios](docs/performance.md#checked-owner-comparison), with separate trials for each reference. The durable comparison used two barriers per modified group and Redis AOF with `appendfsync always`. Actual flush latency depends on the storage stack. The 2× target held for these pipelined runs. At depth one the gap narrowed, and Redis won on an earlier host.
 
 Two balanced owners served 11.77M commands/s on separate cores and 5.90M when sharing a core in the [source-build rehearsal](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714). The [load model](docs/scaling.md) shows how a hot key limits the benefit of sharding. [All results, trial data and limitations](docs/performance.md) are public.
 
