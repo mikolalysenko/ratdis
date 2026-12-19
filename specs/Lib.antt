@@ -112,7 +112,7 @@ pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod VoteInstall
 pub from VoteInstall use PublishingVote, PublishedVote
 pub mod VoterStep
-pub from VoterStep use SameVote, Raised, InstalledVote, AddedVote, Voted
+pub from VoterStep use SameVote, Raised, InstalledVote, AddedVote, Voted, Voting
 pub mod Vote
 pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
 pub mod Observation

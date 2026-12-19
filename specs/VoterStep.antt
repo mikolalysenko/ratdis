@@ -11,6 +11,8 @@ from RattleGenerated.Prelude use ⊤
 from native.Bool use ltb
 from std.Bool use Bool, true, false, cond
 from std.List use List, [], ◌∷◌
+from Rattle.ratdis.specs.Store use Sound
+from native.List use length
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, sym, ◌∙◌
 
@@ -125,3 +127,10 @@ recorded h = record {
             grind only (run.boot.1, run.boot.2))),
             valid run.start 0 run.events run.ran)
 }
+
+-- Domain invariants used on both sides of every RPC, from replay onward.
+abbrev pub Voting : voter-Voter → Type 0
+Voting v =
+    (v.point.term ≤ v.promise) × (16 ≤ v.point.bytes) × (v.point.bytes ≤ 1073741824)
+    × (length v.buffer ≡ 1048576)
+    × (length v.cache.buckets ≡ 4096) × Sound v.cache.buckets

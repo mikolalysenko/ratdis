@@ -41,6 +41,8 @@ BUGS = [
     ("voter-impl-Voter-grant", "Ok(answer == vote::SENT)", "self.promise = 0; Ok(answer == vote::SENT)"),
     ("voter-impl-Voter-accept", "return Ok(outcome == vote::SENT);",
      "self.point.bytes = 16; return Ok(outcome == vote::SENT);"),
+    ("voter-run", "if !keep { clients[i] = None; }", "if !keep { clients[i] = None; voter.promise = 0; }"),
+    ("voter-impl-Voter-open", "point.bytes = end;", "point.bytes = end - 1;"),
     ("voter-impl-Voter-reload", "self.cache = Cache::new();\n        self.file.seek",
      "self.promise = 0; self.cache = Cache::new();\n        self.file.seek"),
     ("voter-impl-Voter-send_file", "let mut left = self.point.bytes;",
