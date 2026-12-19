@@ -175,3 +175,108 @@ class RecoveredMap(unittest.TestCase):
         with server(*self.args) as (port, _), Client(port) as c:
             self.assertEqual(c.pipeline([("GET", key), ("DEL", key), ("GET", key)]),
                              [b"current", 1, None])
+
+    def test_wall_clock_regression_different_cell_reuse_and_uniqueness(self):
+        k1, k2, k3, k4 = colliders(4)
+        header = self.log.read_bytes()
+        # Simulate a node whose wall clock rolled back 10 minutes behind the committed floor.
+        future = int(time.time() * 1000) + 600_000
+        expired_deadline = future - 1000
+
+        def info_floor(client):
+            text = client.command("INFO", "PERSISTENCE")
+            for line in text.split(b"\r\n"):
+                if line.startswith(b"ratdis_clock_floor_ms:"):
+                    return int(line.split(b":", 1)[1])
+            self.fail(f"missing ratdis_clock_floor_ms in {text!r}")
+
+        # 1. Expired k1 at cell 0, watermark BEFORE its expiry -> replacing cell 0 with k3 MUST fail.
+        pre = header + encode(len(header), 0, k1, b"old", expired_deadline)
+        pre += watermark(len(pre), expired_deadline - 500)
+        pre += encode(len(pre), 0, k3, b"too-early")
+        self.log.write_bytes(pre)
+        os.setxattr(self.log, FRONTIER, boundary(len(pre)))
+        for mode in (["--check"], ["--recover"], []):
+            self.assertGreater(cli(*self.args, *mode).returncode, 0, mode)
+
+        # 2. Expired k1 at cell 0 observed by watermark `future`, k2 live at cell 1,
+        #    then k1 written at a DIFFERENT cell (cell 2) without clearing cell 0 ->
+        #    Unique must reject it regardless of wall-clock rollback!
+        dup = header + encode(len(header), 0, k1, b"expired", expired_deadline)
+        dup += encode(len(dup), 1, k2, b"live")
+        dup += watermark(len(dup), future)
+        dup += encode(len(dup), 2, k1, b"duplicate-elsewhere")
+        self.log.write_bytes(dup)
+        os.setxattr(self.log, FRONTIER, boundary(len(dup)))
+        for mode in (["--check"], ["--recover"], []):
+            result = cli(*self.args, *mode)
+            self.assertGreater(result.returncode, 0, mode)
+            self.assertIn(b"duplicate live", result.stderr)
+
+        # 3. Expired k1 at cell 0 observed by watermark `future`, k2 live at cell 1,
+        #    k3 replaces expired k1 at cell 0, and k1 is re-inserted at DIFFERENT cell 2.
+        #    Check Unique, replay validity, and clock-floor enforcement across restarts.
+        valid = header + encode(len(header), 0, k1, b"expired", expired_deadline)
+        valid += encode(len(valid), 1, k2, b"live")
+        valid += watermark(len(valid), future)
+        valid += encode(len(valid), 0, k3, b"reused-cell-0")
+        valid += encode(len(valid), 2, k1, b"reborn-cell-2")
+        self.log.write_bytes(valid)
+        os.setxattr(self.log, FRONTIER, boundary(len(valid)))
+        self.assertEqual(cli(*self.args, "--check").returncode, 0)
+
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertGreaterEqual(info_floor(c), future)
+            self.assertEqual(c.pipeline([("GET", k1), ("GET", k2), ("GET", k3)]),
+                             [b"reborn-cell-2", b"live", b"reused-cell-0"])
+            # New lease must be anchored to the recovered clock floor (>= future), not rolled-back wall clock.
+            self.assertEqual(c.command("SET", k1, b"leased", "PX", 5000), b"OK")
+            pexp = c.command("PEXPIRETIME", k1)
+            self.assertGreaterEqual(pexp, future + 5000)
+            self.assertGreaterEqual(info_floor(c), future)
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertGreaterEqual(info_floor(c), future)
+            self.assertEqual(c.pipeline([("GET", k1), ("GET", k2), ("GET", k3), ("PEXPIRETIME", k1)]),
+                             [b"leased", b"live", b"reused-cell-0", pexp])
+            self.assertEqual(c.pipeline([("DEL", k1), ("GET", k1)]), [1, None])
+
+        # 4. Live execution after wall-clock rollback: start from expired k1 at cell 0 + k2 at cell 1
+        #    + watermark `future`; observe k1 expired, insert k3 (reuses cell 0), then insert k1 (lands
+        #    in different cell 2), delete k2, insert k4, and verify cell placement + uniqueness across restarts.
+        base_log = header + encode(len(header), 0, k1, b"stale", expired_deadline)
+        base_log += encode(len(base_log), 1, k2, b"stay")
+        base_log += watermark(len(base_log), future)
+        self.log.write_bytes(base_log)
+        os.setxattr(self.log, FRONTIER, boundary(len(base_log)))
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertGreaterEqual(info_floor(c), future)
+            self.assertIsNone(c.command("GET", k1))
+            at_writes = self.log.stat().st_size
+            self.assertEqual(c.pipeline([("SET", k3, b"in-0"), ("SET", k1, b"in-2"),
+                                         ("DEL", k2), ("SET", k4, b"in-1")]),
+                             [b"OK", b"OK", 1, b"OK"])
+            wal_after = self.log.read_bytes()
+        # Parse appended records to confirm k3 reused cell 0, k1 moved to cell 2, k4 reused cell 1.
+        pos = at_writes
+        observed_cells = []
+        while pos < len(wal_after):
+            off, cell, dl, kl, vl, _bcrc, _hcrc = struct.unpack_from("<IIQHHII", wal_after, pos)
+            self.assertEqual(off, pos)
+            key_bytes = wal_after[pos + 28:pos + 28 + kl]
+            if cell != 65536:
+                observed_cells.append((cell % 16, key_bytes, dl))
+            pos += 28 + kl + vl
+        self.assertEqual(pos, len(wal_after))
+        self.assertEqual(
+            [(c_idx, kb) for c_idx, kb, _ in observed_cells],
+            [(0, k3), (2, k1), (1, k2), (1, k4)],
+        )
+        self.assertEqual(cli(*self.args, "--check").returncode, 0)
+        for _ in range(2):
+            with server(*self.args) as (port, _), Client(port) as c:
+                self.assertGreaterEqual(info_floor(c), future)
+                self.assertEqual(c.pipeline([("GET", k1), ("GET", k2), ("GET", k3), ("GET", k4)]),
+                                 [b"in-2", None, b"in-0", b"in-1"])
+                self.assertEqual(c.pipeline([("DEL", k1), ("GET", k1)]), [1, None])
+                # Restore k1 so second restart also verifies uniqueness of k1 at a fresh cell.
+                self.assertEqual(c.command("SET", k1, b"in-2"), b"OK")
