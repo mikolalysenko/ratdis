@@ -2,6 +2,7 @@
 // One level-triggered epoll loop owns all cache state. The only writable
 // interest is a short write or work left in the input buffer after a full batch.
 use crate::command::Store;
+use crate::client::Session;
 use crate::resp::{self, Fault, INPUT};
 use std::io::{self, ErrorKind, Read};
 use crate::delivery::{self, Reply};
@@ -59,6 +60,7 @@ impl Clock {
 
 struct Peer {
     stream: TcpStream,
+    session: Session,
     input: Vec<u8>,
     used: usize,
     output: Vec<u8>,
@@ -69,9 +71,10 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(stream: TcpStream, active: u64) -> Self {
+    fn new(stream: TcpStream, active: u64, id: u64) -> Self {
         Self {
             stream,
+            session: Session::new(id),
             input: vec![0; INPUT],
             used: 0,
             output: Vec::with_capacity(16384),
@@ -144,9 +147,9 @@ impl Peer {
 
         // A batch runs without interleaving and shares a logical clock sample.
         self.active = now;
-        if self.used > INPUT || self.used > self.input.len() { return CLOSE; }
-        let (pos, close) = consume(store, &self.input[..self.used], now, &mut self.output);
-        self.closing = close;
+        if self.session.close || self.used > INPUT || self.used > self.input.len() { return CLOSE; }
+        let (pos, close) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
+        self.closing = close || self.session.close;
         if pos != 0 && pos < self.used {
             self.input.copy_within(pos..self.used, 0);
         }
@@ -156,8 +159,9 @@ impl Peer {
 }
 
 #[total]
-fn consume(store: &mut Store, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool)
+fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool)
     requires time { now ≤ 9223372036854775807 }
+    requires open { session.old.close ≡ false }
     requires bound { length bytes.now ≤ 8192 }
     requires shape { length store.old.cache.buckets ≡ 4096 }
     requires unique { specs.Sound store.old.cache.buckets }
@@ -171,15 +175,15 @@ fn consume(store: &mut Store, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usi
             19 * specs.charge store.old.journal now + 28 * result.0
     }
     ensures serial {
-        specs.BatchResult bytes.now now store.old out.old result.0 store.new out.new result.1
+        specs.BatchResult bytes.now now store.old session.old out.old result.0 store.new session.new out.new result.1
     }
-    ensures stopped { specs.Stopped bytes.now result.0 out.new }
+    ensures stopped { session.new.close ≡ false → specs.Stopped bytes.now result.0 out.new }
 {
     let mut pos = 0;
-    while pos < bytes.len() && out.len() < OUTPUT {
+    while pos < bytes.len() && out.len() < OUTPUT && !session.close {
         match resp::parse(&bytes[pos..]) {
             Ok(request) => {
-                store.execute(&request, now, out);
+                store.execute(&request, session, now, out);
                 pos += request.used;
             }
             Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false),
@@ -274,6 +278,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
     let replicated = store.journal.as_ref().is_some_and(|log| log.leader.is_some());
     let timeout = if replicated { crate::replication::PULSE_MS } else if idle == 0 { u32::MAX } else { 1000 };
     let mut sweep = clock.epoch;
+    let mut next_id = 1u64;
     loop {
         if let Some(log) = &mut store.journal {
             if log.due() { log.compact(&mut store.cache, clock.now()?)?; }
@@ -303,7 +308,9 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                         if let Some(i) = peers.iter().position(|p| p.is_none()) {
                             if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
                                 && interest(ep, stream.as_raw_fd(), i, READ, true) {
-                                peers[i] = Some(Peer::new(stream, now));
+                                peers[i] = Some(Peer::new(stream, now, next_id));
+                                if next_id == i64::MAX as u64 { return Err(ErrorKind::Other.into()); }
+                                next_id += 1;
                             }
                         }
                     }

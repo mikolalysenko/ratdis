@@ -3,7 +3,8 @@ use crate::cache::{Cache, MAX_KEY, MAX_VALUE};
 use crate::cluster::Topology;
 use crate::journal::Journal;
 use crate::kv::Action;
-use crate::resp::{self, Frame};
+use crate::resp::Frame;
+use crate::client::Session;
 
 const BAD: &[u8] = b"-ERR syntax error\r\n";
 const SIZE: &[u8] = b"-ERR item too large\r\n";
@@ -63,7 +64,7 @@ fn positive(text: &[u8]) -> Option<u64>
 }
 
 #[total]
-fn signed(text: &[u8]) -> bool
+pub fn signed(text: &[u8]) -> bool
     ensures valid { result ≡ true → specs.Signed text.now }
     ensures complete { specs.Signed text.now → result ≡ true }
 {
@@ -75,7 +76,7 @@ fn signed(text: &[u8]) -> bool
 
 #[total]
 #[inline]
-fn word(input: &[u8], keyword: &[u8]) -> bool
+pub fn word(input: &[u8], keyword: &[u8]) -> bool
     ensures length_eq { result ≡ true → length input.now ≡ length keyword.now }
     ensures yes { result ≡ true → specs.fold input.now ≡ specs.fold keyword.now }
     ensures no { specs.fold input.now ≡ specs.fold keyword.now → result ≡ true }
@@ -86,8 +87,7 @@ fn word(input: &[u8], keyword: &[u8]) -> bool
 #[derive(Clone, Copy)]
 enum Plan<'a> {
     Reply(&'static [u8]),
-    Echo(&'a [u8]),
-    Slots,
+    Control,
     Data(Action<'a>),
 }
 
@@ -98,13 +98,20 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
         specs.Sizes request.now.args request.now.count request.now.used →
         elim result [
             types.command-Plan.Data q ↦ 19 + length q.key.now + length q.value.now ≤ request.now.used
-          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Echo _ ↦ ⊤ | types.command-Plan.Slots ↦ ⊤
+          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
+        ]
+    }
+    ensures controls {
+        elim result [
+            types.command-Plan.Data _ ↦ specs.DataWord request.now
+          | types.command-Plan.Reply _ ↦ specs.DataWord request.now
+          | types.command-Plan.Control ↦ ⊤
         ]
     }
     ensures sound {
         elim result [
             types.command-Plan.Data q ↦ specs.Command request.now now q × specs.Suitable q now
-          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Echo _ ↦ ⊤ | types.command-Plan.Slots ↦ ⊤
+          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
         ]
     }
     ensures complete {
@@ -118,15 +125,7 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     let set = !get && word(name, b"SET");
     let del = !get && !set && word(name, b"DEL");
     if !get && !set && !del {
-        if word(name, b"PING") {
-            if count == 1 { return Plan::Reply(b"+PONG\r\n"); }
-            if count == 2 { return Plan::Echo(args[1]); }
-            return Plan::Reply(b"-ERR wrong number of arguments for 'ping' command\r\n");
-        }
-        if count == 2 && word(name, b"CLUSTER") && word(args[1], b"SLOTS") {
-            return Plan::Slots;
-        }
-        return Plan::Reply(b"-ERR unknown command\r\n");
+        return Plan::Control;
     }
     if (set && count != 3 && count != 5) || (!set && count != 2) {
         if get { return Plan::Reply(b"-ERR wrong number of arguments for 'get' command\r\n"); }
@@ -163,7 +162,10 @@ pub struct Store {
 
 impl Store {
     #[total]
-    pub fn execute(&mut self, request: &Frame<'_>, now: u64, out: &mut Vec<u8>)
+    pub fn execute(&mut self, request: &Frame<'_>, session: &mut Session,
+        now: u64, out: &mut Vec<u8>)
+        requires open { session.old.close ≡ false }
+        ensures protocol { specs.Protocol request.now session.old session.new }
         requires time { now ≤ 9223372036854775807 }
         requires configured { specs.Configured self.old.topology }
         requires lengths { specs.Sizes request.now.args request.now.count request.now.used }
@@ -175,10 +177,13 @@ impl Store {
         requires shape { length self.old.cache.buckets ≡ 4096 }
         ensures shape { length self.new.cache.buckets ≡ 4096 }
         ensures valid { specs.Sound self.old.cache.buckets → specs.Sound self.new.cache.buckets }
-        ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) }
+        ensures output {
+            (reply : List ℕ) × (out.new ≡ out.old ++ reply)
+            × specs.Control request.now self.old.topology reply
+        }
         ensures effect {
             (q : types.kv-Action) → specs.Command request.now now q →
-            specs.Handled self.old self.new q now out.old out.new
+            specs.Handled self.old self.new q now session.old.three out.old out.new
         }
         ensures safe {
             (self.old ≡ self.new) ⊎
@@ -187,15 +192,14 @@ impl Store {
     {
         let action = match plan(request, now) {
             Plan::Reply(bytes) => { out.extend_from_slice(bytes); return; }
-            Plan::Echo(bytes) => { resp::bulk(out, bytes); return; }
-            Plan::Slots => {
-                if self.topology.count == 1 { out.extend_from_slice(b"-ERR cluster support disabled\r\n"); }
-                else { out.extend_from_slice(&self.topology.slots); }
+            Plan::Control => {
+                let reply = session.control(request, &self.topology);
+                out.extend_from_slice(&reply);
                 return;
             }
             Plan::Data(q) => q,
         };
         if self.topology.redirect(action.key, out) { return; }
-        crate::kv::apply(&mut self.cache, &mut self.journal, &action, now, out);
+        crate::kv::apply(&mut self.cache, &mut self.journal, &action, now, session.three, out);
     }
 }

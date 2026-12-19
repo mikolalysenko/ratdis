@@ -1,0 +1,98 @@
+"""Connection setup and negotiated response formats."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from test_cluster import free_range
+from wire import Client, Error, frame, redis, reply, server
+
+CLI = os.environ.get("REDIS_CLI") or shutil.which("redis-cli")
+REDIS = os.environ.get("REDIS_SERVER") or shutil.which("redis-server")
+VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_bytes().strip()
+
+
+class Handshake(unittest.TestCase):
+    def test_pipeline_changes_protocol_only_at_hello(self):
+        with server() as (port, _), Client(port) as a, Client(port) as b:
+            cmds = [("GET", "nil"), ("hELLo", 3, "setNAME", "alpha"),
+                    ("GET", "nil"), ("hello", 4), ("GET", "nil"),
+                    ("HELLO", 2), ("GET", "nil"), ("CLIENT", "GETNAME")]
+            a.sock.sendall(b"".join(frame(*q) for q in cmds))
+            self.assertEqual(a.file.readline(), b"$-1\r\n")
+            hello = reply(a.file)
+            first = hello[b"id"]
+            self.assertEqual(hello, {b"server": b"ratdis", b"version": VERSION, b"proto": 3,
+                                     b"id": first, b"mode": b"standalone", b"role": b"master",
+                                     b"modules": []})
+            self.assertGreater(first, 0)
+            self.assertEqual(a.file.readline(), b"_\r\n")
+            self.assertTrue(reply(a.file).startswith(b"NOPROTO"))
+            self.assertEqual(a.file.readline(), b"_\r\n")
+            hello2 = reply(a.file)
+            self.assertIsInstance(hello2, list)
+            self.assertEqual(dict(zip(hello2[::2], hello2[1::2])), {**hello, b"proto": 2})
+            self.assertEqual(a.file.readline(), b"$-1\r\n")
+            self.assertEqual(reply(a.file), b"alpha")
+            self.assertIsNone(b.command("CLIENT", "GETNAME"))
+            self.assertNotEqual(b.command("CLIENT", "ID"), first)
+            self.assertEqual(a.command("CLIENT", "ID"), first)
+
+    def test_select_and_client_metadata(self):
+        with server() as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("CLIENT", "SETINFO", "lib-name", "redis-py"),
+                                         ("client", "setinfo", "lib-ver", "7"),
+                                         ("CLIENT", "SETNAME", "first"), ("select", "0")]),
+                             [b"OK"] * 4)
+            for cmd in [("SELECT", 1), ("CLIENT", "SETNAME", "a b"),
+                        ("HELLO", 3, "SETNAME", b"\x00"), ("HELLO", 3, "AUTH", "default", "x"),
+                        ("AUTH", "x"), ("CLIENT", "SETINFO", "bad", "x")]:
+                self.assertIsInstance(c.command(*cmd), Error)
+            self.assertEqual(c.command("CLIENT", "GETNAME"), b"first")
+            self.assertIsInstance(c.command("HELLO"), list)
+            self.assertEqual(c.command("CLIENT", "SETNAME", b""), b"OK")
+            self.assertIsNone(c.command("CLIENT", "GETNAME"))
+            self.assertEqual(c.command("echo", b"\r\n\x00\xff"), b"\r\n\x00\xff")
+
+    def test_quit_and_transaction_refusal_stop_suffix(self):
+        with tempfile.TemporaryDirectory() as d:
+            with server("--dir", d, "--init") as (port, _):
+                for terminal in [("quit",), ("MULTI",), ("WATCH", "k")]:
+                    with Client(port) as c:
+                        c.sock.sendall(frame("SET", "k", "first") + frame(*terminal)
+                                       + frame("SET", "k", "never") + frame("EXEC"))
+                        self.assertEqual(reply(c.file), b"OK")
+                        if terminal[0] == "quit":
+                            self.assertEqual(reply(c.file), b"OK")
+                        else:
+                            self.assertIsInstance(reply(c.file), Error)
+                        self.assertEqual(c.file.read(1), b"")
+                    with Client(port) as check:
+                        self.assertEqual(check.command("GET", "k"), b"first")
+            with server("--dir", d) as (port, _), Client(port) as c:
+                self.assertEqual(c.command("GET", "k"), b"first")
+
+    @unittest.skipUnless(REDIS, "requires Redis reference")
+    def test_data_in_both_modes_against_redis(self):
+        actions = [("PING",), ("PING", b"\r\n\x00"), ("ECHO", b""), ("SELECT", 0),
+                   ("GET", "k"), ("SET", "k", b"\0\r\n", "PX", 60000), ("GET", "k"),
+                   ("DEL", "k"), ("GET", "k"), ("DEL", "k"), ("CLIENT", "SETNAME", "demo"),
+                   ("CLIENT", "GETNAME"), ("CLIENT", "SETINFO", "lib-name", "one")]
+        with redis(REDIS) as r, server() as (p, _), Client(p) as a, Client(r) as b:
+            for mode in [2, 3, 2, 3]:
+                for c in [a, b]:
+                    self.assertEqual(isinstance(c.command("HELLO", mode), dict), mode == 3)
+                self.assertEqual(a.pipeline(actions), b.pipeline(actions))
+
+    @unittest.skipUnless(CLI, "requires redis-cli")
+    def test_redis_cli_3_cluster(self):
+        base = free_range(2)
+        args = ("--cluster", str(base), "2")
+        with server(*args, port=base), server(*args, port=base + 1), Client(base) as c:
+            self.assertEqual(c.command("HELLO", 3)[b"mode"], b"cluster")
+            for cmd, expected in [(("SET", "foo", "value"), b"OK"), (("GET", "foo"), b"value")]:
+                run = subprocess.run([CLI, "-3", "--raw", "-c", "-p", str(base), *cmd],
+                                     capture_output=True, check=True, timeout=5)
+                self.assertEqual(run.stdout.strip(), expected)

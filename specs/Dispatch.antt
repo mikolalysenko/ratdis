@@ -65,9 +65,9 @@ Command f now q =
         × (((f.count ≡ 3) × (q.deadline ≡ 18446744073709551615)) ⊎ Lease f now q.deadline)
         × (q.key.now ≡ key) × (q.value.now ≡ value) × (q.delete ≡ false)))
 
-abbrev pub Handled : command-Store → command-Store → kv-Action → ℕ → List ℕ → List ℕ → Type 0
-Handled before after q now prefix output =
+abbrev pub Handled : command-Store → command-Store → kv-Action → ℕ → Bool → List ℕ → List ℕ → Type 0
+Handled before after q now three prefix output =
     ((before ≡ after) × Moved before.topology q.key.now prefix output) ⊎
     (Local before.topology q.key.now × (i : ℕ) × (hit : Bool)
         × Served before.cache.buckets after.cache.buckets before.journal after.journal
-            q now prefix output i hit)
+            q now three prefix output i hit)

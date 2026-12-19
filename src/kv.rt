@@ -63,7 +63,7 @@ fn moment(entries: &[Entry], i: usize, hit: bool, q: &Action<'_>, now: u64, floo
 // the chosen index and hit lets callers use the exact lookup witness.
 #[total]
 pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
-    q: &Action<'_>, now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    q: &Action<'_>, now: u64, three: bool, out: &mut Vec<u8>) -> (usize, bool)
     requires address { b < 4096 }
     requires request { specs.Suitable q.now now }
     ensures space {
@@ -72,7 +72,7 @@ pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
     ensures selection { specs.Choice entries.old q.now.key.now now result.0 result.1 }
     ensures log_delta { specs.ActionLog entries.old b result.0 result.1 q.now now log.old log.new }
     ensures state { entries.new ≡ specs.changed entries.old b result.0 result.1 q.now now log.old }
-    ensures response { out.new ≡ out.old ++ specs.Answer entries.old b result.0 result.1 q.now now log.old }
+    ensures response { out.new ≡ out.old ++ specs.Answer entries.old b result.0 result.1 q.now now log.old three }
     ensures unrelated {
         (j : ℕ) (e : types.cache-Entry) → now < e.deadline → e.key ≢ q.now.key.now →
         (get_elem? entries.old j ≡ Some e → get_elem? entries.new j ≡ Some e)
@@ -130,6 +130,8 @@ pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
         }
     } else if hit {
         resp::bulk(out, &entries[i].value);
+    } else if three {
+        out.extend_from_slice(b"_\r\n");
     } else {
         out.extend_from_slice(b"$-1\r\n");
     }
@@ -138,7 +140,7 @@ pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
 
 #[total]
 pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
-    now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    now: u64, three: bool, out: &mut Vec<u8>) -> (usize, bool)
     requires shape { length table.old.buckets ≡ 4096 }
     requires request { specs.Suitable q.now now }
     ensures space {
@@ -147,10 +149,10 @@ pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
     ensures shape { length table.new.buckets ≡ 4096 }
     ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
     ensures effect {
-        specs.Served table.old.buckets table.new.buckets log.old log.new q.now now
+        specs.Served table.old.buckets table.new.buckets log.old log.new q.now now three
             out.old out.new result.0 result.1
     }
 {
     let b = cache::bucket(q.key);
-    access(&mut table.buckets[b], log, b, q, now, out)
+    access(&mut table.buckets[b], log, b, q, now, three, out)
 }

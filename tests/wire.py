@@ -1,4 +1,4 @@
-"""Tiny independent RESP2 client and isolated subprocess fixtures."""
+"""Tiny independent RESP2/3 client and isolated subprocess fixtures."""
 import contextlib
 import os
 from pathlib import Path
@@ -33,14 +33,24 @@ def reply(f):
         return Error(data)
     if tag == b":":
         return int(data)
+    if tag == b"_" and not data:
+        return None
+    if tag == b"%":
+        return {reply(f): reply(f) for _ in range(int(data))}
+    if tag == b"~":
+        return [reply(f) for _ in range(int(data))]
     if tag == b"*":
         return [reply(f) for _ in range(int(data))]
-    if tag == b"$":
+    if tag in (b"$", b"="):
         n = int(data)
         if n == -1:
             return None
         body = f.read(n)
         if len(body) == n and f.read(2) == b"\r\n":
+            if tag == b"=":
+                if not body.startswith(b"txt:"):
+                    raise AssertionError("expected verbatim text")
+                return body[4:]
             return body
     raise AssertionError(f"bad response {line!r}")
 

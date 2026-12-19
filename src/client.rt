@@ -1,0 +1,189 @@
+#![dialect(Rust)]
+// Connection-scoped negotiation and discovery. No command in this module
+// receives mutable access to the key table or the journal.
+use crate::cluster::Topology;
+use crate::command::{signed, word};
+use crate::resp::{self, Frame};
+
+const OK: &[u8] = b"+OK\r\n";
+const UNKNOWN: &[u8] = b"-ERR unknown command\r\n";
+const SYNTAX: &[u8] = b"-ERR syntax error\r\n";
+const BAD_NAME: &[u8] = b"-ERR Client names cannot contain spaces, newlines or special characters.\r\n";
+const NO_PASSWORD: &[u8] = b"-ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?\r\n";
+
+pub struct Session {
+    pub id: u64,
+    pub three: bool,
+    pub close: bool,
+    name: Vec<u8>,
+    library: Vec<u8>,
+    release: Vec<u8>,
+}
+
+ghost { from native.List use get_elem? };
+
+#[total]
+fn printable(bytes: &[u8]) -> bool
+    ensures valid {
+        result ≡ true → (i c : ℕ) → get_elem? bytes.now i ≡ Some c → (33 ≤ c) × (c ≤ 126)
+    }
+    ensures complete {
+        ((i c : ℕ) → get_elem? bytes.now i ≡ Some c → (33 ≤ c) × (c ≤ 126)) → result ≡ true
+    }
+{
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] < 33 || bytes[i] > 126 { return false; }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+fn integer(out: &mut Vec<u8>, n: u64) {
+    out.push(b':');
+    resp::decimal(out, n as usize);
+    out.extend_from_slice(b"\r\n");
+}
+
+#[total]
+fn null(three: bool) -> Vec<u8> {
+    if three { b"_\r\n".to_vec() } else { b"$-1\r\n".to_vec() }
+}
+
+#[total]
+fn bulk(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.bulk bytes.now }
+{
+    let mut out = Vec::new();
+    resp::bulk(&mut out, bytes);
+    out
+}
+
+impl Session {
+    #[total]
+    pub fn new(id: u64) -> Self
+        ensures { (result.id ≡ id) × (result.three ≡ false) × (result.close ≡ false) × (result.name ≡ []) }
+    {
+        Self { id, three: false, close: false, name: Vec::new(), library: Vec::new(), release: Vec::new() }
+    }
+
+    #[total]
+    fn hello(&mut self, f: &Frame<'_>, cluster: bool) -> Vec<u8>
+        ensures id { (self.new.id ≡ self.old.id) × (self.new.close ≡ self.old.close) }
+        ensures protocol { specs.Negotiated f.now self.old self.new }
+    {
+        let args = &f.args;
+        let mut three = self.three;
+        if f.count >= 2 {
+            if crate::policy::same(args[1], b"3") { three = true; }
+            else if crate::policy::same(args[1], b"2") { three = false; }
+            else if signed(args[1]) { return b"-NOPROTO unsupported protocol version\r\n".to_vec(); }
+            else { return b"-ERR Protocol version is not an integer or out of range\r\n".to_vec(); }
+        }
+        if f.count == 4 && word(args[2], b"SETNAME") {
+            if !printable(args[3]) { return BAD_NAME.to_vec(); }
+            self.name = args[3].to_vec();
+        } else if f.count > 2 {
+            if word(args[2], b"AUTH") { return NO_PASSWORD.to_vec(); }
+            return SYNTAX.to_vec();
+        }
+        self.three = three;
+        let mut out = Vec::new();
+        if three { out.extend_from_slice(b"%7\r\n"); }
+        else { out.extend_from_slice(b"*14\r\n"); }
+        resp::bulk(&mut out, b"server");
+        resp::bulk(&mut out, b"ratdis");
+        resp::bulk(&mut out, b"version");
+        resp::bulk(&mut out, crate::VERSION.as_bytes());
+        resp::bulk(&mut out, b"proto");
+        integer(&mut out, if three { 3 } else { 2 });
+        resp::bulk(&mut out, b"id");
+        integer(&mut out, self.id);
+        resp::bulk(&mut out, b"mode");
+        if cluster { resp::bulk(&mut out, b"cluster"); }
+        else { resp::bulk(&mut out, b"standalone"); }
+        resp::bulk(&mut out, b"role");
+        resp::bulk(&mut out, b"master");
+        resp::bulk(&mut out, b"modules");
+        out.extend_from_slice(b"*0\r\n");
+        out
+    }
+
+    #[total]
+    fn metadata(&mut self, f: &Frame<'_>) -> Vec<u8>
+        ensures stable {
+            (self.new.id ≡ self.old.id) × (self.new.three ≡ self.old.three) × (self.new.close ≡ self.old.close)
+        }
+    {
+        let args = &f.args;
+        if f.count == 2 {
+            if word(args[1], b"ID") {
+                let mut out = Vec::new();
+                integer(&mut out, self.id);
+                return out;
+            }
+            if word(args[1], b"GETNAME") {
+                if self.name.is_empty() { return null(self.three); }
+                return bulk(&self.name);
+            }
+        }
+        if f.count == 3 && word(args[1], b"SETNAME") {
+            if !printable(args[2]) { return BAD_NAME.to_vec(); }
+            self.name = args[2].to_vec();
+            return OK.to_vec();
+        }
+        if f.count == 4 && word(args[1], b"SETINFO") {
+            if !printable(args[3]) { return BAD_NAME.to_vec(); }
+            if word(args[2], b"LIB-NAME") { self.library = args[3].to_vec(); }
+            else if word(args[2], b"LIB-VER") { self.release = args[3].to_vec(); }
+            else { return SYNTAX.to_vec(); }
+            return OK.to_vec();
+        }
+        SYNTAX.to_vec()
+    }
+
+    #[total]
+    pub fn control(&mut self, f: &Frame<'_>, t: &Topology) -> Vec<u8>
+        requires open { self.old.close ≡ false }
+        ensures connection { specs.Protocol f.now self.old self.new }
+        ensures answer { specs.Control f.now t.now result }
+    {
+        let args = &f.args;
+        let name = args[0];
+        if word(name, b"PING") {
+            if f.count == 1 { return b"+PONG\r\n".to_vec(); }
+            if f.count == 2 { return bulk(args[1]); }
+            return b"-ERR wrong number of arguments for 'ping' command\r\n".to_vec();
+        }
+        if word(name, b"ECHO") {
+            if f.count == 2 { return bulk(args[1]); }
+            return b"-ERR wrong number of arguments for 'echo' command\r\n".to_vec();
+        }
+        if word(name, b"HELLO") { return self.hello(f, t.count != 1); }
+        if word(name, b"CLIENT") { return self.metadata(f); }
+        if word(name, b"SELECT") {
+            if f.count != 2 { return b"-ERR wrong number of arguments for 'select' command\r\n".to_vec(); }
+            if crate::policy::same(args[1], b"0") { return OK.to_vec(); }
+            if !signed(args[1]) { return b"-ERR value is not an integer or out of range\r\n".to_vec(); }
+            return b"-ERR DB index is out of range\r\n".to_vec();
+        }
+        if word(name, b"CLUSTER") && f.count == 2 && word(args[1], b"SLOTS") {
+            if t.count == 1 { return b"-ERR cluster support disabled\r\n".to_vec(); }
+            return t.slots.as_slice().to_vec();
+        }
+        if word(name, b"AUTH") { return NO_PASSWORD.to_vec(); }
+        if word(name, b"QUIT") {
+            if f.count != 1 { return b"-ERR wrong number of arguments for 'quit' command\r\n".to_vec(); }
+            self.close = true;
+            return OK.to_vec();
+        }
+        // A client may already have pipelined mutations after MULTI. A
+        // refusal must not let them run as independent commands.
+        if word(name, b"MULTI") || word(name, b"WATCH") {
+            self.close = true;
+            return b"-ERR transactions are not supported\r\n".to_vec();
+        }
+        UNKNOWN.to_vec()
+    }
+}

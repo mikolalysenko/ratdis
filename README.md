@@ -1,6 +1,6 @@
 # ratdis
 
-A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2. Use a single process or divide the 16,384 Redis hash slots among up to 64 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
+A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2 or negotiated RESP3. Use a single process or divide the 16,384 Redis hash slots among up to 64 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
 
 **Release work in progress.** Linux x86-64-v3 only. Keep Ratdis behind an authenticated network boundary. It defaults to loopback, has no built-in authentication or encryption, and stores plaintext. Use it for replaceable cache data with a fallback to an authoritative source. See the [release criteria](docs/release-plan.md) and [proof ledger](docs/properties.md).
 
@@ -21,13 +21,15 @@ make check
 bazel-bin/ratdis --port 6380
 ```
 
-In another terminal use a RESP2 client.
+In another terminal use a Redis client.
 
 ```sh
 redis-cli -2 -p 6380 SET greeting hello EX 60
 redis-cli -2 -p 6380 GET greeting
 redis-cli -2 -p 6380 DEL greeting
 ```
+
+Connections start in RESP2. Use `HELLO 3` or `redis-cli -3` to negotiate RESP3. Nontransactional pipelines are supported. A rejected `MULTI` or `WATCH` closes the connection before any queued writes can run.
 
 The data interface is `PING [message]`, `GET key`, `SET key value [EX seconds | PX milliseconds]`, and single-key `DEL key`. A plain SET replaces the old TTL. Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame and 128 clients per owner. A full 16-way bucket returns `-OOM` without evicting any live key. That can happen before the 65,536-position table is full. See the [protocol and error contract](docs/design.md).
 

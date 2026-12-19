@@ -1,4 +1,6 @@
 pub from native.List use replicate
+pub mod Client
+pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
 pub mod Pipeline
 pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult
 pub mod Batch

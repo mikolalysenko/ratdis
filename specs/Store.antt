@@ -132,13 +132,13 @@ changed es b i hit q now log =
                 (cond (q.delete && hit) (clear es i) es))
             es)
 
-abbrev pub Answer : List cache-Entry → ℕ → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → List ℕ
-Answer es b i hit q now log =
+abbrev pub Answer : List cache-Entry → ℕ → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → Bool → List ℕ
+Answer es b i hit q now log three =
     cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
         (cond (allowed es b i hit q now log)
             (cond (ltb 0 q.deadline) [ 43, 79, 75, 13, 10 ]
                 (cond q.delete (cond hit [ 58, 49, 13, 10 ] [ 58, 48, 13, 10 ])
-                    (cond hit (bulk (at_index es i).value) [ 36, 45, 49, 13, 10 ])))
+                    (cond hit (bulk (at_index es i).value) (cond three [ 95, 13, 10 ] [ 36, 45, 49, 13, 10 ]))))
             [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
 
 abbrev pub Empty : Table → Type 0
@@ -152,11 +152,11 @@ Sound table = (j : ℕ) (es : List cache-Entry) → get_elem? table j ≡ Some e
 -- A successful dispatch chooses exactly one bucket. Expose the response
 -- separately from the input buffer so multiple operations can be composed.
 abbrev pub Served : Table → Table → Option journal-Journal → Option journal-Journal →
-    kv-Action → ℕ → List ℕ → List ℕ → ℕ → Bool → Type 0
-Served before after old new q now prefix output i hit =
+    kv-Action → ℕ → Bool → List ℕ → List ℕ → ℕ → Bool → Type 0
+Served before after old new q now three prefix output i hit =
     let b = bucket q.key.now in
     let entries = get_or before b [] in
     Choice entries q.key.now now i hit
     × ActionLog entries b i hit q now old new
     × (after ≡ set before b (changed entries b i hit q now old))
-    × (output ≡ prefix ++ Answer entries b i hit q now old)
+    × (output ≡ prefix ++ Answer entries b i hit q now old three)

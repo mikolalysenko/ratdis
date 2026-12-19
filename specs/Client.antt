@@ -1,0 +1,51 @@
+-- Wire mode belongs to the connection, even inside one pipeline.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.ratdis.types use resp-Frame, client-Session, cluster-Topology
+from Rattle.ratdis.specs.Dispatch use name, arg, fold
+from Rattle.ratdis.specs.Store use bulk
+from native.List use get_elem?
+from std.Bool use true, false
+from std.Path use ◌≡◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.List use List, [], ◌∷◌
+from RattleGenerated.Prelude use Some
+
+abbrev pub DataWord : resp-Frame → Type 0
+DataWord f =
+    (name f ≡ [ 103, 101, 116 ]) ⊎ (name f ≡ [ 115, 101, 116 ]) ⊎ (name f ≡ [ 100, 101, 108 ])
+
+abbrev pub Printable : List ℕ → Type 0
+Printable bytes = (i c : ℕ) → get_elem? bytes i ≡ Some c → (33 ≤ c) × (c ≤ 126)
+
+abbrev pub Named : resp-Frame → Type 0
+Named f = (f.count ≡ 4) × (fold (arg f 2) ≡ [ 115, 101, 116, 110, 97, 109, 101 ]) × Printable (arg f 3)
+
+abbrev pub Negotiated : resp-Frame → client-Session → client-Session → Type 0
+Negotiated f a b =
+    let ok = (f.count ≡ 2) ⊎ Named f in
+    (ok → arg f 1 ≡ [ 50 ] → b.three ≡ false)
+    × (ok → arg f 1 ≡ [ 51 ] → b.three ≡ true)
+    × (a.three ≢ b.three → ok × ((arg f 1 ≡ [ 50 ]) ⊎ (arg f 1 ≡ [ 51 ])))
+
+abbrev pub Terminal : resp-Frame → Type 0
+Terminal f =
+    ((name f ≡ [ 113, 117, 105, 116 ]) × (f.count ≡ 1))
+    ⊎ (name f ≡ [ 109, 117, 108, 116, 105 ])
+    ⊎ (name f ≡ [ 119, 97, 116, 99, 104 ])
+
+abbrev pub Protocol : resp-Frame → client-Session → client-Session → Type 0
+Protocol f a b =
+    (b.id ≡ a.id) × (b.close ≡ true → Terminal f) × (Terminal f → b.close ≡ true)
+    × (name f ≡ [ 104, 101, 108, 108, 111 ] → Negotiated f a b)
+    × (name f ≢ [ 104, 101, 108, 108, 111 ] → b.three ≡ a.three)
+
+abbrev pub Control : resp-Frame → cluster-Topology → List ℕ → Type 0
+Control f t reply =
+    (name f ≡ [ 112, 105, 110, 103 ] → f.count ≡ 1 → reply ≡ [ 43, 80, 79, 78, 71, 13, 10 ])
+    × (name f ≡ [ 112, 105, 110, 103 ] → f.count ≡ 2 → reply ≡ bulk (arg f 1))
+    × (name f ≡ [ 101, 99, 104, 111 ] → f.count ≡ 2 → reply ≡ bulk (arg f 1))
+    × (name f ≡ [ 113, 117, 105, 116 ] → f.count ≡ 1 → reply ≡ [ 43, 79, 75, 13, 10 ])
+    × (name f ≡ [ 115, 101, 108, 101, 99, 116 ] → f.count ≡ 2 → arg f 1 ≡ [ 48 ] →
+        reply ≡ [ 43, 79, 75, 13, 10 ])
+    × (name f ≡ [ 99, 108, 117, 115, 116, 101, 114 ] → f.count ≡ 2 →
+        fold (arg f 1) ≡ [ 115, 108, 111, 116, 115 ] → t.count ≢ 1 → reply ≡ t.slots)

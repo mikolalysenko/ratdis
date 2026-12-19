@@ -253,3 +253,9 @@ Observed one write for every eight pipelines on a 16-client workload with the na
 The complete application proof includes the pipeline, its exit condition, serial composition of frame effects and the 772,636-byte upper bound at the commit call. The clock allowance is counted once per group. Returning early on a 44-byte buffer and preparing an extra peer turn failed the stopping and group budget proofs respectively. The optimized development build passed all 70 tests.
 
 The prior checked aee4c24 artifact averaged one write per 16 pipelines in two of three longer synchronous trials. The [published results](performance.md) include a slower p99 than Redis in one pair and a 1.25× ratio of median throughput on the shared disk.
+
+## 2026-12-19 · Connection negotiation
+
+The server now tracks the selected wire mode across a pipeline. The pipeline witness includes session state. The total dispatcher verifies a protocol switch on valid negotiation, a stable ID and no further dispatch after QUIT or a refused MULTI or WATCH. This last condition matters for clients that send a transaction and all its writes together.
+
+The application theorem passed. All 75 integration tests passed on the development build, including repeated RESP2/3 switches against Redis 8.12.2 and a redirect using redis-cli in RESP3. A first redis-py 8.2.1 smoke test worked standalone in both modes. In cluster mode it fetched the slot map and then failed at COMMAND. The next step is to give libraries accurate discovery for the supported commands.

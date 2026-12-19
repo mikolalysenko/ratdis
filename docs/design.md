@@ -11,10 +11,10 @@ ratdis [--bind IP] [--port PORT] [--idle-seconds N]
        [--quorum GROUP ENDPOINT0 ENDPOINT1 ENDPOINT2 [--standby]]
 ```
 
-* Default to IPv4 loopback, port 6380. Private IPv4 binds require network isolation. Serve binary [RESP2](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Allow only trusted clients. The [replication contract](replication.md) defines voter commands and endpoint ordering.
+* Default to IPv4 loopback, port 6380. Private IPv4 binds require network isolation. Serve binary [RESP2 and RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over persistent TCP. One process owns one shard. Allow only trusted clients. The [replication contract](replication.md) defines voter commands and endpoint ordering.
 * With no directory, start empty. With `--dir`, require an existing private directory on a local filesystem. Use `--init` once to create `ratdis.wal` exclusively. Omit it on restart to require an existing journal. Lock, recover and sync the file before accepting clients. Give every shard its own directory.
 * `--cluster 7000 4` assigns equal ranges to ports 7000 through 7003. Run four processes, each with its own `--port`. The count must be 2, 4, 8, 16, 32 or 64. Reject invalid options, an overflowing port range or a port outside that range.
-* There is one database. No inline commands, RESP3, transactions, background replication, eviction of live keys, or non-string data types.
+* There is one database. No inline commands, transactions, background replication, eviction of live keys, or non-string data types.
 
 ### Wire behavior
 
@@ -23,14 +23,20 @@ Accept arrays of 1–5 non-null bulk strings. Use canonical, unsigned decimal le
 | Request | Success | Other result |
 | --- | --- | --- |
 | `PING` or `PING message` | `+PONG` or bulk echo | Wrong arity gives an error |
-| `GET key` | Bulk string | Missing or expired gives `$-1` |
+| `GET key` | Bulk string | Missing or expired gives `$-1` in RESP2 and `_` in RESP3 |
 | `SET key value [EX seconds \| PX milliseconds]` | `+OK`, replacing the old value and TTL | Invalid TTL, syntax or capacity gives an error without mutation |
 | `DEL key` | `:1` when live | `:0` when absent or expired |
 | `CLUSTER SLOTS` | Static range and primary endpoint per shard | Disabled on a standalone server |
 
-For example, sending `*2\r\n$3\r\nGET\r\n$1\r\nk\r\n` after setting `k` to the empty value returns `$0\r\n\r\n`. Missing returns `$-1\r\n`.
+For example, sending `*2\r\n$3\r\nGET\r\n$1\r\nk\r\n` after setting `k` to the empty value returns `$0\r\n\r\n`. A miss returns `$-1\r\n` in the initial protocol.
 
-Reject malformed lengths, bad framing and frames outside parser limits with a protocol error and close that connection. Drop a partial frame on EOF. Keep a connection usable after a well-framed unsupported command, a bad argument, a redirect or a capacity error. Finish all earlier valid commands in either case. A client that disconnects after sending a complete request must allow for its execution.
+### Connection setup
+
+* Start each connection in RESP2. [HELLO](https://redis.io/docs/latest/commands/hello/) returns server metadata with the actual Ratdis version. `HELLO 3` selects a RESP3 map and native nulls, and `HELLO 2` restores arrays and null bulk strings. An optional `SETNAME name` follows the protocol number. A failed negotiation leaves the protocol unchanged. The selected mode takes effect inside the current pipeline.
+* Support `ECHO message`, `SELECT 0`, `CLIENT ID`, `CLIENT GETNAME`, `CLIENT SETNAME name` and [CLIENT SETINFO](https://redis.io/docs/latest/commands/client-setinfo/) for library name and version. Names use printable ASCII without spaces. Metadata and connection IDs are local to one process. Authentication is disabled.
+* `QUIT` acknowledges and closes. A refused `MULTI` or `WATCH` also closes, discarding the rest of the stream. Use nontransactional pipelines. A client must not emulate atomic operations by retrying individual commands.
+
+Reject malformed lengths, bad framing and frames outside parser limits with a protocol error and close that connection. Drop a partial frame on EOF. Apart from the terminal cases above, keep a connection usable after a well-framed unsupported command, a bad argument, a redirect or a capacity error. Finish all earlier valid commands in either case. A client that disconnects after sending a complete request must allow for its execution.
 
 ## State and resource limits
 
