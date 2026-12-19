@@ -171,28 +171,29 @@ impl Voter {
             file.write_all(&self.buffer[..n])?;
             left -= n;
         }
-        file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
-        // Hold one table at a time. Release the accepted one before replaying
-        // the candidate. A refusal rebuilds it from the unchanged file.
-        self.cache = Cache::new();
-        let mut cache = Cache::new();
-        let floor = match journal::validate(&mut file, &mut cache, rpc::HEADER, next.bytes,
-            self.id.count, self.id.owner) {
-            Ok(f) => f,
-            Err(e) => {
-                if e.kind() != ErrorKind::InvalidData { return Err(e); }
-                drop(file);
-                drop(cache);
-                self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
-                self.reload()?;
-                return Ok(false);
-            }
-        };
+        let reused = crate::resume::reuse(self.file.as_raw_fd() as u32, file.as_raw_fd() as u32,
+            self.point.bytes, next.bytes, self.id, &mut self.buffer, &mut self.cache, &mut self.floor)
+            .ok_or_else(|| io::Error::new(ErrorKind::Other, "snapshot comparison failed"))?;
+        if !reused {
+            // Divergence or an unsuitable tail requires complete replay.
+            // Drop any tentative changes before loading the candidate.
+            file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
+            self.cache = Cache::new();
+            self.floor = match journal::validate(&mut file, &mut self.cache, rpc::HEADER,
+                next.bytes, self.id.count, self.id.owner) {
+                Ok(f) => f,
+                Err(e) => {
+                    if e.kind() != ErrorKind::InvalidData { return Err(e); }
+                    drop(file);
+                    self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
+                    self.reload()?;
+                    return Ok(false);
+                }
+            };
+        }
         frontier::stamp(&file, next.bytes)?;
         self.dir.replace(&file, DATA_NEXT, DATA)?;
         self.file = file;
-        self.cache = cache;
-        self.floor = floor;
         self.point = next;
         Ok(true)
     }

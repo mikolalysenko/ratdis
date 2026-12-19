@@ -1,0 +1,130 @@
+// Resume a confirmed, immutable generation using the normal APPEND
+// protocol. Only the absent suffix touches the network and voter disk.
+#![dialect(Rattle)]
+
+use crate::consensus::{self, Position};
+use crate::replication::{self as rpc, Identity};
+use crate::replicate;
+use std::os::linux;
+
+#[total]
+pub fn gap(confirmed: Position, old: Position, target: Position) -> Option<usize>
+    ensures select {
+        elim result [
+            Some n ↦ (confirmed ≡ old) × specs.Suffix old target n
+          | None ↦ (n : ℕ) → confirmed ≡ old → specs.Suffix old target n → ⊥
+        ]
+    }
+{
+    if !rpc::same(confirmed, old) || old.generation != target.generation || old.bytes >= target.bytes {
+        return None;
+    }
+    let n = target.bytes - old.bytes;
+    if !consensus::follows(target.term, old, old, n) { return None; }
+    Some(n)
+}
+
+#[never_panics]
+#[unconfined]
+fn full(fd: u32, at: usize, bytes: &mut [u8]) -> bool
+    requires extent {
+        (0 < length bytes.old) × (length bytes.old ≤ 1048576)
+        × (at + length bytes.old ≤ 1073741884)
+    }
+    always io { specs.Own (specs.ReadAt fd 0 at (length bytes.old) io.old) io.log }
+    ensures io { specs.CompleteRead fd at bytes.new io.old io.new result }
+{
+    let n = bytes.len() as isize;
+    if linux::pread64(fd, bytes, at) != n { return false; }
+    true
+}
+
+// Never send a short or partial read. Failure after the first send retires
+// the connection. Reuse the ordinary verified submit and receipt checks.
+#[never_panics]
+#[unconfined]
+pub fn forward(file: u32, socket: u32, id: Identity, old: Position, target: Position,
+    bytes: &mut [u8]) -> bool
+    requires gap { specs.Suffix old target (length bytes.old) }
+    always io { specs.Own (specs.Repairing file socket id old (length bytes.old) io.old) io.log }
+    ensures io {
+        result ≡ true → specs.Repaired file socket id old target bytes.new io.old io.new
+    }
+{
+    if !full(file, old.bytes, bytes) { return false; }
+    let command = replicate::header(old, bytes);
+    if !replicate::submit(Some(socket), id, command, bytes) { return false; }
+    replicate::confirm(Some(socket), true, id, target)
+}
+
+// A new term may retain the old image only after comparing every byte
+// beginning at the WAL signature. The two snapshot headers differ.
+#[never_panics]
+#[unconfined]
+fn page(src: u32, dst: u32, at: usize, left: &mut [u8], right: &mut [u8]) -> Option<bool>
+    requires extent {
+        (0 < length left.old) × (length left.old ≤ 65536)
+        × (length left.old ≡ length right.old) × (at + length left.old ≤ 1073741824)
+    }
+    always io { specs.Own (specs.ComparingPage src dst at (length left.old) io.old) io.log }
+    ensures io {
+        (length io.new ≤ length io.old + 2)
+        × (result ≡ Some true → specs.EqualPage src dst at (length left.old) io.old io.new)
+    }
+{
+    if !full(src, rpc::HEADER + at, left) { return None; }
+    if !full(dst, rpc::HEADER + at, right) { return None; }
+    Some(crate::policy::same(left, right))
+}
+
+#[never_panics]
+#[unconfined]
+fn compare(src: u32, dst: u32, total: usize, left: &mut [u8], right: &mut [u8]) -> Option<bool>
+    requires extent {
+        (length left.old ≡ 65536) × (length right.old ≡ 65536) × (total ≤ 1073741824)
+    }
+    always io { specs.Own (specs.Comparing src dst total) io.log }
+    ensures io {
+        (length io.new - length io.old ≤ 2 * ((total + 65535) / 65536))
+        × (result ≡ Some true → specs.EqualPrefix src dst (length io.old) total io.new)
+    }
+{
+    let mut at = 0usize;
+    while at < total {
+        let n = (total - at).min(rpc::CHUNK);
+        let Some(equal) = page(src, dst, at, &mut left[..n], &mut right[..n]) else { return None; };
+        if !equal { return Some(false); }
+        at += n;
+    }
+    Some(true)
+}
+
+// Some(true) means the in-memory state is now exactly the candidate's.
+// Some(false) asks the caller to load it from scratch, discarding any
+// tentative suffix effects. A failed positional read is fatal.
+#[never_panics]
+#[unconfined]
+pub fn reuse(src: u32, dst: u32, old: usize, end: usize, id: Identity, bytes: &mut [u8],
+    cache: &mut crate::cache::Cache, floor: &mut u64) -> Option<bool>
+    ensures shape {
+        result ≡ Some true → (length cache.new.buckets ≡ length cache.old.buckets)
+            × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
+    }
+    always io { specs.Own (specs.Reusing src dst old end io.old) io.log }
+    ensures io {
+        result ≡ Some true → specs.Candidate src dst old end id
+            (specs.start cache.old.buckets floor.old) (specs.start cache.new.buckets floor.new)
+            io.old io.new
+    }
+{
+    if old < crate::journal::HEADER || old > end || end > crate::journal::LIMIT ||
+        end - old > rpc::MAX_BATCH {
+        return Some(false);
+    }
+    if bytes.len() != rpc::MAX_BATCH { return None; }
+    let (left, right) = bytes.split_at_mut(rpc::CHUNK);
+    if !compare(src, dst, old, left, &mut right[..rpc::CHUNK])? { return Some(false); }
+    let tail = &mut bytes[..end - old];
+    if end != old && !full(dst, rpc::HEADER + old, tail) { return None; }
+    Some(crate::journal::intact(cache, floor, old, tail, id.count, id.owner).is_some())
+}

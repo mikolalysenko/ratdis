@@ -84,7 +84,8 @@ def port_number():
 
 
 @contextlib.contextmanager
-def running(argv, port, *, cwd=None, preexec_fn=None, startup_timeout=12, host="127.0.0.1"):
+def running(argv, port, *, cwd=None, preexec_fn=None, startup_timeout=12, host="127.0.0.1",
+            poll_interval=.01):
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=log, preexec_fn=preexec_fn)
         try:
@@ -95,7 +96,7 @@ def running(argv, port, *, cwd=None, preexec_fn=None, startup_timeout=12, host="
                         if client.command("PING") == b"PONG":
                             break
                 except (OSError, EOFError):
-                    time.sleep(.01)
+                    time.sleep(poll_interval)
             else:
                 log.seek(0)
                 raise RuntimeError(f"{argv[0]} did not start: {log.read(4096)!r}")

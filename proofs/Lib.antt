@@ -1,9 +1,21 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.specs.Resume use matched, issued, checked
+from RattleGenerated.Prelude use Some, true
+from std.Path use sym
+from Rattle.ratdis.crate.needs use resume-full-io-returns-goal,
+    resume-compare-io-loop-at-preserved-goal,
+    resume-forward-io-submit-always-goal,
+    resume-forward-io-confirm-always-goal,
+    resume-forward-io-returns-goal,
+    resume-full-io-returns-then-pread64-n-goal,
+    resume-page-io-full-2-always-goal,
+    resume-page-io-returns-goal,
+    resume-reuse-io-returns-goal
 from Rattle.ratdis.crate.needs use replicate-round-io-submit-x-always-goal,
     replicate-round-io-submit-y-always-goal, replicate-round-io-submit-z-always-goal
-from Rattle.ratdis.specs.Confirm use Offering
+from Rattle.ratdis.specs.Confirm use Offering, Offered, proposal
 from Rattle.ratdis.specs.Solicit use address
 from std.Path use subst
 from Rattle.ratdis.crate.needs use election-solicit-io-receive-reply-always-goal
@@ -713,3 +725,135 @@ replicate-round-io-submit-z-always known =
         let bound = subst (λ cmd. Offering s.c (address s.id 2) cmd known.args.batch.now known.submit-y.io log)
             known.header-command.ensures.value offer in
         (known.submit-y.io, inr (inr (inl bound)))
+
+pub resume-full-io-returns {𝓁} : resume-full-io-returns-goal {𝓁}
+resume-full-io-returns known =
+    let a = known.args in
+    let n = length a.bytes.old in
+    let load = known.pread64.ensures.io in
+    let size : known.n.result ≡ pos n = grind in
+    let got = exact a.fd a.at n known.io.old known.pread64.io
+        record { call = load.0.call; is_call = grind only load.0.is_call; is_next = load.0.is_next }
+        a.bytes.old known.borrow-pread64.new refl (grind only (load.1, known.if-pread64-n.is, size)) in
+    record { plain = _; io = (record {
+            call = load.0.call;
+            is_call = grind only (known.ranges.bytes-last_length, load.0.is_call);
+            is_next = load.0.is_next
+        }, λ _. (grind only (known.ranges.bytes-last_length, size, load.1.0, known.if-pread64-n.is),
+            grind only (got, known.end-bytes)), grind) }
+
+pub resume-compare-io-loop-at-preserved {𝓁} : resume-compare-io-loop-at-preserved-goal {𝓁}
+resume-compare-io-loop-at-preserved known =
+    let a = known.args in
+    let cur = known.loop-at in
+    let inv = cur.invariant in
+    let n = known.min-n.result in
+    let fit : (0 < n) × (n ≤ 65536) × (cur.at + n ≤ a.total) × (cur.at + n < a.total → n ≡ 65536) =
+        grind only (known.min-n.ensures.value, known.loop-at-test.is) in
+    let size : length known.index.result.old ≡ n =
+        grind only (known.index.ensures.value, length-take n cur.left, inv.1, fit.1) in
+    let bound = inv.4 known.loop-at-test.is in
+    let block = known.page-equal.ensures.io.1 (grind only (known.in-Some.is, known.if-not-equal.is)) in
+    let next = matched a.src a.dst (length known.io.old) cur.at n cur.io known.page-equal.io inv.3
+        (grind only (size, block)) in
+    (grind only (fit.2, known.at.is),
+        grind only (known.borrow-index.length, inv.1),
+        grind only (known.borrow-index-2.length, inv.2),
+        grind only (known.at.is, next),
+        grind only (known.at.is, fit.3, bound, known.page-equal.ensures.io.0),
+        omega only (known.at.is, fit.0, bound, known.page-equal.ensures.io.0))
+
+pub resume-forward-io-submit-always {𝓁} : resume-forward-io-submit-always-goal {𝓁}
+resume-forward-io-submit-always known =
+    let a = known.args in
+    let bytes = known.borrow-full.new in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering (Some a.socket) a.id cmd bytes known.full.io log)
+            known.header-command.ensures.value offer in
+        inr (known.full.io, bytes, known.borrow-full.length,
+            grind only (known.if-not-full.is, known.full.ensures.io), inl bound)
+
+pub resume-forward-io-confirm-always {𝓁} : resume-forward-io-confirm-always-goal {𝓁}
+resume-forward-io-confirm-always known =
+    let a = known.args in
+    let bytes = known.borrow-full.new in
+    own_steps λ log pull.
+        inr (known.full.io, bytes, known.borrow-full.length,
+            grind only (known.if-not-full.is, known.full.ensures.io), inr (known.submit.io,
+                issued a.socket a.id a.old known.header-command.result bytes known.full.io known.submit.io
+                    known.submit.result known.header-command.ensures.value known.if-not-submit.is known.submit.ensures.io,
+                pull))
+
+pub resume-forward-io-returns {𝓁} : resume-forward-io-returns-goal {𝓁}
+resume-forward-io-returns known =
+    let a = known.args in
+    let sent = issued a.socket a.id a.old known.header-command.result known.borrow-full.new known.full.io
+        known.submit.io known.submit.result known.header-command.ensures.value known.if-not-submit.is known.submit.ensures.io in
+    record { plain = _; io = λ ok.
+        (known.full.io, known.submit.io,
+            grind only (known.end-bytes, known.if-not-full.is, known.full.ensures.io),
+            subst (λ bytes. Offered (Some a.socket) a.id (proposal a.old bytes) bytes known.full.io known.submit.io true)
+                (sym known.end-bytes) sent,
+            grind only (ok, known.confirm.ensures.io)) }
+
+pub resume-full-io-returns-then-pread64-n {𝓁} : resume-full-io-returns-then-pread64-n-goal {𝓁}
+resume-full-io-returns-then-pread64-n known =
+    let load = known.pread64.ensures.io in
+    let size = known.ranges.bytes-last_length in
+    record { plain = _; io = (record {
+            call = load.0.call;
+            is_call = grind only (size, load.0.is_call);
+            is_next = load.0.is_next
+        }, grind, grind only (size, known.len.ensures.value, known.n.is, load.1.0, known.if-pread64-n.is)) }
+
+pub resume-page-io-full-2-always {𝓁} : resume-page-io-full-2-always-goal {𝓁}
+resume-page-io-full-2-always known =
+    let left = known.full.ensures.io in
+    let size = known.borrow-full.length in
+    let same : length known.args.left.old ≡ length known.args.right.old = grind in
+    own_steps λ log read.
+        inr (known.full.io, record {
+                call = left.0.call;
+                is_call = grind only (size, left.0.is_call);
+                is_next = left.0.is_next
+            }, grind only (size, (left.1 known.if-not-full.is).0), grind only (read, same))
+
+pub resume-page-io-returns {𝓁} : resume-page-io-returns-goal {𝓁}
+resume-page-io-returns known =
+    let left = known.full.ensures.io in
+    let right = known.full-2.ensures.io in
+    let first = left.1 known.if-not-full.is in
+    let second = right.1 known.if-not-full-2.is in
+    let size = known.borrow-full.length in
+    let other : length known.borrow-full-2.new ≡ length known.args.left.old = grind in
+    record { plain = _; io = (grind only (left.0.is_next, right.0.is_next, length-append),
+        λ ok. (known.full.io, record {
+                call = left.0.call;
+                is_call = grind only (size, left.0.is_call);
+                is_next = left.0.is_next
+            }, record {
+                call = right.0.call;
+                is_call = grind only (other, right.0.is_call);
+                is_next = right.0.is_next
+            }, grind only (size, first.0), grind only (other, second.0),
+                grind only (first.1, second.1, known.same.ensures.yes, ok))) }
+
+pub resume-reuse-io-returns {𝓁} : resume-reuse-io-returns-goal {𝓁}
+resume-reuse-io-returns known =
+    let a = known.args in
+    let step = known.not-then-end-old in
+    let prefix = known.compare.ensures.io.1 (grind only (known.in_ok-compare.is, known.if-not-compare.is)) in
+    let size : a.old + length step.tail ≡ a.end =
+        grind only (known.if-old-end.is, known.if-end-gt1048576.is, known.len.ensures.value,
+            known.if-len-ne1048576.is, known.borrow-split_at_mut.length,
+            length-take (a.end - a.old) known.borrow-split_at_mut.new, known.index-tail.ensures.value,
+            step.tail-keeps_length) in
+    record { plain = grind only (known.intact.ensures.applied, known.is_some.ensures.value);
+        io = λ ok. (known.compare.io, prefix, known.if-old-lt16.is, known.if-end-gt1073741824.is,
+            step.tail, size, checked a.id a.old (start a.cache.old.buckets a.floor.old)
+                (start a.cache.new.buckets a.floor.new) step.tail known.intact.result known.intact.ensures.applied
+                (grind only (ok, known.is_some.ensures.value)),
+            elim step.branch [
+                inl empty ↦ inl (omega only (size, empty.if-end-old.is), grind only empty.io-is)
+              | inr read ↦ inr (grind only (read.full.ensures.io, read.if-not-full.is, read.tail-is, read.io-is))
+            ]) }

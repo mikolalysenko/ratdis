@@ -18,6 +18,7 @@ mod quorum;
 mod replicate;
 mod replication;
 mod resp;
+mod resume;
 mod storage;
 mod voter;
 

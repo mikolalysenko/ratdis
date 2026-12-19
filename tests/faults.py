@@ -135,6 +135,18 @@ class Bridge:
                     dst.sendall(cutting[:cut])
                     self.fired.set()
                     return
+                if mode == "lose_first_write_ack" and src is voter:
+                    # Arm only after installation of an empty WAL. Idle
+                    # barriers can interleave before the first mutation.
+                    cutting.extend(block)
+                    if len(cutting) < HEAD.size:
+                        continue
+                    if HEAD.unpack_from(cutting)[9] > 16:
+                        self.fired.set()
+                        return
+                    dst.sendall(cutting)
+                    cutting.clear()
+                    continue
                 if mode == "partition" or (mode == "lose_ack" and src is voter):
                     self.fired.set()
                     return
