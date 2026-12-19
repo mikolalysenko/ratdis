@@ -40,6 +40,8 @@ pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, adm
 pub mod Load
 pub mod Partition
 pub from Partition use edge, valid, covers
+pub mod Append
+pub from Append use Appendable
 pub mod Increment
 pub from Increment use Ready as ReplacementReady
 pub mod Replica

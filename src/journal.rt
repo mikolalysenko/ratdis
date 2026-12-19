@@ -967,6 +967,10 @@ fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
 
 #[total]
 pub fn intact(cache: &mut Cache, floor: &mut u64, at: usize, bytes: &[u8], count: u16, owner: u16) -> Option<()>
+    ensures complete {
+        specs.valid count ≡ true → owner < count → 16 ≤ at → at + length bytes.now ≤ 1073741824 →
+        specs.Appendable count owner at (specs.start cache.old.buckets floor.old) bytes.now → result ≢ None
+    }
     ensures applied {
         result ≢ None → specs.Verified count owner at (specs.start cache.old.buckets floor.old)
                 bytes.now (specs.start cache.new.buckets floor.new)

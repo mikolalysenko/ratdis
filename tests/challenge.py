@@ -82,6 +82,7 @@ BUGS = [
     ("journal-replacement", "key, 0, row.mask(tag, 0)", "key, floor, row.mask(tag, floor)"),
     ("journal-accept", "if x.loc.0 != b || x.key.len()", "if x.key.len()"),
     ("journal-accept", "x.value.len() > MAX_VALUE", "x.value.len() >= MAX_VALUE"),
+    ("journal-intact", "if at < HEADER || bytes.len() > LIMIT", "if at <= HEADER || bytes.len() > LIMIT"),
     # Explicit proofs discharge this loop. Name the step that needs the whole batch.
     ("journal-intact", "while pos < bytes.len() {", "while pos + 1 < bytes.len() {",
      "let same : cur.pos ≡ length known.args.bytes.now = grind in"),

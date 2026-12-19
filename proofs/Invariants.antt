@@ -12,6 +12,7 @@ from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
 from native.Bits use test_bit
+from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.specs use Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, xmodem, fnv, crc_state
 from Prim.Native.Nat use ◌^◌, ◌/◌
@@ -147,7 +148,9 @@ journal-intact = record {
     × Verified now.count now.owner now.at (start now.args.cache.old.buckets now.args.floor.old)
         (take now.pos now.bytes.now) (start now.cache.old.buckets now.floor.old)
     × (length now.cache.old.buckets ≡ length now.args.cache.old.buckets)
-    × (Sound now.args.cache.old.buckets → Sound now.cache.old.buckets);
+    × (Sound now.args.cache.old.buckets → Sound now.cache.old.buckets)
+    × CanAppend now.count now.owner now.at (start now.args.cache.old.buckets now.args.floor.old)
+        now.bytes.now now.pos (start now.cache.old.buckets now.floor.old);
   loop-pos-measure = λ now. length now.bytes - now.pos;
 }
 
