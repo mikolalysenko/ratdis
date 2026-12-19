@@ -1,6 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal
+from Rattle.ratdis.specs.Replica use Verified
 from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
     vote-save-io-returns-then-write-ne60-goal, vote-save-io-swap-always-goal, vote-save-io-returns-goal,
     voter-impl-Voter-append-io-record-answer-always-goal, voter-impl-Voter-append-io-returns-goal
@@ -773,6 +775,25 @@ voter-impl-Voter-append-io-returns _ known =
     let fetched = known.not-then-not-is_empty in
     let allowed : Permitted a.self.old a.request = grind (default_tactic) in
     let payload : Payload a.peer a.request fetched.body known.io.old fetched.io = grind (default_tactic) in
+    let checked = known.intact.ensures.applied
+        (grind only (known.is_none.ensures, known.if-is_none.is)) in
+    let final : start known.borrow-intact.new.buckets known.borrow-intact-2.new
+            ≡ start a.self.new.cache.buckets a.self.new.floor = grind only known.end-self in
+    let verified = subst (λ state. Verified a.self.old.id.count a.self.old.id.owner a.self.old.point.bytes
+        (start a.self.old.cache.buckets a.self.old.floor) fetched.body state) final checked.0 in
     record { plain = grind (default_tactic); io = inr (allowed, fetched.body, fetched.io, payload,
-        grind only (known.intact.ensures.applied, known.is_none.ensures, known.if-is_none.is, known.end-self),
-        known.record-answer.ensures.io) }
+        verified, known.record-answer.ensures.io) }
+
+pub startup-tag-io-returns {𝓁} : startup-tag-io-returns-goal {𝓁}
+unfolding replicate
+startup-tag-io-returns known =
+    let got = known.pread64.ensures.io in
+    let bytes = known.borrow-pread64.new in
+    let payload = get_or got.0.call.received 0 [] in
+    let count : got.0.call.result ≡ pos 16 = grind only (got.1.0, known.if-pread64-ne16.is) in
+    let enough : 16 ≤ length payload = grind only (count, got.0.is_call.1) in
+    let size : length bytes ≡ 16 = grind only got.1.1.0.0 in
+    let exact : bytes ≡ payload = grind only (got.1.1.0.1, take_of_length-le bytes {i = length payload}
+        (omega only (enough, size))) in
+    record { plain = _; io = (got.0, λ ok. (count,
+        grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))) }

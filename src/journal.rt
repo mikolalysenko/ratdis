@@ -882,13 +882,10 @@ fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
 #[total]
 pub fn intact(cache: &mut Cache, floor: &mut u64, at: usize, bytes: &[u8], count: u8, owner: u8) -> Option<()>
     ensures applied {
-        elim result [
-            Some _ ↦ specs.Verified count owner at (specs.start cache.old.buckets floor.old)
-                    bytes.now (specs.start cache.new.buckets floor.new)
-                × (length cache.new.buckets ≡ length cache.old.buckets)
-                × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
-          | None ↦ ⊤
-        ]
+        result ≢ None → specs.Verified count owner at (specs.start cache.old.buckets floor.old)
+                bytes.now (specs.start cache.new.buckets floor.new)
+            × (length cache.new.buckets ≡ length cache.old.buckets)
+            × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
     }
 {
     if at < HEADER || bytes.len() > LIMIT || at > LIMIT - bytes.len() { return None; }
