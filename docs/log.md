@@ -289,3 +289,7 @@ The [hosted standard library build](https://github.com/mikolalysenko/ratdis/acti
 ## 2026-12-19 · Serving and replay
 
 Strengthened the journal relation to check the physical precondition at every intermediate image. [Bridge](../specs/Bridge.antt) proves by induction that each successful parse sequence, including any complete requests before a protocol failure, stages exactly a legal transition sequence from the old image to the new one. Publishing the pending suffix and replaying the same stable bytes restores the table and floor. The proof covers the identity step for OOM and redirects and both records of a time-sensitive mutation. A deliberate one-byte offset change in the live model failed in the connecting lemma. Added it to the negative suite. The local application verdict passed with the stronger commit and drain contracts.
+
+## 2026-12-19 · Second extended fault run
+
+The [checked aee4c24 build](https://github.com/mikolalysenko/ratdis/actions/runs/50428816354) completed 4,096 rounds of eight fault schedules in 1,007 seconds. The linearization checker accepted 12,288 register histories with 72,393 calls, including 12,288 uncertain outcomes. The run also drove 146,500 padding writes. The [balanced two-core experiment](../bench/results/scale-batch.jsonl) on that build reached 10.36 million requests per second. Neither experiment covers cross-host throughput.
