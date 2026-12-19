@@ -49,6 +49,7 @@ pub mod Parallel
 pub mod Bindings
 pub mod KeyHistory
 pub mod PipelineKeys
+pub mod GroupKeys
 pub mod View
 pub from View use number_reply, expiry_value, missing, found
 pub mod Store

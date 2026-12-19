@@ -1,0 +1,170 @@
+-- Per-key interpretation of the network group, including empty peers,
+-- fragmented requests, buffered work and polls that extend a batch.
+-- The intermediate state of this trace contains no table or journal.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use net-Peer, cache-Entry as Entry, cluster-Topology
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Bindings use Observe
+from Rattle.ratdis.specs.PipelineKeys use Batch, batch
+from Rattle.ratdis.specs.Pipeline use queue
+from Rattle.ratdis.specs.Receive use Processed, Prepared, Waiting, Reading, buffered
+from Rattle.ratdis.specs.Batch use Extended
+from Rattle.ratdis.specs.Group use Visited, Polling, Log, Peers, State, state, GroupPrefix
+from Rattle.ratdis.specs.Finish use CompletedGroup
+from Rattle.ratdis.specs.Observation use Report, completed
+from RattleIntegers.Integer use ℤ, pos
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use length, get_elem?, get_or, take, drop, set
+from std.Bool use Bool, true, false, ◌||◌
+from std.List use List, [], ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl, subst, sym
+
+abbrev pub Applied : List ℕ → ℕ → cluster-Topology → List ℕ → Option Entry → Option Entry → net-Peer → net-Peer → Type 0
+Applied bytes now top key old new p q =
+    (used : ℕ) × (reject : Bool) × (used ≤ length bytes)
+    × Batch bytes now top key old p.session p.output used new q.session (queue q.output top.slots q.shared) reject
+    × (buffered q ≡ drop used bytes) × (q.closing ≡ (reject || q.session.close)) × (p.shared ≡ false)
+
+abbrev pub Idle : Option Entry → Option Entry → net-Peer → net-Peer → Type 0
+Idle old new p q =
+    (old ≡ new) × (p.output ≡ q.output) × (p.session ≡ q.session)
+    × (buffered p ≡ buffered q) × (p.shared ≡ q.shared)
+
+abbrev pub Input : ℕ → cluster-Topology → List ℕ → Option Entry → Option Entry →
+    net-Peer → net-Peer → Log → Log → Type 0
+Input now top key old new p q before after =
+    let n = length p.input - p.used in
+    ((before ≡ after) × (Idle old new p q ⊎ ((p.interest ≢ 1) × Applied (buffered p) now top key old new p q)))
+    ⊎ ((r : Reading p.fd n before after) × (p.interest ≡ 1)
+        × ((((k : ℕ) → r.call.result ≡ pos k → k ≡ 0) × Idle old new p q)
+          ⊎ ((k : ℕ) × (0 < k) × (k ≤ n) × (r.call.result ≡ pos k)
+            × Applied (buffered p ++ take k (get_or r.call.received 0 [])) now top key old new p q)))
+
+abbrev End : ℕ → List ℕ → command-Store → command-Store → Option Entry → Type 0
+End now key a b new = Sound b.cache.buckets × (a.topology ≡ b.topology) × Observe b.cache.buckets key now new
+
+same : (now : ℕ) (key : List ℕ) (a b : command-Store) (old : Option Entry) →
+    a ≡ b → Sound a.cache.buckets → Observe a.cache.buckets key now old → End now key a b old
+same now key a b old equal valid had =
+    subst (λ s. End now key a s old) equal (valid, refl, had)
+
+processed : (bytes : List ℕ) (now : ℕ) (key : List ℕ) (old : Option Entry)
+    (a b : command-Store) (p q : net-Peer) →
+    Processed bytes now a b p q → Sound a.cache.buckets → Observe a.cache.buckets key now old →
+    (new : Option Entry) × End now key a b new × Applied bytes now a.topology key old new p q
+processed bytes now key old a b p q done valid had =
+    let go = batch bytes now key old a p.session p.output done.0 b q.session
+        (queue q.output b.topology.slots q.shared) done.1 done.3 valid had in
+    let result = subst (λ (top : cluster-Topology). Batch bytes now a.topology key old p.session p.output
+        done.0 go.0 q.session (queue q.output top.slots q.shared) done.1) (sym go.2) go.4 in
+    (go.0, (go.1, go.2, go.3), (done.0, done.1, done.2, result, done.5, done.6, done.8))
+
+prepared : (now : ℕ) (key : List ℕ) (old : Option Entry) (a b : command-Store)
+    (p q : net-Peer) (before after : Log) →
+    Prepared now a b p q before after → Sound a.cache.buckets → Observe a.cache.buckets key now old →
+    (new : Option Entry) × End now key a b new × Input now a.topology key old new p q before after
+prepared now key old a b p q before after done valid had =
+    let wait : Waiting a b p q → End now key a b old × Idle old old p q =
+        λ idle. (same now key a b old idle.0 valid had, (refl, idle.1, idle.2, idle.4, idle.5)) in
+    elim done [
+        inl kept ↦ elim kept.1 [
+            inl idle ↦ (old, (wait idle).0, inl (kept.0, inl (wait idle).1))
+          | inr ran ↦
+                let h = processed (buffered p) now key old a b p q ran.1 valid had in
+                (h.0, h.1, inl (kept.0, inr (ran.0, h.2)))
+        ]
+      | inr read ↦ elim read.2 [
+            inl quiet ↦
+                let h = wait quiet.1 in
+                (old, h.0, inr (read.0, read.1, inl (quiet.0, h.1)))
+          | inr got ↦
+                let bytes = buffered p ++ take got.0 (get_or read.0.call.received 0 []) in
+                let h = processed bytes now key old a b p q got.4 valid had in
+                (h.0, h.1, inr (read.0, read.1, inr (got.0, got.1, got.2, got.3, h.2)))
+        ]
+    ]
+
+pub record Clients : Type 0 where
+    pub events : List ℕ
+    pub n : ℕ
+    pub actions : List ℕ
+    pub peers : Peers
+    pub log : Log
+
+abbrev pub clients : State → Clients
+clients s = record { events = s.events; n = s.n; actions = s.actions; peers = s.peers; log = s.log }
+
+abbrev pub Visit : ℕ → ℕ → cluster-Topology → List ℕ → Option Entry → Option Entry → Clients → Clients → ℕ → Type 0
+Visit now token top key old new s t action =
+    (((length s.peers ≤ token) ⊎ (get_elem? s.peers token ≡ Some None))
+        × (action ≡ 0) × (old ≡ new) × (s.peers ≡ t.peers) × (s.log ≡ t.log))
+    ⊎ ((p q : net-Peer) × (get_elem? s.peers token ≡ Some (Some p))
+        × (t.peers ≡ set s.peers token (Some q)) × (q.fd ≡ p.fd)
+        × Input now top key old new p q s.log t.log)
+
+visit : (now token : ℕ) (key : List ℕ) (old : Option Entry) (s t : State) (action : ℕ) →
+    Visited now token s.store t.store s.peers t.peers s.log t.log action →
+    Sound s.store.cache.buckets → Observe s.store.cache.buckets key now old →
+    (new : Option Entry) × End now key s.store t.store new
+    × Visit now token s.store.topology key old new (clients s) (clients t) action
+visit now token key old s t action done valid had =
+    elim done [
+        inl empty ↦ (old, same now key s.store t.store old empty.2 valid had,
+            inl (empty.0, empty.1, refl, empty.3, empty.4))
+      | inr present ↦
+            let h = prepared now key old s.store t.store present.0 present.1 s.log t.log present.6 valid had in
+            (h.0, h.1, inr (present.0, present.1, present.2, present.3, present.4, h.2))
+    ]
+
+abbrev pub Trace : ℕ → ℕ → cluster-Topology → List ℕ → Option Entry → Clients → ℕ → Option Entry → Clients → Type 0
+Trace _ _ _ _ old first zero new current = (current ≡ first) × (new ≡ old)
+Trace ep now top key old first (suc i) new current =
+    (s t : Clients) × (mid : Option Entry) × Trace ep now top key old first i mid s
+    × (i < s.n) × (t.events ≡ s.events) × (t.n ≡ s.n) × (action : ℕ)
+    × (t.actions ≡ set s.actions i action)
+    × Visit now (get_or s.events i 0) top key mid new s t action
+    × (t.peers ≡ current.peers) × (t.actions ≡ current.actions)
+    × Extended s.events s.n current.events current.n
+    × (((s.n ≡ current.n) × (s.events ≡ current.events) × (t.log ≡ current.log))
+        ⊎ Polling ep t.log current.log)
+
+pub prefix : (ep now : ℕ) (key : List ℕ) (old : Option Entry) (initial : State) (i : ℕ) (current : State) →
+    GroupPrefix ep now initial i current →
+    Sound initial.store.cache.buckets → Observe initial.store.cache.buckets key now old →
+    (new : Option Entry) × End now key initial.store current.store new
+    × Trace ep now initial.store.topology key old (clients initial) i new (clients current)
+prefix ep now key old initial zero current start valid had =
+    (old, same now key initial.store current.store old (grind only start) valid had, (grind only start, refl))
+prefix ep now key old initial (suc i) current done valid had =
+    let s = done.0 in
+    let t = done.1 in
+    let earlier = prefix ep now key old initial i s done.2 valid had in
+    let token = get_or s.events i 0 in
+    let h = visit now token key earlier.0 s t done.3.3 done.3.5 earlier.1.0 earlier.1.2 in
+    let one = subst (λ top. Visit now token top key earlier.0 h.0 (clients s) (clients t) done.3.3)
+        (sym earlier.1.1) h.2 in
+    let end : End now key initial.store t.store h.0 =
+        (h.1.0, grind only (earlier.1.1, h.1.1), h.1.2) in
+    (h.0, subst (λ b. End now key initial.store b h.0) done.4 end,
+        (clients s, clients t, earlier.0, earlier.2, done.3.0, done.3.1, done.3.2, done.3.3, done.3.4,
+         one, done.5, done.6, done.7, done.8))
+
+-- The input transcript and authorized sends refer to exactly the same
+-- pending replies, commit boundary and returned peer cursors.
+pub audit : (ep now : ℕ) (initial : State) (events : List ℕ) (n : ℕ) (masks : List ℕ)
+    (final : command-Store) (peers : Peers) (positions : List ℕ) (results : List ℤ) (after : Log)
+    (key : List ℕ) (old : Option Entry) →
+    length initial.actions ≡ 64 → n ≤ 64 → Sound initial.store.cache.buckets →
+    Observe initial.store.cache.buckets key now old →
+    (done : CompletedGroup ep now initial events n masks final peers positions results after true) →
+    let end = clients (state events n done.1 done.2.1 done.0 done.2.0) in
+    (new : Option Entry) × Observe final.cache.buckets key now new
+    × Trace ep now initial.store.topology key old (clients initial) n new end
+    × Report now final.topology.slots done.2.1.journal done.2.0 after events n done.0 done.1 peers masks positions
+audit ep now initial events n masks final peers positions results after key old space bound valid had done =
+    let ready = state events n done.1 done.2.1 done.0 done.2.0 in
+    let h = prefix ep now key old initial n ready done.2.4.0 valid had in
+    (h.0, subst (λ t. Observe t key now h.0) (grind only done.2.2) h.1.2, h.2,
+        completed ep now initial events n masks final peers positions results after space bound done)
