@@ -16,7 +16,7 @@ from test_cluster import free_range
 from test_journal import FRONTIER, boundary, crc32c, fail_syscall
 from test_recovery import encode, watermark
 from test_release import BLOCK
-from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, bootstrap, wal
+from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, bootstrap, read_exact, wal
 from wire import Client, SERVER, server
 
 SNAPSHOT, PROMOTE = 9, 10
@@ -50,8 +50,8 @@ class Promotion(unittest.TestCase):
     def fetch(self):
         sock = self.enterContext(socket.create_connection(("127.0.0.1", self.v.port), timeout=4))
         sock.sendall(self.v.packet(FETCH, 2, PARENT))
-        self.assertEqual(sock.recv(HEAD.size, socket.MSG_WAITALL), offer_packet(self.v))
-        self.assertEqual(sock.recv(len(ORIGINAL), socket.MSG_WAITALL), ORIGINAL)
+        self.assertEqual(read_exact(sock, HEAD.size), offer_packet(self.v))
+        self.assertEqual(read_exact(sock, len(ORIGINAL)), ORIGINAL)
         return sock
 
     def test_same_stream_rewrites_header_and_only_then_acknowledges(self):
@@ -62,12 +62,12 @@ class Promotion(unittest.TestCase):
             peer = self.fetch()
             self.assertEqual(self.v.ask(PROMOTE, 2, PARENT)[:3], (REFUSED, 2, PARENT))
             peer.sendall(self.v.packet(PROMOTE, 2, PARENT))
-            self.assertEqual(peer.recv(HEAD.size, socket.MSG_WAITALL), self.v.packet(OK, 2, TARGET))
+            self.assertEqual(read_exact(peer, HEAD.size), self.v.packet(OK, 2, TARGET))
             self.assertNotEqual(self.active.stat().st_ino, before)
             self.assertEqual(self.active.read_bytes()[HEAD.size:], ORIGINAL)
             self.assertEqual(os.getxattr(self.active, FRONTIER), boundary(len(ORIGINAL)))
             peer.sendall(self.v.packet(PROMOTE, 2, PARENT))
-            self.assertEqual(peer.recv(HEAD.size, socket.MSG_WAITALL), self.v.packet(REFUSED, 2, TARGET))
+            self.assertEqual(read_exact(peer, HEAD.size), self.v.packet(REFUSED, 2, TARGET))
         with self.v.running():
             self.assertEqual(self.v.ask(FETCH, 2, TARGET)[-1], ORIGINAL)
             self.assertEqual(self.v.ask(APPEND, 1, PARENT)[0], REFUSED)
@@ -80,20 +80,20 @@ class Promotion(unittest.TestCase):
             for promise, parent in [(1, PARENT), (2, (1, 1, PARENT[-1])), (2, (1, 0, PARENT[-1] + 1))]:
                 peer = self.fetch()
                 peer.sendall(self.v.packet(PROMOTE, promise, parent))
-                self.assertEqual(peer.recv(HEAD.size, socket.MSG_WAITALL), self.v.packet(REFUSED, 2, PARENT))
+                self.assertEqual(read_exact(peer, HEAD.size), self.v.packet(REFUSED, 2, PARENT))
             peer = self.fetch()
             peer.sendall(self.v.packet(INSPECT))
-            self.assertEqual(HEAD.unpack(peer.recv(HEAD.size, socket.MSG_WAITALL))[5], OK)
+            self.assertEqual(HEAD.unpack(read_exact(peer, HEAD.size))[5], OK)
             peer.sendall(self.v.packet(PROMOTE, 2, PARENT))
-            self.assertEqual(peer.recv(HEAD.size, socket.MSG_WAITALL), self.v.packet(REFUSED, 2, PARENT))
+            self.assertEqual(read_exact(peer, HEAD.size), self.v.packet(REFUSED, 2, PARENT))
             stale = self.fetch()
             legacy = self.fetch()
             changed = wal() + encode(16, 0, b"k", b"change")
             self.assertEqual(len(changed), len(ORIGINAL))
             legacy.sendall(self.v.packet(INSTALL, 2, TARGET, changed))
-            self.assertEqual(legacy.recv(HEAD.size, socket.MSG_WAITALL), self.v.packet(OK, 2, TARGET))
+            self.assertEqual(read_exact(legacy, HEAD.size), self.v.packet(OK, 2, TARGET))
             stale.sendall(self.v.packet(PROMOTE, 2, PARENT))
-            self.assertEqual(stale.recv(HEAD.size, socket.MSG_WAITALL), self.v.packet(REFUSED, 2, TARGET))
+            self.assertEqual(read_exact(stale, HEAD.size), self.v.packet(REFUSED, 2, TARGET))
             self.assertEqual(self.v.ask(FETCH, 2, TARGET)[-1], changed)
 
     def test_high_shard_and_member_are_bound_to_the_published_snapshot(self):
@@ -109,10 +109,10 @@ class Promotion(unittest.TestCase):
         with voter.running(), socket.create_connection(("127.0.0.1", voter.port), timeout=4) as sock:
             self.assertEqual(voter.ask(PREPARE, 2)[0], OK)
             sock.sendall(voter.packet(FETCH, 2, parent))
-            self.assertEqual(sock.recv(HEAD.size, socket.MSG_WAITALL), offer_packet(voter, parent))
-            self.assertEqual(sock.recv(len(data), socket.MSG_WAITALL), data)
+            self.assertEqual(read_exact(sock, HEAD.size), offer_packet(voter, parent))
+            self.assertEqual(read_exact(sock, len(data)), data)
             sock.sendall(voter.packet(PROMOTE, 2, parent))
-            self.assertEqual(sock.recv(HEAD.size, socket.MSG_WAITALL), voter.packet(OK, 2, goal))
+            self.assertEqual(read_exact(sock, HEAD.size), voter.packet(OK, 2, goal))
         self.assertEqual((paths[2] / "ratdis.replica").read_bytes(), voter.packet(SNAPSHOT, 2, goal) + data)
         with voter.running():
             self.assertEqual(voter.ask(FETCH, 2, goal)[-1], data)
@@ -131,8 +131,8 @@ class Promotion(unittest.TestCase):
             self.assertEqual(self.v.ask(PREPARE, 2)[0], OK)
             with socket.create_connection(("127.0.0.1", self.v.port), timeout=4) as sock:
                 sock.sendall(self.v.packet(FETCH, 2, parent))
-                self.assertEqual(sock.recv(HEAD.size, socket.MSG_WAITALL), offer_packet(self.v, parent))
-                self.assertEqual(sock.recv(len(data), socket.MSG_WAITALL), data)
+                self.assertEqual(read_exact(sock, HEAD.size), offer_packet(self.v, parent))
+                self.assertEqual(read_exact(sock, len(data)), data)
                 sock.sendall(self.v.packet(PROMOTE, 2, parent))
                 sock.shutdown(socket.SHUT_WR)
             deadline = time.monotonic() + 4
@@ -144,14 +144,30 @@ class Promotion(unittest.TestCase):
             self.assertEqual(self.v.ask(FETCH, 2, goal)[-1], data)
             self.assertEqual(self.v.ask(APPEND, 2, goal, watermark(len(data), 124))[0], OK)
 
-    def fail_copy(self, inject):
+    def source_fd(self, proc):
+        directory = Path(f"/proc/{proc.pid}/fd")
+        targets = [int(fd.name) for fd in directory.iterdir() if fd.resolve() == self.active.resolve()]
+        self.assertEqual(len(targets), 1)
+        return targets[0]
+
+    def fail_copy(self, inject, *, readback=False):
         try:
             ctypes.CDLL("libseccomp.so.2")
         except OSError:
             self.skipTest("requires libseccomp.so.2")
         self.seed()
+        if readback:
+            # FETCH now also uses positional reads at the same offset.
+            # Exempt the accepted file and fail the staging readback only.
+            with self.v.running() as proc:
+                source = self.source_fd(proc)
+            def inject():
+                fail_syscall(b"pread64", equals=[(2, len(ORIGINAL)), (3, HEAD.size)],
+                             not_equals=[(0, source)])
 
         with self.v.running(preexec_fn=inject) as proc:
+            if readback:
+                self.assertEqual(self.source_fd(proc), source)
             self.assertEqual(self.v.ask(PREPARE, 2)[0], OK)
             peer = self.fetch()
             peer.sendall(self.v.packet(PROMOTE, 2, PARENT))
@@ -168,7 +184,7 @@ class Promotion(unittest.TestCase):
             self.assertEqual(self.v.ask(FETCH, 2, PARENT)[-1], ORIGINAL)
 
     def test_comparison_failure_keeps_original_and_withholds_reply(self):
-        self.fail_copy(lambda: fail_syscall(b"pread64", equals=[(2, len(ORIGINAL)), (3, HEAD.size)]))
+        self.fail_copy(None, readback=True)
 
     def test_no_space_withholds_reply_and_discards_staging_file_on_restart(self):
         self.fail_copy(lambda: fail_syscall(b"write", equals=[(2, len(ORIGINAL))],

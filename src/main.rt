@@ -28,6 +28,7 @@ mod resume;
 mod split;
 mod startup;
 mod storage;
+mod transport;
 mod vote;
 mod voter;
 mod view;

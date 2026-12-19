@@ -389,3 +389,23 @@ Both [recorded runs](evidence/3d45a7a-quorum.log) withheld the dependent pipelin
 [Run 50511807026](https://github.com/mikolalysenko/ratdis/actions/runs/50511807026) checked the executable at [df6ca74](https://github.com/mikolalysenko/ratdis/commit/df6ca74), including [the free-stack invariants](properties.md#connection-allocation-and-reuse). The same binary passed both guest suites. The three-voter runs exchanged 144 and 146 frames before isolation and dropped 11 in each partition. The write error left a durable marker. The flush error caused a read-only remount, and recovery used the independent restart fence. Both recovered the last acknowledged value and preserved the expiry across a three-hour backwards change of owner clock.
 
 The [disk transcript](evidence/df6ca74-disk.log) omits emulator package installation output. On the [full-session run](evidence/df6ca74-connections.json), `tests/full_connections.py --rounds 5` checked 393,216 commands in six passes, including one after replacing 4,096 of the 16,384 live connections. It saw 20,480 distinct IDs. Peak owner RSS was 202,656 KiB. This exercise checks isolation and admission. It does not estimate throughput.
+
+## 2026-12-19 · Bind voter transitions to the storage protocol
+
+[Run 50513520718](https://github.com/mikolalysenko/ratdis/actions/runs/50513520718)
+checked the optimized program through the [publication changes](https://github.com/mikolalysenko/ratdis/commit/2e70dbb).
+A PREPARE can advance a promise or lose its response. An INSTALL can
+publish a new generation and lose its response. Treating every failed
+connection as an unchanged vote would erase both cases. The handler now
+describes the durable vote separately from whether it keeps the connection.
+[The model](../specs/VoterStep.antt) derives the corresponding legal step.
+The loop also checks table validity and ballot bounds across requests.
+
+We replaced four snapshot loops with [one implementation](../src/transport.rt).
+A timed Python test socket returned the first 65,536 bytes of a 65,580-byte
+body from one receive. A separate socket-pair experiment reproduced that
+behavior. The test client now reads until the declared size or EOF. All
+59 focused development tests passed, including interrupted uploads and
+failed reads and writes on the second page. [The contract](replication.md#streaming-a-full-snapshot)
+states which bytes can cross each descriptor and how many calls the loop
+can make.

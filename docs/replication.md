@@ -79,9 +79,50 @@ publication stops the voter and attempts to leave the storage failure
 marker. Follow the [offline recovery procedure](storage.md) after
 checking the device.
 
+### Streaming a full snapshot
+
+The four FETCH and INSTALL paths share [one Rattle loop](../src/transport.rt).
+A voter starts after the 60-byte metadata header. An owner starts at byte
+zero. Both include the WAL signature. Senders use positional reads. Receivers
+append to a new private file. No operation retries a partial page or fills
+the remainder with old buffer contents.
+
+For a transfer of `n` bytes, the loop issues at most
+`2 × ceil(n / 65,536)` data calls per endpoint. The 1 GiB limit gives
+32,768 calls. This excludes control messages, timeouts, validation,
+publication and any separate connection attempt. Wall time also depends
+on the devices and peers. A timeout applies to one socket operation.
+
+[Relay.Page](../specs/Relay.antt) pairs a full read with the exact bytes
+sent or written. `Moving` requires that same provenance even for a
+second call that fails. `Relayed` concatenates each complete page in order
+on success. `source` proves the sent payload equals the specified file
+prefix when positional reads agree with one immutable image. The two
+endpoints assume an ordered, unmodified TCP stream and exclusive append
+access to the receiving file. The [transfer tests](../tests/test_transport.py)
+exercise truncation on either side of a page boundary and disk failures
+after a full page.
+
 ## Evidence boundary
 
 [Consensus.antt](../specs/Consensus.antt) proves safety implications for legal voter traces, one ordered command stream per term and state-preserving transfer of the maximum accepted parent from a granted majority. [Consensus guards](../src/consensus.rt) have contracts for the decisions used at run time. The [wire proof](../specs/Wire.antt) connects the parser and emitter to all fields in the byte layout. The [transfer contracts](../specs/Transfer.antt) use the actual fixed-size receives and sends on the supplied descriptors. The trace is a model. The implementation must preserve its assumptions through file system calls, message processing, crashes and ordered delivery. A checksum cannot authenticate a peer. An isolated old owner must obtain a fresh majority for every new read as well as every mutation.
+
+[VoterStep.obeys](../specs/VoterStep.antt) derives a legal consensus step
+from the postcondition of the live request handler. It includes requests
+that change a durable vote and then lose the response. `recorded` assembles
+three histories from term zero into a legal trace, including a rebuilt
+group with a nonempty initial WAL. The label for the attempt that raised
+a promise is a proof variable. It is absent from the wire.
+
+The voter loop carries identity, ballot and WAL bounds, the size of its
+batch buffer and the table invariant from verified open across normal
+returns. For INSTALL, the [publication proof](../specs/VoteInstall.antt)
+requires the frontier, file sync, rename and directory sync before the
+sender can try an OK. These results leave obligations at the boundaries.
+In particular, a crash can interrupt a request before it returns. A
+recovered voter must match its prior stable fields or an authorized
+change, and an election must associate each reply with the right attempt,
+member and parent. The tests exercise failures at these boundaries.
 
 ## Starting a three-voter shard
 

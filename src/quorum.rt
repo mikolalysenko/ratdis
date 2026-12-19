@@ -6,11 +6,12 @@ use crate::consensus::{self, Position};
 use crate::journal;
 use crate::promote::{self, Ticket};
 use crate::election;
+use crate::transport;
 use crate::replicate::{self, Sockets};
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
@@ -87,15 +88,12 @@ impl Link {
         let stream = self.socket()?;
         rpc::timeout(stream, true)?;
         let mut buffer = vec![0u8; rpc::CHUNK];
-        let mut left = point.bytes;
-        while left > 0 {
-            let size = left.min(rpc::CHUNK);
-            if !rpc::pull(stream.as_raw_fd() as u32, &mut buffer[..size]) {
-                return Err(rpc::unavailable());
-            }
-            file.write_all(&buffer[..size])?;
-            left -= size;
+        let status = transport::copy(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+            true, 0, point.bytes, &mut buffer);
+        if status == transport::STORAGE {
+            return Err(io::Error::new(io::ErrorKind::Other, "mirror write failed"));
         }
+        if status != transport::DONE { return Err(rpc::unavailable()); }
         rpc::timeout(stream, false)?;
         Ok(ticket)
     }
@@ -135,17 +133,13 @@ impl Link {
         let stream = self.socket()?;
         rpc::timeout(stream, true)?;
         Message::new(rpc::INSTALL, point.term, point).send(stream, id)?;
-        file.seek(SeekFrom::Start(0))?;
-        let mut left = point.bytes;
         let mut buffer = vec![0u8; rpc::CHUNK];
-        while left > 0 {
-            let size = left.min(rpc::CHUNK);
-            file.read_exact(&mut buffer[..size])?;
-            if !rpc::push(stream.as_raw_fd() as u32, &buffer[..size]) {
-                return Err(rpc::unavailable());
-            }
-            left -= size;
+        let status = transport::copy(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+            false, 0, point.bytes, &mut buffer);
+        if status == transport::STORAGE {
+            return Err(io::Error::new(io::ErrorKind::Other, "mirror read failed"));
         }
+        if status != transport::DONE { return Err(rpc::unavailable()); }
         if !replicate::confirm(Some(stream.as_raw_fd() as u32), true, id, point) {
             return Err(rpc::unavailable());
         }

@@ -1,6 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
+from Rattle.ratdis.crate.given use transport-copy-given, transport-copy-io-given
+from Rattle.ratdis.specs.Relay use Relayed
 from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
 from Rattle.ratdis.specs.Resume use EqualPrefix
 from Rattle.ratdis.specs.Replay use CanRead
@@ -8,7 +10,7 @@ from Rattle.ratdis.specs.Read use Retains
 from Rattle.ratdis.specs.Emit use TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
 from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given, net-pool-given, net-admit-given
-from Rattle.ratdis.crate.given use voter-run-given, voter-impl-Voter-send_file-given, voter-impl-Voter-install-given
+from Rattle.ratdis.crate.given use voter-run-given
 from Rattle.ratdis.specs.VoterStep use Voting
 from Rattle.ratdis.specs.Handles use handles
 from Rattle.ratdis.specs.Pool use Built
@@ -315,18 +317,6 @@ net-pool = record {
   loop-i-measure = λ now. now.cap - now.i;
 }
 
-abbrev pub voter-impl-Voter-send_file {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
-    (generics : _) → voter-impl-Voter-send_file-given {𝓁, _} generics
-voter-impl-Voter-send_file generics = record {
-  loop-left = λ now. length now.self.old.buffer ≡ length now.args.self.old.buffer;
-}
-
-abbrev pub voter-impl-Voter-install {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
-    (generics : _) → voter-impl-Voter-install-given {𝓁, _} generics
-voter-impl-Voter-install generics = record {
-  loop-left = λ now. length now.self.old.buffer ≡ length now.args.self.old.buffer;
-}
-
 abbrev pub voter-run {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → voter-run-given {𝓁, _} generics
 voter-run generics = record {
@@ -380,6 +370,20 @@ discovery-commands = record {
   loop-i-measure = λ cur. 21 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
+}
+
+abbrev pub transport-copy {𝓁} : transport-copy-given {𝓁, _}
+transport-copy = record {
+  loop-at = λ now. (now.at ≤ now.total) × (65536 ≤ length now.buffer.old)
+    × (now.base ≤ 60) × (now.total ≤ 1073741824);
+}
+
+abbrev pub transport-copy-io {𝓁} : transport-copy-io-given {𝓁, _}
+transport-copy-io = record {
+  loop-at = λ now. (now.at ≤ now.total) × (65536 ≤ length now.buffer.old)
+    × Relayed now.file now.peer now.receive now.base now.io.old now.at now.io.now
+    × (now.at < now.total → 65536 * (length now.io.now - length now.io.old) ≤ 2 * now.at)
+    × (65536 * (length now.io.now - length now.io.old) ≤ 2 * (now.at + 65535));
 }
 
 abbrev pub frontier-copy {𝓁} : frontier-copy-given {𝓁, _}

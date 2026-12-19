@@ -99,6 +99,8 @@ from Rattle.ratdis.crate.needs use command-short-returns-goal
 from Rattle.ratdis.crate.needs use command-plan-returns-else-extra-clause-complete-goal,
     command-plan-returns-in-Err-clause-complete-goal
 from Rattle.ratdis.specs.Rename use c_name
+from Rattle.ratdis.specs.Relay use more as relay_more
+from Rattle.ratdis.crate.needs use transport-copy-io-loop-at-preserved-goal
 from Rattle.ratdis.specs.Copy use exact, more
 from Rattle.ratdis.specs.Snapshot use zero_cells, push, wrote, ready, fresh, fresh_size, packed, flushed, finish
 from Rattle.ratdis.crate.needs use journal-impl-Journal-snapshot-pack-requires-clause-ready-goal,
@@ -791,6 +793,26 @@ frontier-page-io-returns known =
             count = grind only (size, verify.1.0, known.if-pread64-n-2.is);
             output = grind only (stored, known.same.ensures.yes ok)
         }) }
+
+pub transport-copy-io-loop-at-preserved {𝓁} : transport-copy-io-loop-at-preserved-goal {𝓁}
+transport-copy-io-loop-at-preserved known =
+    let a = known.args in
+    let cur = known.loop-at in
+    let inv = cur.invariant in
+    let n = known.min-n.result in
+    let fit : (0 < n) × (n ≤ 65536) × (cur.at + n ≤ a.total) × (cur.at + n < a.total → n ≡ 65536) =
+        grind only (known.min-n.ensures.value, known.loop-at-test.is) in
+    let size : length known.index.result.old ≡ n =
+        grind only (known.index.ensures.value, length-take n cur.buffer, inv.1, fit.1) in
+    let bound = inv.3 known.loop-at-test.is in
+    let part = known.page-status.ensures.io.1 known.if-status-ne0.is in
+    let next = relay_more a.file a.peer a.receive a.base cur.at n known.io.old cur.io known.page-status.io inv.2
+        (omega only (bound, inv.2.length_ok)) fit.0 fit.1 (grind only (size, part)) in
+    (grind only (fit.2, known.at.is),
+        grind only (known.borrow-index.length, inv.1),
+        grind only (known.at.is, next),
+        grind only (known.at.is, fit.3, bound, known.page-status.ensures.io.0),
+        omega only (known.at.is, next.length_ok, next.limit))
 
 pub frontier-copy-io-loop-at-preserved {𝓁} : frontier-copy-io-loop-at-preserved-goal {𝓁}
 frontier-copy-io-loop-at-preserved known =

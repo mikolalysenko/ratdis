@@ -1,0 +1,57 @@
+#![dialect(Rattle)]
+// A short stream operation invalidates the connection. A short disk
+// operation invalidates the copy. Neither case may advance to another page.
+use crate::replication as rpc;
+use std::os::linux;
+
+pub const DONE: u8 = 0;
+pub const LINK: u8 = 1;
+pub const STORAGE: u8 = 2;
+
+#[never_panics]
+#[unconfined]
+fn page(file: u32, peer: u32, receive: bool, offset: usize, bytes: &mut [u8]) -> u8
+    requires extent {
+        (0 < length bytes.old) × (length bytes.old ≤ 65536)
+        × (offset + length bytes.old ≤ 1073741884)
+    }
+    always io { specs.Own (specs.Moving file peer receive offset (length bytes.old) io.old) io.log }
+    ensures io {
+        (length io.new ≤ length io.old + 2)
+        × (result ≡ 0 → specs.Page file peer receive offset (length bytes.old) io.old io.new)
+    }
+{
+    if receive {
+        let n = bytes.len() as isize;
+        if !rpc::pull(peer, bytes) { return LINK; }
+        if linux::write(file, bytes) != n { return STORAGE; }
+        return DONE;
+    }
+    if !crate::resume::full(file, offset, bytes) { return STORAGE; }
+    if !rpc::push(peer, bytes) { return LINK; }
+    DONE
+}
+
+// Send from the immutable descriptor using explicit offsets. Receive on
+// the private append descriptor, which already has the optional header.
+#[never_panics]
+#[unconfined]
+pub fn copy(file: u32, peer: u32, receive: bool, base: usize, total: usize, buffer: &mut [u8]) -> u8
+    always io { specs.Own (specs.Passing file peer receive base total) io.log }
+    ensures io {
+        (length io.new - length io.old ≤ 2 * ((total + 65535) / 65536))
+        × (result ≡ 0 → specs.Relayed file peer receive base io.old total io.new)
+    }
+{
+    if base > rpc::HEADER || total > crate::journal::LIMIT || buffer.len() < rpc::CHUNK {
+        return STORAGE;
+    }
+    let mut at = 0usize;
+    while at < total {
+        let n = (total - at).min(rpc::CHUNK);
+        let status = page(file, peer, receive, base + at, &mut buffer[..n]);
+        if status != DONE { return status; }
+        at += n;
+    }
+    DONE
+}
