@@ -795,5 +795,7 @@ startup-tag-io-returns known =
     let size : length bytes ≡ 16 = grind only got.1.1.0.0 in
     let exact : bytes ≡ payload = grind only (got.1.1.0.1, take_of_length-le bytes {i = length payload}
         (omega only (enough, size))) in
-    record { plain = _; io = (got.0, λ ok. (count,
+    record { plain = _; io = (record {
+        call = got.0.call; is_call = grind only got.0.is_call; is_next = got.0.is_next
+    }, λ ok. (count,
         grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))) }
