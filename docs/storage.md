@@ -57,13 +57,36 @@ See [Linux extended attributes](https://man7.org/linux/man-pages/man7/xattr.7.ht
 
 * `--check` validates offline without changing files. It refuses any extra tail, missing metadata, failure marker, short committed prefix, invalid record or identity mismatch.
 * A normal restart refuses missing or corrupt committed data. It ignores arbitrary bytes **after** a valid committed end within the file cap, including a complete-looking record. Ratdis copies the validated prefix to a fresh private inode with two 64 KiB buffers. It compares each copy against a positional read from the destination, sets its boundary, syncs, renames and syncs the directory before serving. Offsets and voter positions survive. Remember the additional space and restart time.
-* An append, sync or boundary failure stops that process and attempts to create and sync an empty `ratdis.failed` interlock. A damaged device may refuse even that. The independently recorded boundary is required in both cases. A fresh descriptor can miss an earlier writeback error, as described by [Rebello et al.](https://www.usenix.org/conference/atc20/presentation/rebello). Startup never promotes unmarked bytes by syncing the old file.
+* An empty `ratdis.failed` file is a best-effort operator interlock. A full or damaged device may refuse even this file. Absence of the marker does not certify healthy media. A fresh descriptor can miss an earlier writeback error, as described by [Rebello et al.](https://www.usenix.org/conference/atc20/presentation/rebello). Startup never promotes unmarked bytes by syncing the old file.
 * When the interlock is present, disable restarts. Preserve the data, diagnose the device and confirm the filesystem is healthy. For a standalone journal run `ratdis --dir DIR --recover` offline, then `ratdis --dir DIR --check`. For a voter supply its original voter identity and port to both commands. Recovery only clears the interlock after successfully replacing the validated generation. A missing or invalid committed prefix requires recovery from an authoritative source. Never reinitialize an existing member as a shortcut.
 * A backup must preserve the extended attribute with the same inode contents and include the original voter promise where applicable. Stop the process for an offline copy. An older image of a voter must never rejoin an active group. CRC32C detects accidental corruption with limited coverage. It cannot establish freshness or protect against hostile storage.
 
 On startup a short read, short write or unequal readback aborts renewal. A valid replacement includes a complete copy before the attribute update. The [installation procedure](../src/storage.rt) syncs the new file, renames relative to the locked directory and syncs that directory. If the final sync fails the service must exit, even though the new name may already be visible. On restart only a validated generation can be installed. A readback can come from the page cache and does not replace either sync.
 
 Development logs from before this format lack the boundary. An automatic conversion would guess which bytes were committed. Refill a new cache from the authoritative store, or export keys through the old server after validating that data independently. Missing metadata always fails closed.
+
+### When a storage fault requires intervention
+
+The following failure paths stop the process. Check the device before
+restarting. A storage failure never authorizes a dependent reply.
+
+| Failed operation | State at restart |
+|---|---|
+| [Standalone commit](../src/journal.rt) or [voter APPEND](../src/voter.rt) | The process attempts to create and sync the marker. The committed frontier determines which records survived. |
+| Voter PREPARE or PROMOTE publication after opening the stage | The voter attempts to create and sync the marker. A failed final directory sync can leave a new promise or position visible without a reply. |
+| First creation, startup renewal, compaction or ordinary voter INSTALL | These use a separate inode. The process adds no marker on this path. Before rename, the old name remains authoritative. After rename, revalidate whichever complete generation is visible. A stale stage never supplants it. |
+| Opening a stage, or writing a quorum owner's disposable mirror | No marker is added. Check the working directory and permissions. A quorum owner must elect again from voters. |
+
+A marker blocks an owner or standby before it can request new promises,
+even in an otherwise empty working directory. Apply recovery to the
+original standalone journal or voter. A working directory for a quorum
+owner contains no authoritative journal. Use a separate healthy private
+directory for that role.
+
+[Creation faults](../tests/test_initialization.py) exercise both sides of
+the rename. [Voter faults](../tests/test_voter.py) check automatic restart
+after an interrupted INSTALL, and [promotion faults](../tests/test_promotion.py)
+check the interlock and offline recovery.
 
 ## Testing below the filesystem
 

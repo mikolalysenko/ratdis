@@ -1,0 +1,20 @@
+{"wal_bytes": 16777232, "sha256": {"baseline": "a9141b79e781e689a6a3a2c013cd3de2f9b62c04f352e9b6cd24f6874a219a4b", "previous": "a94fc3c50399a6a64369ce578535570fc369c5f8997380d43e64ae958c345663", "candidate": "e34bbaeb3f1cf5a664aa367ce2469e84e6ae7bf71ce97f8c6778f4265f3dec3a"}, "wal_sha256": "d87023c61b25070ce97e559b21b6e31985430352d12d19bb6bd25c1af2c72313", "cpus": [13, 14]}
+{"trial": 1, "binary": "baseline", "election_s": 2.033953, "owner_cpu_s": 0.15, "voter_cpu_s": 0.43, "owner_thread_ns": 154779419, "voter_thread_ns": 439080456, "repair": "install"}
+{"trial": 1, "binary": "previous", "election_s": 0.751592, "owner_cpu_s": 0.02, "voter_cpu_s": 0.03, "owner_thread_ns": 29941616, "voter_thread_ns": 48293811, "repair": "append"}
+{"trial": 1, "binary": "candidate", "election_s": 0.626673, "owner_cpu_s": 0.01, "voter_cpu_s": 0.06, "owner_thread_ns": 26430482, "voter_thread_ns": 46112272, "repair": "append"}
+{"trial": 2, "binary": "candidate", "election_s": 0.193065, "owner_cpu_s": 0.01, "voter_cpu_s": 0.04, "owner_thread_ns": 26319016, "voter_thread_ns": 45404712, "repair": "append"}
+{"trial": 2, "binary": "previous", "election_s": 0.171149, "owner_cpu_s": 0.02, "voter_cpu_s": 0.04, "owner_thread_ns": 29824891, "voter_thread_ns": 48728304, "repair": "append"}
+{"trial": 2, "binary": "baseline", "election_s": 1.343148, "owner_cpu_s": 0.14, "voter_cpu_s": 0.44, "owner_thread_ns": 155739079, "voter_thread_ns": 439900168, "repair": "install"}
+{"trial": 3, "binary": "previous", "election_s": 0.177233, "owner_cpu_s": 0.02, "voter_cpu_s": 0.03, "owner_thread_ns": 31013036, "voter_thread_ns": 47910710, "repair": "append"}
+{"trial": 3, "binary": "candidate", "election_s": 0.163366, "owner_cpu_s": 0.01, "voter_cpu_s": 0.05, "owner_thread_ns": 25962103, "voter_thread_ns": 45143793, "repair": "append"}
+{"trial": 3, "binary": "baseline", "election_s": 1.448146, "owner_cpu_s": 0.14, "voter_cpu_s": 0.43, "owner_thread_ns": 155564606, "voter_thread_ns": 440401754, "repair": "install"}
+{"trial": 4, "binary": "baseline", "election_s": 1.273705, "owner_cpu_s": 0.14, "voter_cpu_s": 0.42, "owner_thread_ns": 156509508, "voter_thread_ns": 442864599, "repair": "install"}
+{"trial": 4, "binary": "candidate", "election_s": 0.164355, "owner_cpu_s": 0.01, "voter_cpu_s": 0.04, "owner_thread_ns": 25667101, "voter_thread_ns": 44825970, "repair": "append"}
+{"trial": 4, "binary": "previous", "election_s": 0.193741, "owner_cpu_s": 0.02, "voter_cpu_s": 0.04, "owner_thread_ns": 30725239, "voter_thread_ns": 49618812, "repair": "append"}
+{"trial": 5, "binary": "candidate", "election_s": 0.170521, "owner_cpu_s": 0.02, "voter_cpu_s": 0.05, "owner_thread_ns": 26766484, "voter_thread_ns": 44322925, "repair": "append"}
+{"trial": 5, "binary": "baseline", "election_s": 1.263782, "owner_cpu_s": 0.15, "voter_cpu_s": 0.42, "owner_thread_ns": 155372845, "voter_thread_ns": 439848119, "repair": "install"}
+{"trial": 5, "binary": "previous", "election_s": 0.286445, "owner_cpu_s": 0.02, "voter_cpu_s": 0.03, "owner_thread_ns": 29539332, "voter_thread_ns": 48456589, "repair": "append"}
+{"trial": 6, "binary": "previous", "election_s": 0.1769, "owner_cpu_s": 0.02, "voter_cpu_s": 0.04, "owner_thread_ns": 31107367, "voter_thread_ns": 47676336, "repair": "append"}
+{"trial": 6, "binary": "baseline", "election_s": 0.763759, "owner_cpu_s": 0.14, "voter_cpu_s": 0.43, "owner_thread_ns": 155039468, "voter_thread_ns": 438884307, "repair": "install"}
+{"trial": 6, "binary": "candidate", "election_s": 0.165323, "owner_cpu_s": 0.01, "voter_cpu_s": 0.04, "owner_thread_ns": 26479530, "voter_thread_ns": 45138725, "repair": "append"}
+{"median_election_s": {"baseline": 1.3084265, "previous": 0.185487, "candidate": 0.16792200000000002}, "median_paired_speedup": {"baseline": 7.184135677665674, "previous": 1.1318394612580631}, "candidate_wins": {"baseline": 6, "previous": 5}}
