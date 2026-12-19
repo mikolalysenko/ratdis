@@ -1,0 +1,266 @@
+// One leader per term. A successful election still has to install the
+// selected state on two voters before it can bind the client port.
+use crate::cache::Cache;
+use crate::consensus::{self, Position};
+use crate::journal;
+use crate::net::Clock;
+use crate::replication::{self as rpc, Identity, Message};
+use crate::storage::Directory;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+pub const MIRROR: &str = "ratdis.mirror";
+pub const NEXT: &str = "ratdis.mirror.next";
+
+pub struct Group {
+    pub number: u64,
+    pub addresses: [SocketAddr; 3],
+}
+
+struct Link {
+    id: Identity,
+    address: SocketAddr,
+    stream: Option<TcpStream>,
+}
+
+impl Link {
+    fn socket(&mut self) -> io::Result<&mut TcpStream> {
+        self.stream.as_mut().ok_or_else(rpc::unavailable)
+    }
+
+    fn request(&mut self, command: Message) -> io::Result<Message> {
+        let id = self.id;
+        let stream = self.socket()?;
+        command.send(stream, id)?;
+        let status = Message::read(stream, id)?;
+        if status.op != rpc::OK || status.point.term > status.promise { return Err(rpc::unavailable()); }
+        Ok(status)
+    }
+
+    fn connect(&mut self) -> io::Result<Message> {
+        let stream = TcpStream::connect_timeout(&self.address, Duration::from_millis(250))?;
+        rpc::configure(&stream)?;
+        self.stream = Some(stream);
+        self.request(Message::new(rpc::INSPECT, 0, rpc::empty()))
+    }
+
+    fn prepare(&mut self, term: u64) -> io::Result<Position> {
+        let reply = self.request(Message::new(rpc::PREPARE, term, rpc::empty()))?;
+        if reply.promise != term || reply.point.term >= term { return Err(rpc::unavailable()); }
+        Ok(reply.point)
+    }
+
+    fn fetch(&mut self, term: u64, point: Position, file: &mut File) -> io::Result<()> {
+        let reply = self.request(Message::new(rpc::FETCH, term, point))?;
+        if reply.promise != term || !rpc::same(point, reply.point) { return Err(rpc::unavailable()); }
+        let stream = self.socket()?;
+        rpc::timeout(stream, true)?;
+        let mut buffer = vec![0u8; rpc::CHUNK];
+        let mut left = point.bytes;
+        while left > 0 {
+            let size = left.min(buffer.len());
+            stream.read_exact(&mut buffer[..size])?;
+            file.write_all(&buffer[..size])?;
+            left -= size;
+        }
+        rpc::timeout(stream, false)
+    }
+
+    fn confirm(&mut self, point: Position) -> io::Result<()> {
+        let id = self.id;
+        let reply = Message::read(self.socket()?, id)?;
+        if reply.op != rpc::OK || reply.promise != point.term || !rpc::same(reply.point, point) {
+            return Err(rpc::unavailable());
+        }
+        Ok(())
+    }
+
+    fn send_append(&mut self, msg: Message, body: &[u8]) -> io::Result<()> {
+        let id = self.id;
+        let stream = self.socket()?;
+        msg.send(stream, id)?;
+        stream.write_all(body)
+    }
+
+    fn install(&mut self, point: Position, file: &mut File) -> io::Result<()> {
+        let id = self.id;
+        let stream = self.socket()?;
+        rpc::timeout(stream, true)?;
+        Message::new(rpc::INSTALL, point.term, point).send(stream, id)?;
+        file.seek(SeekFrom::Start(0))?;
+        let mut left = point.bytes;
+        let mut buffer = vec![0u8; rpc::CHUNK];
+        while left > 0 {
+            let size = left.min(buffer.len());
+            file.read_exact(&mut buffer[..size])?;
+            stream.write_all(&buffer[..size])?;
+            left -= size;
+        }
+        self.confirm(point)?;
+        rpc::timeout(self.socket()?, false)
+    }
+
+    fn repair(&mut self, point: Position, file: &mut File) -> io::Result<()> {
+        let status = self.connect()?;
+        if status.promise > point.term { return Err(rpc::unavailable()); }
+        let old = if status.promise < point.term { self.prepare(point.term)? } else { status.point };
+        if rpc::same(old, point) { return Ok(()); }
+        if !consensus::newer(point, old) { return Err(rpc::unavailable()); }
+        self.install(point, file)
+    }
+}
+
+pub struct Owner {
+    links: Vec<Link>,
+    point: Position,
+    repair_at: Instant,
+}
+
+fn enough(votes: [bool; 3]) -> bool {
+    consensus::majority(votes[0], votes[1], votes[2])
+}
+
+// Return an owner with the highest reported parent still to be copied.
+// A failed ballot is never resumed with the same responses.
+fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, usize, Position)>> {
+    let mut links = Vec::new();
+    let mut highest = 0u64;
+    let mut ready = [false; 3];
+    for i in 0..3 {
+        let id = Identity::new(group.number, count, owner, i as u8).ok_or_else(rpc::invalid)?;
+        let mut member = Link { id, address: group.addresses[i], stream: None };
+        if let Ok(status) = member.connect() {
+            highest = highest.max(status.promise);
+            ready[i] = status.size == 0;
+        }
+        if !ready[i] { member.stream = None; }
+        links.push(member);
+    }
+    if !enough(ready) { return Ok(None); }
+    let next = highest.checked_add(1).ok_or_else(rpc::invalid)?;
+    let mut source = None;
+    let mut selected = rpc::empty();
+    let mut granted = [false; 3];
+    for i in 0..3 {
+        let member = &mut links[i];
+        if let Ok(point) = member.prepare(next) {
+            granted[i] = true;
+            if source.is_none() || consensus::newer(point, selected) {
+                selected = point;
+                source = Some(i);
+            }
+        } else {
+            member.stream = None;
+        }
+    }
+    if !enough(granted) { return Ok(None); }
+    let point = Position { term: next, generation: 0, bytes: selected.bytes };
+    let active = Owner { links, point, repair_at: Instant::now() };
+    Ok(Some((active, source.ok_or_else(rpc::invalid)?, selected)))
+}
+
+impl Owner {
+    pub fn elect(group: Group, dir: &Directory, count: u8, owner: u8, wait: bool,
+        cache: &mut Cache, clock: &Clock) -> io::Result<(Self, File)> {
+        if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
+            return Err(rpc::invalid());
+        }
+        let (mut active, source, parent) = loop {
+            if let Some(result) = campaign(&group, count, owner)? { break result; }
+            if !wait { return Err(rpc::unavailable()); }
+            let stagger = std::os::linux::getpid() as u64 % 250;
+            std::thread::sleep(Duration::from_millis(450 + stagger));
+        };
+        // This private working copy is dispensable. Never consult it as
+        // authority or fall back to a different parent on transfer failure.
+        let tag = journal::signature(count, owner);
+        dir.discard(NEXT, &tag)?;
+        dir.discard(MIRROR, &tag)?;
+        let mut file = dir.open(NEXT, true)?;
+        let term = active.point.term;
+        active.links[source].fetch(term, parent, &mut file)?;
+        file.seek(SeekFrom::Start(0))?;
+        if journal::validate(&mut file, cache, parent.bytes, count, owner, clock)? != parent.bytes {
+            return Err(rpc::invalid());
+        }
+        dir.replace(&file, NEXT, MIRROR)?;
+        active.broadcast(&mut file)?;
+        let _ = writeln!(io::stderr(), "ratdis: installed term {term} from voter {source}");
+        Ok((active, file))
+    }
+
+    fn broadcast(&mut self, file: &mut File) -> io::Result<()> {
+        let mut accepted = [false; 3];
+        for i in 0..3 {
+            let link = &mut self.links[i];
+            if link.stream.is_some() && link.install(self.point, file).is_ok() {
+                accepted[i] = true;
+            } else {
+                link.stream = None;
+            }
+        }
+        if !enough(accepted) { return Err(rpc::unavailable()); }
+        Ok(())
+    }
+
+    pub fn compact(&mut self, file: &mut File, bytes: usize) -> io::Result<()> {
+        self.point.generation = self.point.generation.checked_add(1).ok_or_else(rpc::invalid)?;
+        self.point.bytes = bytes;
+        self.broadcast(file)
+    }
+
+    // Send to all attached voters before waiting for any reply. Responses
+    // are tied to one stream, voter's identity, promise and exact position.
+    pub fn barrier(&mut self, file: &mut File, offset: usize, batch: &[u8]) -> io::Result<()> {
+        if offset != self.point.bytes ||
+            !consensus::follows(self.point.term, self.point, self.point, batch.len()) {
+            return Err(rpc::invalid());
+        }
+        let mut msg = Message::new(rpc::APPEND, self.point.term, self.point);
+        msg.size = batch.len();
+        msg.checksum = journal::crc(batch);
+        let mut after = self.point;
+        after.bytes += batch.len();
+        let mut accepted = [false; 3];
+        for member in &mut self.links {
+            if member.stream.is_some() && member.send_append(msg, batch).is_err() {
+                member.stream = None;
+            }
+        }
+        for i in 0..3 {
+            let member = &mut self.links[i];
+            if member.stream.is_some() && member.confirm(after).is_ok() {
+                accepted[i] = true;
+            } else {
+                member.stream = None;
+            }
+        }
+        if !enough(accepted) { return Err(rpc::unavailable()); }
+        self.point = after;
+        if !self.healthy() && self.repair_at.elapsed().as_millis() >= 1000 {
+            for member in &mut self.links {
+                if member.stream.is_none() {
+                    if member.repair(after, file).is_err() { member.stream = None; }
+                    else {
+                        let index = member.id.member;
+                        let _ = writeln!(io::stderr(), "ratdis: rejoined voter {index}");
+                    }
+                }
+            }
+            self.repair_at = Instant::now();
+        }
+        Ok(())
+    }
+
+    fn healthy(&self) -> bool {
+        self.links.iter().all(|member| member.stream.is_some())
+    }
+
+    pub fn connected(&self) -> usize {
+        self.links.iter().filter(|member| member.stream.is_some()).count()
+    }
+
+    pub fn position(&self) -> Position { self.point }
+}

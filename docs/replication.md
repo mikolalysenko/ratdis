@@ -42,3 +42,27 @@ One request at a time per TCP connection. All integer fields are little-endian. 
 ## Evidence boundary
 
 [Consensus.antt](../specs/Consensus.antt) proves safety implications for legal voter traces, one ordered command stream per term and state-preserving transfer of the maximum accepted parent from a granted majority. [Consensus guards](../src/consensus.rt) have contracts for the decisions used at run time. The trace is a model. The implementation must preserve its assumptions through file system calls, message processing, crashes and ordered delivery. A checksum cannot authenticate a peer. An isolated old owner must obtain a fresh majority for every new read as well as every mutation.
+
+## Starting a three-voter shard
+
+Use one terminal per process. This example puts all three voters on the same machine to exercise the protocol. To tolerate loss of a host, place voters on separate hosts with independent local durable storage and authenticated connectivity. One private endpoint must always lead to the same voter, including after restart.
+
+```sh
+mkdir -m 700 v0 v1 v2 owner standby
+ratdis --voter 721 0 0 1 --dir v0 --port 7400 --init
+ratdis --voter 721 1 0 1 --dir v1 --port 7401 --init
+ratdis --voter 721 2 0 1 --dir v2 --port 7402 --init
+```
+
+The voter arguments give the group, voter index, shard index and number of shards. Omit `--init` on every subsequent start. The owner connects to these endpoints in index order.
+
+```sh
+ratdis --dir owner --port 6380 --quorum 721 127.0.0.1:7400 127.0.0.1:7401 127.0.0.1:7402
+ratdis --dir standby --port 6380 --quorum 721 127.0.0.1:7400 127.0.0.1:7401 127.0.0.1:7402 --standby
+```
+
+Use the second command only for a waiting contender. It retries an election if fewer than two voters are eligible. A recent confirmation can suppress an election for three seconds. An active owner contacts voters on each group and at least attempts a heartbeat on an idle 400 ms timeout. Losing a majority terminates the owner. A supervisor should restart a stopped contender. If a paused owner still holds the same port, a new process cannot bind it until it is released. For different hosts use a stable client endpoint with external health routing. Ratdis never moves an IP address.
+
+The owner has a disposable `ratdis.mirror` file. Every election recovers from an actual majority. Only their persistent storage provides durability. After a voter returns, the serving owner periodically attempts to bring it up to date. A stalled disk, initial recovery, replacement or repair can delay a whole shard. There is no real-time availability guarantee.
+
+For a cluster, start one separate group per range, using the same shard index and count on all its voters. Pass the usual `--cluster BASE COUNT` to each owner. Use `--advertise IP,IP,...` in the same slot order everywhere. If one group is fenced, the other groups still serve their own ranges.

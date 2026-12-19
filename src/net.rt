@@ -150,7 +150,8 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
     for _ in 0..CLIENTS { peers.push(None); }
     let mut events = [0u8; 12 * EVENTS];
     let mut actions = [CLOSE; EVENTS];
-    let timeout = if idle == 0 { u32::MAX } else { 1000 };
+    let replicated = store.journal.as_ref().is_some_and(|log| log.leader.is_some());
+    let timeout = if replicated { crate::replication::PULSE_MS } else if idle == 0 { u32::MAX } else { 1000 };
     let mut sweep = clock.epoch;
     loop {
         if let Some(log) = &mut store.journal {

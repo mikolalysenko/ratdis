@@ -175,3 +175,7 @@ Redis 8.12.2 rejected `EX +1` and `EX 01` in the reference process. Keeping cano
 ## 2026-12-19 · Persistent voters
 
 Implemented the [storage protocol](replication.md) and a separate test client. Five direct protocol tests exercise persistent promises, refusal of old-term reads and writes, metadata damage, mixed identities, failed rename and data sync, torn appends and an interrupted snapshot. The voter never exposes a GET or SET interface. The owner coordinator is the next integration step.
+
+## 2026-12-19 · Owner elections and recovery
+
+Connected normal Redis commands to three durable voters. The owner fetches the maximum accepted parent from its grants, verifies and installs it on a majority, and only then starts service. Every ready group now has a quorum barrier in this profile. Authority never comes from the owner's working copy. The application theorem passed. Seven [new drills](../tests/test_quorum.py) passed on a development build, including a paused old owner, same-port standby takeover, no majority, mixed identities, follower catch-up, working-copy loss and a compacted generation beating a longer stale log. This is process-level evidence on isolated loopback.
