@@ -312,14 +312,15 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
 {
     let mut pos = 0;
     while pos < bytes.len() && out.len() < OUTPUT && !session.close {
-        match resp::parse(&bytes[pos..]) {
+        // Borrow the decoded frame so dispatch needn't copy spare argument slots.
+        match &resp::parse(&bytes[pos..]) {
             Ok(request) => {
                 // A shared map fills this output group. Resume the
                 // remaining pipeline on EPOLLOUT after its last segment.
-                if deferred(&store.topology, &request, out.len()) {
+                if deferred(&store.topology, request, out.len()) {
                     return (pos + request.used, false, true);
                 }
-                store.execute(&request, session, now, out);
+                store.execute(request, session, now, out);
                 pos += request.used;
             }
             Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false, false),

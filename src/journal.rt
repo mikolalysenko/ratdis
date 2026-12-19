@@ -652,6 +652,7 @@ impl Journal {
             × (result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced))
         }
         ensures descriptor { self.new.fd ≡ self.old.fd }
+        ensures target { specs.JournalTarget self.old self.new }
         always io { specs.Own (specs.Deciding self.old replies.now io.old) io.log }
         ensures io { specs.Decided self.old replies.now results.new io.old io.new result }
     {
@@ -868,7 +869,13 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
         }
         policy::erase(&mut cache.buckets[b], i);
     } else {
-        policy::install(&mut cache.buckets[b], i, key, value, deadline, tag, false);
+        // Before clock records, a finite lease could expire without
+        // leaving evidence in the WAL. Persistent keys always need
+        // an exact match, as do all unexpired keys after a clock.
+        let keep = i < entries.len() && *floor < entries[i].deadline
+            && (*floor != 0 || entries[i].deadline > i64::MAX as u64);
+        if keep && !policy::same(entries[i].key.as_slice(), key) { return false; }
+        policy::install(&mut cache.buckets[b], i, key, value, deadline, tag, keep);
     }
     true
 }

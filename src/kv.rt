@@ -15,6 +15,7 @@ pub struct Action<'a> {
     pub deadline: u64,
     pub delete: bool,
     pub view: view::View,
+    pub flags: crate::setopt::Flags,
 }
 
 // Reserve a whole operation before appending its optional clock and change.
@@ -61,50 +62,94 @@ fn moment(entries: &[Entry], i: usize, hit: bool, q: &Action<'_>, now: u64, floo
     0
 }
 
+#[inline]
+#[total]
+fn blocked(flags: crate::setopt::Flags, hit: bool) -> bool
+    ensures { result ≡ specs.blocked flags hit }
+{
+    (flags.nx && hit) || (flags.xx && !hit)
+}
+
+// Decide the condition and the inherited deadline at the same position
+// and instant used by the mutation. A refusal is an ordinary read for
+// durability, including the time floor on an observed expiry.
+#[inline]
+#[total]
+fn decide<'a>(request: &Action<'a>, entries: &[Entry], i: usize, hit: bool, now: u64) -> Action<'a>
+    requires { specs.Choice entries.now request.now.key.now now i hit × specs.Suitable request.now now }
+    ensures exact { result ≡ specs.effective request.now entries.now i hit }
+    ensures key { result.key.now ≡ request.now.key.now }
+    ensures size { length result.value.now ≤ length request.now.value.now }
+    ensures valid { specs.Suitable result now }
+{
+    let mut active = *request;
+    if blocked(request.flags, hit) {
+        active.deadline = 0;
+        active.value = b"";
+    } else if request.flags.keep && hit && request.deadline != 0 {
+        let d = entries[i].deadline;
+        if d <= i64::MAX as u64 || d == u64::MAX { active.deadline = d; }
+    }
+    active
+}
+
 // The same proof covers volatile, standalone and quorum execution. Returning
 // the chosen index and hit lets callers use the exact lookup witness.
 #[total]
 pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8,
-    q: &Action<'_>, now: u64, three: bool, out: &mut Vec<u8>) -> (usize, bool)
+    request: &Action<'_>, now: u64, three: bool, out: &mut Vec<u8>) -> (usize, bool)
     requires address { b < 4096 }
-    requires fingerprint { tag ≡ specs.fingerprint q.now.key.now }
-    requires request { specs.Suitable q.now now }
+    requires fingerprint { tag ≡ specs.fingerprint request.now.key.now }
+    requires request { specs.Suitable request.now now }
     ensures space {
-        specs.charge log.new now ≤ specs.charge log.old now + 28 + length q.now.key.now + length q.now.value.now
+        specs.charge log.new now ≤ specs.charge log.old now + 28 + length request.now.key.now + length request.now.value.now
     }
-    ensures selection { specs.Choice entries.old q.now.key.now now result.0 result.1 }
-    ensures log_delta { specs.ActionLog entries.old b result.0 result.1 q.now now log.old log.new }
-    ensures state { entries.new ≡ specs.changed entries.old b result.0 result.1 q.now now log.old }
-    ensures response { out.new ≡ out.old ++ specs.Answer entries.old b result.0 result.1 q.now now log.old three }
+    ensures selection { specs.Choice entries.old request.now.key.now now result.0 result.1 }
+    ensures adjusted { specs.Suitable (specs.effective request.now entries.old result.0 result.1) now }
+    ensures log_delta {
+        let chosen = specs.effective request.now entries.old result.0 result.1 in
+        specs.ActionLog entries.old b result.0 result.1 chosen now log.old log.new
+    }
+    ensures state {
+        let chosen = specs.effective request.now entries.old result.0 result.1 in
+        entries.new ≡ specs.changed entries.old b result.0 result.1 chosen now log.old
+    }
+    ensures response {
+        let chosen = specs.effective request.now entries.old result.0 result.1 in
+        out.new ≡ out.old ++ specs.Answer entries.old b result.0 result.1 chosen now log.old three
+    }
     ensures unrelated {
-        (j : ℕ) (e : types.cache-Entry) → now < e.deadline → e.key ≢ q.now.key.now →
+        (j : ℕ) (e : types.cache-Entry) → now < e.deadline → e.key ≢ request.now.key.now →
         (get_elem? entries.old j ≡ Some e → get_elem? entries.new j ≡ Some e)
         × (get_elem? entries.new j ≡ Some e → get_elem? entries.old j ≡ Some e)
     }
     ensures installed {
-        0 < q.now.deadline → result.0 < 16 →
-        specs.allowed entries.old b result.0 result.1 q.now now log.old ≡ true →
+        let chosen = specs.effective request.now entries.old result.0 result.1 in
+        0 < chosen.deadline → result.0 < 16 →
+        specs.allowed entries.old b result.0 result.1 chosen now log.old ≡ true →
         (e : types.cache-Entry) × (get_elem? entries.new result.0 ≡ Some e)
-            × (e.key ≡ q.now.key.now) × (e.value ≡ q.now.value.now) × (e.deadline ≡ q.now.deadline)
+            × (e.key ≡ chosen.key.now) × (e.value ≡ chosen.value.now) × (e.deadline ≡ chosen.deadline)
     }
     ensures removed {
+        let chosen = specs.effective request.now entries.old result.0 result.1 in
         length entries.old ≤ 16 → specs.Unique entries.old 0 →
-        q.now.delete ≡ true → specs.allowed entries.old b result.0 result.1 q.now now log.old ≡ true →
+        chosen.delete ≡ true → specs.allowed entries.old b result.0 result.1 chosen now log.old ≡ true →
         (j : ℕ) (e : types.cache-Entry) → get_elem? entries.new j ≡ Some e → now < e.deadline →
-            e.key ≢ q.now.key.now
+            e.key ≢ chosen.key.now
     }
     ensures durable_expiry {
+        let chosen = specs.effective request.now entries.old result.0 result.1 in
         length entries.old ≤ 16 → specs.Unique entries.old 0 →
-        specs.full q.now result.0 ≡ false →
-        specs.allowed entries.old b result.0 result.1 q.now now log.old ≡ true →
+        specs.full chosen result.0 ≡ false →
+        specs.allowed entries.old b result.0 result.1 chosen now log.old ≡ true →
         (before after : types.journal-Journal) → log.old ≡ Some before → log.new ≡ Some after →
         (before.floor ≤ after.floor)
-        × (0 < q.now.deadline → q.now.deadline < 18446744073709551615 → now ≤ after.floor)
+        × (0 < chosen.deadline → chosen.deadline < 18446744073709551615 → now ≤ after.floor)
         × ((j : ℕ) (e : types.cache-Entry) → get_elem? entries.old j ≡ Some e →
-            e.key ≡ q.now.key.now → e.deadline ≤ now → e.deadline ≤ after.floor)
+            e.key ≡ chosen.key.now → e.deadline ≤ now → e.deadline ≤ after.floor)
     }
     ensures placement {
-        specs.bucket q.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
+        specs.bucket request.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
     }
     ensures preserves {
         length entries.old ≤ 16 → specs.Unique entries.old 0 →
@@ -113,7 +158,9 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
 {
     entries.adjust(now);
     let mask = entries.mask(tag, now);
-    let (i, hit) = policy::probe(entries.rows(), q.key, now, mask);
+    let (i, hit) = policy::probe(entries.rows(), request.key, now, mask);
+    let chosen = decide(request, entries.rows(), i, hit, now);
+    let q = &chosen;
     let set = q.deadline != 0;
     if set && i == WAYS {
         out.extend_from_slice(b"-OOM bucket full\r\n");
@@ -126,16 +173,18 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
             return (i, hit);
         }
     }
-    if set {
-        policy::install(entries, i, q.key, q.value, q.deadline, tag, hit);
+    if set && !q.flags.get {
         out.extend_from_slice(b"+OK\r\n");
+    } else if !q.flags.get && blocked(q.flags, hit) {
+        view::absent(view::View::Value, three, out);
     } else if hit {
         let e = &entries.rows()[i];
         view::present(q.view, e.value.as_slice(), e.deadline, now, out);
-        if q.delete { policy::erase(entries, i); }
     } else {
         view::absent(q.view, three, out);
     }
+    if set { policy::install(entries, i, q.key, q.value, q.deadline, tag, hit); }
+    else if q.delete && hit { policy::erase(entries, i); }
     (i, hit)
 }
 

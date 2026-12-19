@@ -12,6 +12,8 @@ pub mod Batch
 pub from Batch use Seen, Extended, Admitted, Exhausted
 pub mod Routing
 pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
+pub mod Options
+pub from Options use plain_flags, set_token, scanned_options, set_tail, SetOptions
 pub mod Dispatch
 pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, Command, Handled
 pub mod Copy
@@ -26,18 +28,26 @@ pub mod Snapshot
 pub from Snapshot use Ready, Packed, Checkpoint, ImageLog, Failed, Drained, Reset, Writing
 pub mod Split
 pub from Split use Expansion, Eligible as SplitEligible, EligibleRow, EligibleTable, Routed, Routes, Planned, pick, Projected, EqualRows, EqualTables
+pub mod Footprint
 pub mod Install
 pub from Install use Installing, Installed, Splitting, SplitOff
 pub mod Projection
 pub from Projection use retain, scanned, Progress, Selected, Filtered
 pub mod Restart
 pub mod ValidatedTrace
+pub mod Identity
+pub from Identity use incarnation, JournalTarget
 pub mod Bridge
 pub from Bridge use Delta, Recorded
+pub mod Interleave
+pub mod Continuity
+pub mod Parallel
 pub mod View
 pub from View use number_reply, expiry_value, missing, found
 pub mod Store
-pub from Store use SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
+pub from Store use blocked, effective, SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
+pub mod BulkHeader
+pub from BulkHeader use BulkDigits
 pub mod Request
 pub from Request use Lead, Payload, Decoded, Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
 pub mod Recovery

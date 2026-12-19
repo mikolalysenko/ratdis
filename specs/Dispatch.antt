@@ -5,7 +5,8 @@ from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.types use resp-Frame, kv-Action, view-View
 from Rattle.ratdis.specs.Store use Served
 from Rattle.ratdis.specs.Routing use Local, Moved
-from Rattle.ratdis.specs.Request use Positive, decimal
+pub from Rattle.ratdis.specs.Options use arg, Lease
+from Rattle.ratdis.specs.Options use SetOptions, plain_flags
 from Rattle.core.specs.Text.Str use SameButCase, in_lowercase
 from Rattle.core.specs.Text.Char use to_ascii_lowercase
 from native.List use get_or, get_elem?, length
@@ -38,19 +39,8 @@ ascii (x ∷ xs) (y ∷ ys) =
         grind only (rest.0 tail, same.1 0 x y (omega) refl refl),
      λ eq. (grind only (eq, rest), λ i a b _. at_lower (x ∷ xs) (y ∷ ys) i a b eq))
 
-abbrev pub arg : resp-Frame → ℕ → List ℕ
-arg f i = (get_or f.args i record { now = [] }).now
-
 abbrev pub name : resp-Frame → List ℕ
 name f = fold (arg f 0)
-
-abbrev pub Lease : resp-Frame → ℕ → ℕ → Type 0
-Lease f now end =
-    let ttl = arg f 4 in
-    let n = decimal ttl 0 (length ttl) in
-    (f.count ≡ 5) × Positive ttl × (end ≤ 9223372036854775807)
-    × (((fold (arg f 3) ≡ [ 101, 120 ]) × (end ≡ now + n * 1000))
-      ⊎ ((fold (arg f 3) ≡ [ 112, 120 ]) × (end ≡ now + n)))
 
 -- Additional one-key commands reuse GET and DEL's existing WAL transitions.
 abbrev pub Extra : List ℕ → view-View → Bool → Type 0
@@ -75,13 +65,13 @@ Command f now q =
     let value = arg f 2 in
     (length key ≤ 512) × (
       ((name f ≡ [ 103, 101, 116 ]) × (f.count ≡ 2)
-        × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = false; view = view-View.Value }))
+        × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = false; view = view-View.Value; flags = plain_flags }))
     ⊎ ((name f ≡ [ 100, 101, 108 ]) × (f.count ≡ 2)
-        × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = true; view = view-View.Count }))
+        × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = true; view = view-View.Count; flags = plain_flags }))
     ⊎ ((name f ≡ [ 115, 101, 116 ]) × (length value ≤ 4096)
-        × (((f.count ≡ 3) × (q.deadline ≡ 18446744073709551615)) ⊎ Lease f now q.deadline)
+        × SetOptions f now q.flags q.deadline
         × (q.key.now ≡ key) × (q.value.now ≡ value) × (q.delete ≡ false) × (q.view ≡ view-View.Value))
-    ⊎ ((f.count ≡ 2) × Extra (name f) q.view q.delete × (q.deadline ≡ 0)
+    ⊎ ((f.count ≡ 2) × Extra (name f) q.view q.delete × (q.deadline ≡ 0) × (q.flags ≡ plain_flags)
         × (q.key.now ≡ key) × (q.value.now ≡ [])))
 
 abbrev pub Handled : command-Store → command-Store → kv-Action → ℕ → Bool → List ℕ → List ℕ → Type 0

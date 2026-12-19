@@ -81,6 +81,8 @@ python3 -B bench/paths.py ./old/ratdis ./new/ratdis --trials 8 --blocks 1024 --r
 
 See the [paired lookup results](lookup.md#checked-comparison) for 44 additional pairs covering hits, misses, overwrites and full buckets.
 
+For takeover and rejoin timings see the [checked 16 MiB election trials](replication.md#checked-16-mib-election-trials). The [97-owner expansion and restart experiment](../bench/README.md#durable-expansion-and-partial-outages) measures admission capacity and isolation under partial outages.
+
 ## Durable groups after readiness coalescing
 
 The [aee4c24 checked executable](https://github.com/mikolalysenko/ratdis/actions/runs/50428816354) can add ready sockets to a group with up to three zero-timeout polls. A second readiness report for the same peer cannot grant it a second turn. Data and metadata still get separate flushes.

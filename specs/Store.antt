@@ -1,6 +1,6 @@
 -- The public operation is atomic even at the last byte of the journal.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use journal-Journal, cache-Entry, kv-Action
+from Rattle.ratdis.types use journal-Journal, cache-Entry, kv-Action, setopt-Flags, view-View
 from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
 pub from Rattle.ratdis.specs.View use bulk
 from Rattle.ratdis.specs.View use found, missing
@@ -10,7 +10,7 @@ from Rattle.ratdis.specs.Map use Unique, OnlyAt
 from Rattle.ratdis.specs.Transition use clear, put, Table
 from Rattle.ratdis.specs.Hash use bucket
 from native.Bool use ltb, leb, eqb
-from native.List use set, length-append, length, get_or, get_elem?, get_elem?-eq-get_or
+from native.List use set, set-get_or, length-append, length, get_or, get_elem?, get_elem?-eq-get_or
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from RattleGenerated.Prelude use Some, None, Option
 from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
@@ -100,6 +100,29 @@ Suitable q now =
 abbrev pub at_index : List cache-Entry → ℕ → cache-Entry
 at_index es i = get_or es i record { key = []; value = []; deadline = 0 }
 
+-- A failed SET predicate becomes a read. It may need to make an
+-- observed expiry durable, but it cannot install or erase a value.
+abbrev pub blocked : setopt-Flags → Bool → Bool
+blocked f hit = (f.nx && hit) || (f.xx && not hit)
+
+abbrev pub effective : kv-Action → List cache-Entry → ℕ → Bool → kv-Action
+effective q es i hit =
+    let old = at_index es i in
+    let keep = q.flags.keep && hit && ltb 0 q.deadline &&
+        (leb old.deadline 9223372036854775807 || eqb old.deadline 18446744073709551615) in
+    let skip = blocked q.flags hit in
+    record {
+        key = q.key; value = cond skip record { now = [] } q.value;
+        deadline = cond skip 0 (cond keep old.deadline q.deadline);
+        delete = q.delete; view = q.view; flags = q.flags
+    }
+
+pub rejected_write : (q : kv-Action) (es : List cache-Entry) (i : ℕ) (hit : Bool) →
+    blocked q.flags hit ≡ true → q.delete ≡ false →
+    let req = effective q es i hit in
+    (req.deadline ≡ 0) × (req.value.now ≡ []) × (req.delete ≡ false)
+rejected_write q es i hit blocked read = grind only (blocked, read)
+
 abbrev pub writing : kv-Action → Bool → Bool
 writing q hit = ltb 0 q.deadline || (q.delete && hit)
 
@@ -143,9 +166,10 @@ abbrev pub Answer : List cache-Entry → ℕ → ℕ → Bool → kv-Action → 
 Answer es b i hit q now log three =
     cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
         (cond (allowed es b i hit q now log)
-            (cond (ltb 0 q.deadline) [ 43, 79, 75, 13, 10 ]
-                (cond hit (found q.view (at_index es i).value (at_index es i).deadline now)
-                    (missing q.view three)))
+            (cond (ltb 0 q.deadline && not q.flags.get) [ 43, 79, 75, 13, 10 ]
+                (cond (blocked q.flags hit && not q.flags.get) (missing view-View.Value three)
+                    (cond hit (found q.view (at_index es i).value (at_index es i).deadline now)
+                        (missing q.view three))))
             [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
 
 abbrev pub Empty : Table → Type 0
@@ -214,12 +238,63 @@ lookup table key now i hit sound inside choice =
 -- separately from the input buffer so multiple operations can be composed.
 abbrev pub Served : Table → Table → Option journal-Journal → Option journal-Journal →
     kv-Action → ℕ → Bool → List ℕ → List ℕ → ℕ → Bool → Type 0
-Served before after old new q now three prefix output i hit =
-    let b = bucket q.key.now in
+Served before after old new request now three prefix output i hit =
+    let b = bucket request.key.now in
     let entries = get_or before b [] in
+    let q = effective request entries i hit in
     Choice entries q.key.now now i hit
     × ActionLog entries b i hit q now old new
     × (after ≡ set before b (changed entries b i hit q now old))
     × (output ≡ prefix ++ Answer entries b i hit q now old three)
     × (Sound before → Lookup before q.key.now now i hit)
     × (b < 4096) × (b < length before) × Suitable q now
+
+-- A rejected predicate leaves the entire table alone. A durable miss may
+-- append exactly the sampled clock record. In particular even a previous
+-- pending batch, a full bucket and an empty binary key are covered.
+abbrev pub ClockOnly : Option journal-Journal → Option journal-Journal → ℕ → Type 0
+ClockOnly old new now = elim old [
+    None ↦ new ≡ None
+  | Some j ↦ elim new [
+        None ↦ ⊥
+      | Some k ↦ (k.synced ≡ j.synced) × SameTarget j k × (
+            ((k.pending ≡ j.pending) × (k.floor ≡ j.floor))
+          ⊎ ((j.floor < now) × (k.floor ≡ now)
+             × (k.pending ≡ j.pending ++ encoded (j.synced + length j.pending) (stamp now))))
+    ]
+]
+
+clock_only : (old new : Option journal-Journal) (now when : ℕ) (r : Mutation) (ok : Bool) →
+    ((when ≡ 0) ⊎ (when ≡ now)) → Saved old new when false r ok → ClockOnly old new now
+clock_only None _ _ _ _ _ _ saved = saved.1
+clock_only (Some _) None _ _ _ _ _ saved = absurd saved.1
+clock_only (Some j) (Some k) now when r ok time saved =
+    (saved.1.0, saved.1.3, grind only (time, saved.1.1, saved.1.2))
+
+pub refused : (before after : Table) (old new : Option journal-Journal)
+    (q : kv-Action) (now : ℕ) (three : Bool) (prefix output : List ℕ) (i : ℕ) (hit : Bool) →
+    Served before after old new q now three prefix output i hit →
+    blocked q.flags hit ≡ true → q.delete ≡ false →
+    (after ≡ before) × ClockOnly old new now
+refused before after old new q now three prefix output i hit served skip put_only =
+    let b = bucket q.key.now in
+    let es = get_or before b [] in
+    let chosen = effective q es i hit in
+    let disabled = rejected_write q es i hit skip put_only in
+    let when = tick es i hit chosen now old in
+    let ok = allowed es b i hit chosen now old in
+    (grind only (served.2, disabled, set-get_or before b []),
+     clock_only old new now when (change chosen b i) ok (grind) (grind only (served.1, disabled)))
+
+-- For an admitted KEEPTTL overwrite, the exact preexisting deadline is
+-- used by both the new value and its journal record, even for persistence.
+pub inherited : (es : List cache-Entry) (b i : ℕ) (q : kv-Action) (e : cache-Entry) →
+    Placed es b → get_elem? es i ≡ Some e → q.flags.keep ≡ true →
+    0 < q.deadline → blocked q.flags true ≡ false →
+    let chosen = effective q es i true in
+    (chosen.deadline ≡ e.deadline) × ((change chosen b i).deadline ≡ e.deadline)
+    × (chosen.value.now ≡ q.value.now)
+inherited es b i q e placed found keep positive pass =
+    let d : cache-Entry = record { key = []; value = []; deadline = 0 } in
+    let index = get_elem?-eq-get_or es d (at_bound es i found) in
+    grind only (placed i e found, index, found, keep, positive, pass)

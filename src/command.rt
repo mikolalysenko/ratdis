@@ -3,19 +3,20 @@ use crate::cache::{Cache, MAX_KEY, MAX_VALUE};
 use crate::cluster::Topology;
 use crate::journal::Journal;
 use crate::kv::Action;
+use crate::setopt;
 use crate::view::View;
 use crate::resp::Frame;
 use crate::client::Session;
 
-const BAD: &[u8] = b"-ERR syntax error\r\n";
+pub const BAD: &[u8] = b"-ERR syntax error\r\n";
 const SIZE: &[u8] = b"-ERR item too large\r\n";
-const INTEGER: &[u8] = b"-ERR value is not an integer or out of range\r\n";
-const INVALID_TTL: &[u8] = b"-ERR invalid expire time in 'set' command\r\n";
+pub const INTEGER: &[u8] = b"-ERR value is not an integer or out of range\r\n";
+pub const INVALID_TTL: &[u8] = b"-ERR invalid expire time in 'set' command\r\n";
 
 // Only positive canonical base-ten integers can create a lease. All
 // acceptable absolute times fit within the signed 64-bit millisecond range.
 #[total]
-fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64>
+pub fn expiration(now: u64, text: &[u8], seconds: bool) -> Option<u64>
     ensures {
         elim result [
             Some end ↦
@@ -174,32 +175,29 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
         let Some((view, delete, wrong)) = extra(name) else { return Plan::Control; };
         if count != 2 { return Plan::Reply(wrong); }
         if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }
-        return Plan::Data(Action { key: args[1], value: b"", deadline: 0, delete, view });
+        return Plan::Data(Action { key: args[1], value: b"", deadline: 0, delete, view, flags: setopt::plain() });
     }
-    if (set && count != 3 && count != 5) || (!set && count != 2) {
+    if (set && count < 3) || (!set && count != 2) {
         if get { return Plan::Reply(b"-ERR wrong number of arguments for 'get' command\r\n"); }
         if del { return Plan::Reply(b"-ERR wrong number of arguments for 'del' command\r\n"); }
-        if count < 3 { return Plan::Reply(b"-ERR wrong number of arguments for 'set' command\r\n"); }
-        return Plan::Reply(BAD);
+        return Plan::Reply(b"-ERR wrong number of arguments for 'set' command\r\n");
     }
     let key = args[1];
     if key.len() > MAX_KEY || (set && args[2].len() > MAX_VALUE) {
         return Plan::Reply(SIZE);
     }
-    let mut deadline = if set { u64::MAX } else { 0 };
-    if count == 5 {
-        let seconds = word(args[3], b"EX");
-        if !seconds && !word(args[3], b"PX") { return Plan::Reply(BAD); }
-        match expiration(now, args[4], seconds) {
-            Some(end) => deadline = end,
-            None => return Plan::Reply(if signed(args[4]) { INVALID_TTL } else { INTEGER }),
+    let (flags, deadline) = if set && count != 3 {
+        match setopt::settings(request, now) {
+            Ok(pair) => pair,
+            Err(reply) => return Plan::Reply(reply),
         }
-    }
+    } else { (setopt::plain(), if set { u64::MAX } else { 0 }) };
     Plan::Data(Action {
         key,
         value: if set { args[2] } else { b"" },
         deadline,
         delete: del,
+        flags,
         view: if del { View::Count } else { View::Value },
     })
 }

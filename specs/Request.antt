@@ -83,7 +83,7 @@ pub record Layout : Type 0 where
 
 abbrev pub Frame : List ℕ → Layout → Type 0
 Frame bytes x =
-    (1 ≤ x.count) × (x.count ≤ 5) × (x.pos x.count ≤ 8192)
+    (1 ≤ x.count) × (x.count ≤ 7) × (x.pos x.count ≤ 8192)
     × Header bytes 42 0 (x.pos 0) x.count
     × ((i : ℕ) → i ≤ x.count → x.pos i ≤ x.pos x.count)
     × ((i : ℕ) → i < x.count →
@@ -195,7 +195,7 @@ Payload bytes prev end payload =
 
 abbrev pub Decoded : List ℕ → List (RefValue (List ℕ)) → ℕ → ℕ → Type 0
 Decoded bytes args count used =
-    (1 ≤ count) × (count ≤ 5) × (4 + 6 * count ≤ used)
+    (1 ≤ count) × (count ≤ 7) × (4 + 6 * count ≤ used)
     × (used ≤ length bytes) × (used ≤ 8192)
     × Sizes args count used × Prefix bytes count (take count args) count used
 
@@ -212,7 +212,7 @@ size_of_payload bytes prev end arg ok =
 
 pub decoded2 : (bytes : List ℕ) (name key empty : RefValue (List ℕ)) (end : ℕ) →
     Lead bytes 2 → name.now ≡ drop 8 (take 11 bytes) → Payload bytes 13 end key.now →
-    Decoded bytes [ name, key, empty, empty, empty ] 2 end
+    Decoded bytes [ name, key, empty, empty, empty, empty, empty ] 2 end
 decoded2 bytes name key empty end lead word key_ok =
     let total = size_of_payload bytes 13 end key.now key_ok in
     let bound : length name.now ≤ 3 = grind only (word, length-drop, length-take) in
@@ -224,7 +224,7 @@ decoded2 bytes name key empty end lead word key_ok =
 
 pub decoded3 : (bytes : List ℕ) (name key value empty : RefValue (List ℕ)) (mid end : ℕ) →
     Lead bytes 3 → name.now ≡ drop 8 (take 11 bytes) → Payload bytes 13 mid key.now →
-    Payload bytes mid end value.now → Decoded bytes [ name, key, value, empty, empty ] 3 end
+    Payload bytes mid end value.now → Decoded bytes [ name, key, value, empty, empty, empty, empty ] 3 end
 decoded3 bytes name key value empty mid end lead word key_ok value_ok =
     let a = size_of_payload bytes 13 mid key.now key_ok in
     let b = size_of_payload bytes mid end value.now value_ok in

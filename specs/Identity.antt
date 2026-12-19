@@ -1,0 +1,17 @@
+-- The quorum position's byte count and live sockets may advance during
+-- a commit. Neither the election term nor the shard identity may change.
+from Prim.Native.Nat use ℕ
+from Rattle.ratdis.types use journal-Journal, quorum-Owner, replication-Identity
+from RattleGenerated.Prelude use Some, None, Option
+from std.Path use ◌≡◌
+
+abbrev pub incarnation : quorum-Owner → replication-Identity × ℕ × ℕ
+incarnation owner = (owner.peers.id, owner.point.term, owner.point.generation)
+
+abbrev pub role : Option quorum-Owner → Option (replication-Identity × ℕ × ℕ)
+role None = None
+role (Some leader) = Some (incarnation leader)
+
+abbrev pub JournalTarget : journal-Journal → journal-Journal → Type 0
+JournalTarget j k = (k.fd ≡ j.fd) × (k.file ≡ j.file) × (k.dir ≡ j.dir)
+    × (k.tag ≡ j.tag) × (role k.leader ≡ role j.leader)

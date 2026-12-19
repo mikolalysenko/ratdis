@@ -276,6 +276,9 @@ impl Owner {
             ]
         }
     {
+        // A marker can survive even if the rest of a failed volume is
+        // missing. Do not advance any promises before checking it.
+        dir.check_failure(false)?;
         if crate::frontier::standalone(dir)? || crate::voter::present(dir)? {
             return Err(rpc::invalid());
         }
@@ -350,6 +353,7 @@ impl Owner {
                 × (offset ≡ self.old.point.bytes) × (self.new.prior_offset ≡ self.old.point.bytes))
             × (result ≡ false → self.new.point ≡ self.old.point)
         }
+        ensures identity { specs.incarnation self.new ≡ specs.incarnation self.old }
         always io { specs.Own (specs.Awaiting self.old.peers self.old.point batch.now replies.now io.old) io.log }
         ensures io {
             specs.Barrier self.old.peers self.old.point offset batch.now replies.now results.new io.old io.new result

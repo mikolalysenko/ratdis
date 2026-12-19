@@ -16,6 +16,7 @@ mod journal;
 mod kv;
 mod mux;
 mod net;
+mod setopt;
 mod policy;
 mod quorum;
 mod replicate;

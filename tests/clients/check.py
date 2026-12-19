@@ -54,6 +54,19 @@ def redis_py(port, mode, count):
                     p.unlink(name)
                 assert p.execute() == [item for v in values for item in
                                        [True, 1, len(v), b"string", -1, v, 0]]
+            with r.pipeline(transaction=False) as p:
+                for name, value in zip(names, values):
+                    p.set(name, value, nx=True, ex=600)
+                    p.set(name, b"blocked", nx=True, get=True)
+                    p.set(name, b"next", xx=True, get=True, keepttl=True)
+                    p.pttl(name)
+                    p.getdel(name)
+                    p.set(name, b"absent", xx=True, get=True)
+                answers = p.execute()
+                for i, value in enumerate(values):
+                    result = answers[6*i:6*i + 6]
+                    assert result[:3] == [True, value, value] and result[4:] == [b"next", None]
+                    assert 0 < result[3] <= 600000
             print("redis-py", redis.__version__, mode, "RESP", proto, flush=True)
 
 

@@ -1,6 +1,6 @@
 # Client checks
 
-Run Redis clients with their standard startup handshakes, with a standalone server and with two and three owners using `CLUSTER SLOTS`. The test writes expiring strings across all ranges and checks retrieval, byte lengths, deletion, GETDEL and misses. It uses nontransactional pipelines or overlapping calls. Each client also decodes a full 16,384-row map through one connection and verifies every node ID, endpoint and range. These tests exercise this particular subset, with no claims about unrelated Redis commands.
+Run Redis clients with their standard startup handshakes, with a standalone server and with two and three owners using `CLUSTER SLOTS`. The test writes expiring strings across all ranges and checks retrieval, conditional SET with old-value replies and retained TTLs, byte lengths, deletion, GETDEL and misses. It uses nontransactional pipelines or overlapping calls. Each client also decodes a full 16,384-row map through one connection and verifies every node ID, endpoint and range. These tests exercise this particular subset, with no claims about unrelated Redis commands.
 
 | Client | Version | Protocol |
 | --- | --- | --- |

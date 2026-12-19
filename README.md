@@ -44,7 +44,7 @@ Connections start in RESP2. Use `HELLO 3` or `redis-cli -3` to negotiate RESP3. 
 Use `PING [message]` for readiness. All data commands operate on one key.
 
 * Read with `GET`, `EXISTS`, `TYPE` or `STRLEN`. Query remaining time with `TTL` or `PTTL` and the absolute deadline with `EXPIRETIME` or `PEXPIRETIME`.
-* Write with `SET key value [EX seconds | PX milliseconds]`. A plain SET replaces the old TTL.
+* Write with `SET key value [NX | XX] [GET] [EX seconds | PX milliseconds | KEEPTTL]`. Use `NX` to create, `XX` to replace and `GET` to return the previous string. A plain SET removes any old TTL.
 * Remove with `DEL` or `UNLINK`. Use `GETDEL` to remove the string and return its previous value in one operation.
 
 Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame and 128 clients per owner by default. Set `--max-clients` from 1 to 16,384 within the [file and memory budget](docs/operations.md#connection-capacity). A full 16-way bucket returns `-OOM` without evicting any live key. That can happen before the 65,536-position table is full. See the [protocol and error contract](docs/design.md).

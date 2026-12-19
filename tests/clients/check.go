@@ -37,6 +37,11 @@ func exercise(ctx context.Context, c redis.UniversalClient) {
 			commands[i+n].(*redis.StringCmd).Val() != "value\r\n\x00"+key ||
 			commands[i+n+n].(*redis.IntCmd).Val() != 1 ||
 			c.Get(ctx, key).Err() != redis.Nil ||
+			!c.SetNX(ctx, key, key, time.Minute).Val() ||
+			c.SetArgs(ctx, key, "ignored", redis.SetArgs{Mode: "NX", Get: true}).Val() != key ||
+			c.SetArgs(ctx, key, "other", redis.SetArgs{Mode: "XX", Get: true, KeepTTL: true}).Val() != key ||
+			c.PTTL(ctx, key).Val() <= 0 ||
+			c.GetDel(ctx, key).Val() != "other" ||
 			c.Set(ctx, key, key, 0).Err() != nil ||
 			c.StrLen(ctx, key).Val() != int64(len(key)) ||
 			c.GetDel(ctx, key).Val() != key ||
