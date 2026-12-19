@@ -117,7 +117,12 @@ pub struct Owner {
     repair_at: Instant,
 }
 
-fn enough(votes: [bool; 3]) -> bool {
+ghost { from native.List use get_or };
+
+#[total]
+fn enough(votes: [bool; 3]) -> bool
+    ensures { result ≡ specs.two (get_or votes 0 false) (get_or votes 1 false) (get_or votes 2 false) }
+{
     consensus::majority(votes[0], votes[1], votes[2])
 }
 
@@ -210,7 +215,14 @@ impl Owner {
 
     // Send to all attached voters before waiting for any reply. Responses
     // are tied to one stream, voter's identity, promise and exact position.
-    pub fn barrier(&mut self, file: &mut File, offset: usize, batch: &[u8]) -> io::Result<()> {
+    pub fn barrier(&mut self, file: &mut File, offset: usize, batch: &[u8]) -> io::Result<[bool; 3]>
+        ensures majority {
+            elim result [
+                Ok votes ↦ specs.two (get_or votes 0 false) (get_or votes 1 false) (get_or votes 2 false) ≡ true
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
         if offset != self.point.bytes ||
             !consensus::follows(self.point.term, self.point, self.point, batch.len()) {
             return Err(rpc::invalid());
@@ -248,7 +260,7 @@ impl Owner {
             }
             self.repair_at = Instant::now();
         }
-        Ok(())
+        Ok(accepted)
     }
 
     fn healthy(&self) -> bool {

@@ -3,13 +3,21 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.crate.given use
     cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-expiration-given,
-    journal-crc-given, policy-probe-given, policy-valid_bucket-given, resp-number-given, resp-parse-given
+    delivery-send-io-given, journal-crc-given, policy-probe-given, policy-valid_bucket-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Rattle.ratdis.specs use Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor
 from RattleGenerated.Prelude use
     Some, true, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from native.List use get_elem?, take, get_or
+
+abbrev pub delivery-send-io {𝓁} : delivery-send-io-given {𝓁, _}
+delivery-send-io = record {
+  loop-i = λ now.
+    (now.i ≤ length now.replies.now)
+    × Sent now.replies.now now.i now.io.old now.io.now
+    × Receipts now.i (take now.i now.results.old) now.io.old now.io.now;
+}
 
 abbrev pub policy-probe {𝓁} : policy-probe-given {𝓁, _}
 policy-probe = record {

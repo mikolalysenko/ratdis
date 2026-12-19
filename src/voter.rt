@@ -174,7 +174,7 @@ impl Voter {
             !journal::intact(self.point.bytes, body, self.id.count, self.id.owner) {
             return Ok(false);
         }
-        frontier::append(&self.dir, &self.file, self.point.bytes + request.size, body)?;
+        frontier::append(&self.dir, &self.file, self.point.bytes + request.size, body, &[], &mut [])?;
         self.point.bytes += request.size;
         Ok(true)
     }

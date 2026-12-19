@@ -340,14 +340,27 @@ impl Journal {
         Ok(())
     }
 
-    pub fn commit(&mut self) -> io::Result<()> {
+    pub fn commit(&mut self, replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
+        requires { length replies.now ≤ length results.old }
+        ensures settled {
+            elim result [
+                Ok _ ↦ (length self.new.pending ≡ 0)
+                    × (self.new.synced ≡ self.old.synced + length self.old.pending)
+              | Err _ ↦ (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced)
+            ]
+        }
+    {
         if let Some(leader) = &mut self.leader {
             // The local mirror is disposable. Every reply depends on a
             // matching majority, even when the pending batch is empty.
             self.file.write_all(&self.pending)?;
-            leader.barrier(&mut self.file, self.synced, &self.pending)?;
-        } else if !self.pending.is_empty() {
-            frontier::append(&self.dir, &self.file, self.synced + self.pending.len(), &self.pending)?;
+            let votes = leader.barrier(&mut self.file, self.synced, &self.pending)?;
+            crate::delivery::replicated(votes, replies, results);
+        } else if self.pending.is_empty() {
+            crate::delivery::readonly(&self.pending, replies, results);
+        } else {
+            frontier::append(&self.dir, &self.file, self.synced + self.pending.len(),
+                &self.pending, replies, results)?;
         }
         self.synced += self.pending.len();
         self.pending.clear();

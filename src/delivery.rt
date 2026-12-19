@@ -1,0 +1,90 @@
+// Only this module sends client data. Keep the syscall, the exact bytes and
+// the release barrier in one IO proof, including partial socket writes.
+#![dialect(Rattle)]
+use std::os::linux;
+
+#[derive(Clone, Copy)]
+pub struct Reply<'a> {
+    pub fd: u32,
+    pub bytes: &'a [u8],
+}
+
+#[never_panics]
+#[unconfined]
+fn send(replies: &[Reply<'_>], results: &mut [isize])
+    requires { length replies.now ≤ length results.old }
+    always io { specs.Own (specs.Sending replies.now io.old) io.log }
+    ensures io {
+        specs.Sent replies.now (length replies.now) io.old io.new
+        × specs.Receipts (length replies.now) (take (length replies.now) results.new) io.old io.new
+    }
+{
+    let mut i = 0;
+    while i < replies.len() {
+        let p = &replies[i];
+        results[i] = linux::sendto(p.fd, p.bytes, 0x4000, None, 0);
+        i += 1;
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub fn local(fd: u32, batch: &[u8], end: usize, mark: &[u8; 16], replies: &[Reply<'_>], results: &mut [isize]) -> bool
+    requires space { length replies.now ≤ length results.old }
+    requires boundary {
+        (16 + length batch.now ≤ end) × (end ≤ 1073741824)
+        × (take 8 mark.now ≡ [ 82, 68, 69, 78, 68, 48, 48, 49 ])
+        × specs.Word mark.now 8 4 end
+        × specs.Word mark.now 12 4 (specs.crc32c (take 12 mark.now))
+    }
+    always io { specs.Own (specs.Releasing fd batch.now mark.now replies.now io.old) io.log }
+    ensures io { specs.Released fd batch.now mark.now replies.now results.new io.old io.new result }
+{
+    if !crate::frontier::publish(fd, batch, mark) { return false; }
+    send(replies, results);
+    true
+}
+
+ghost { from native.List use get_or, take };
+
+#[never_panics]
+#[unconfined]
+pub fn replicated(votes: [bool; 3], replies: &[Reply<'_>], results: &mut [isize])
+    requires majority { specs.two (get_or votes 0 false) (get_or votes 1 false) (get_or votes 2 false) ≡ true }
+    requires space { length replies.now ≤ length results.old }
+    always io { specs.Own (specs.Sending replies.now io.old) io.log }
+    ensures io {
+        specs.Sent replies.now (length replies.now) io.old io.new
+        × specs.Receipts (length replies.now) (take (length replies.now) results.new) io.old io.new
+    }
+{
+    send(replies, results);
+}
+
+#[never_panics]
+#[unconfined]
+pub fn volatile(log: &Option<crate::journal::Journal>, replies: &[Reply<'_>], results: &mut [isize])
+    requires mode { log.now ≡ None }
+    requires space { length replies.now ≤ length results.old }
+    always io { specs.Own (specs.Sending replies.now io.old) io.log }
+    ensures io {
+        specs.Sent replies.now (length replies.now) io.old io.new
+        × specs.Receipts (length replies.now) (take (length replies.now) results.new) io.old io.new
+    }
+{
+    send(replies, results);
+}
+
+#[never_panics]
+#[unconfined]
+pub fn readonly(batch: &[u8], replies: &[Reply<'_>], results: &mut [isize])
+    requires empty { length batch.now ≡ 0 }
+    requires space { length replies.now ≤ length results.old }
+    always io { specs.Own (specs.Sending replies.now io.old) io.log }
+    ensures io {
+        specs.Sent replies.now (length replies.now) io.old io.new
+        × specs.Receipts (length replies.now) (take (length replies.now) results.new) io.old io.new
+    }
+{
+    send(replies, results);
+}

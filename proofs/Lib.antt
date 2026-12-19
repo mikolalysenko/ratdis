@@ -2,6 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.specs.Recovery use seal_form
+from RattleStatements.Proofs.OwnCalls use own_steps
+from Rattle.ratdis.crate.needs use delivery-send-io-sendto-results-always-goal
+from Prim.Native.Nat use suc
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_same, at_set_other, at_take
 from native.List use take-take, take-set_of_le, take-append_of_le, take-length,
@@ -18,3 +21,10 @@ pub ruleset default_tactic = (
     drop_left, drop-drop, drop-append_of_le, beyond)
 
 pub ruleset journal-seal-default_tactic = (default_tactic, seal_form)
+
+pub delivery-send-io-sendto-results-always {𝓁} : delivery-send-io-sendto-results-always-goal {𝓁}
+delivery-send-io-sendto-results-always known =
+    own_steps λ _ syscall.
+      (suc known.loop-i.i, omega only (known.loop-i-test.is, known.len.ensures.value),
+       (known.loop-i.io, known.loop-i.invariant.1,
+       known.element-replies.value, known.element-replies.is, syscall))

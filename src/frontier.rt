@@ -70,7 +70,7 @@ pub fn read(file: &File, length: usize) -> io::Result<usize> {
 
 #[never_panics]
 #[unconfined]
-fn publish(fd: u32, batch: &[u8], mark: &[u8; SIZE]) -> bool
+pub(crate) fn publish(fd: u32, batch: &[u8], mark: &[u8; SIZE]) -> bool
     always io { specs.Own (specs.Publishing fd batch.now mark.now io.old) io.log }
     ensures io { specs.Published fd batch.now mark.now io.old io.new result }
 {
@@ -79,9 +79,13 @@ fn publish(fd: u32, batch: &[u8], mark: &[u8; SIZE]) -> bool
     linux::fsync(fd) == 0
 }
 
-pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8]) -> io::Result<()> {
+pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8],
+    replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
+    requires { length replies.now ≤ length results.old }
+{
+
     if end > LIMIT || end < HEADER || end - HEADER < batch.len() { return Err(invalid()); }
-    if !publish(file.as_raw_fd() as u32, batch, &encode(end)) {
+    if !crate::delivery::local(file.as_raw_fd() as u32, batch, end, &encode(end), replies, results) {
         dir.quarantine();
         return Err(io::Error::new(ErrorKind::Other, "journal append or sync failed, check storage before --recover"));
     }

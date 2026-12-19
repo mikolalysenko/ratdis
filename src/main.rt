@@ -5,6 +5,7 @@ mod cache;
 mod cluster;
 mod command;
 mod consensus;
+mod delivery;
 mod frontier;
 mod journal;
 mod net;

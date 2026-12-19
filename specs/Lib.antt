@@ -15,11 +15,12 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, �
 pub from Rattle.std.specs.System.Io use Own
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, request
-from RattleIntegers.Integer use pos
+from RattleIntegers.Integer use pos, ℤ
+from Rattle.ratdis.types use delivery-Reply
 from RattleOwnership.References use RefValue
 from native.List use length, get_or, get_elem?, take, drop
 from std.Bool use Bool, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, Some
 
@@ -98,3 +99,39 @@ Prefix bytes count args (suc i) end =
     × (end ≡ body + n + 2) × (end ≤ length bytes)
     × (get_elem? bytes (end - 2) ≡ Some 13) × (get_elem? bytes (end - 1) ≡ Some 10)
     × (get_elem? args i ≡ Some arg) × (arg.now ≡ drop body (take (body + n) bytes))
+
+-- A group makes at most one send attempt per supplied socket, in order,
+-- with exactly the supplied bytes and MSG_NOSIGNAL. Short writes are legal.
+abbrev pub Sent : List delivery-Reply → ℕ → List Exchange → List Exchange → Type 0
+Sent _ zero before after = before ≡ after
+Sent replies (suc i) before after =
+    (middle : List Exchange) × Sent replies i before middle
+    × (reply : delivery-Reply) × (get_elem? replies i ≡ Some reply)
+    × Appends (request "sendto" [ reply.fd, length reply.bytes.now, 16384, 0, 0 ]
+        [ reply.bytes.now ]) middle after
+
+abbrev pub Receipts : ℕ → List ℤ → List Exchange → List Exchange → Type 0
+Receipts zero _ before after = before ≡ after
+Receipts (suc i) responses before after =
+    (middle : List Exchange) × Receipts i (take i responses) before middle
+    × (call : Exchange) × (middle ++ [ call ] ≡ after)
+    × get_elem? responses i ≡ Some call.result
+
+abbrev pub Sending : List delivery-Reply → List Exchange → List Exchange → Type 0
+Sending replies before after =
+    (n : ℕ) × (n ≤ length replies) × Sent replies n before after
+
+-- In every prefix of a local release the write protocol is in progress,
+-- or it has succeeded in full before the first socket attempt.
+abbrev pub Releasing : ℕ → List ℕ → List ℕ → List delivery-Reply → List Exchange → List Exchange → Type 0
+Releasing fd batch mark replies before after =
+    Publishing fd batch mark before after ⊎
+    ((ready : List Exchange) × Published fd batch mark before ready true
+        × Sending replies ready after)
+
+abbrev pub Released :
+    ℕ → List ℕ → List ℕ → List delivery-Reply → List ℤ → List Exchange → List Exchange → Bool → Type 0
+Released fd batch mark replies results before after ok =
+    ((ok ≡ false) × Published fd batch mark before after false) ⊎
+    ((ok ≡ true) × (ready : List Exchange) × Published fd batch mark before ready true
+        × Sent replies (length replies) ready after × Receipts (length replies) (take (length replies) results) ready after)
