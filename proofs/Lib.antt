@@ -1,6 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-preserved-goal
+from Rattle.ratdis.specs.Group use One, GroupPrefix, Visited
+from Rattle.ratdis.specs.Bridge use Recorded, trans
 from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-turn-io-flush-ok-always-goal
 from Rattle.ratdis.specs.Group use state
 from native.List use set-get_or
@@ -998,7 +1001,7 @@ net-visit-io-returns-else-peers _ known =
     let a = known.args in
     let item = known.element-peers in
     let found = get_elem?-eq-get_or a.peers.old item.value (at_bound a.peers.old a.token item.is) in
-    grind only (item.is, found, known.in-None.is, known.end-peers, known.end-store,
+    grind only (known.requires.plain, item.is, found, known.in-None.is, known.end-peers, known.end-store,
         known.end-value, set-get_or a.peers.old a.token item.value)
 
 pub net-turn-io-flush-ok-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
@@ -1008,3 +1011,52 @@ net-turn-io-flush-ok-always _ known =
     let s = state known.borrow-gather-2.new done.result known.borrow-gather-3.new
         known.borrow-gather-4.new known.borrow-gather.new done.io in
     own_steps λ _ flushing. inr (s, done.ensures.io, flushing)
+
+pub net-gather-io-extend-n-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-gather-io-extend-n-always-goal {𝓁}
+net-gather-io-extend-n-always _ known =
+    let a = known.args in
+    let cur = known.loop-j in
+    let called = known.visit-actions in
+    let here = state cur.events cur.n cur.actions cur.store cur.peers cur.io in
+    let updated = set cur.actions cur.j called.result in
+    let after = state cur.events cur.n updated known.borrow-visit.new known.borrow-visit-2.new called.io in
+    let element = known.element-events in
+    let index : element.value ≡ get_or cur.events cur.j 0 = grind only (element.is,
+        get_elem?-eq-get_or cur.events 0 (at_bound cur.events cur.j element.is)) in
+    let visit : One a.now cur.j here after = (known.loop-j-test.is, refl, refl, called.result, refl,
+        subst (λ t. Visited a.now t cur.store after.store cur.peers after.peers cur.io called.io called.result)
+            index called.ensures.io) in
+    own_steps λ _ poll. (here, cur.j, cur.invariant.8, known.loop-j-test.is, inr (after, visit, poll))
+
+pub net-gather-io-loop-j-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-gather-io-loop-j-preserved-goal {𝓁}
+net-gather-io-loop-j-preserved _ known =
+    let a = known.args in
+    let cur = known.loop-j in
+    let called = known.visit-actions in
+    let here = state cur.events cur.n cur.actions cur.store cur.peers cur.io in
+    let updated = set cur.actions cur.j called.result in
+    let after = state cur.events cur.n updated known.borrow-visit.new known.borrow-visit-2.new called.io in
+    let element = known.element-events in
+    let index : element.value ≡ get_or cur.events cur.j 0 = grind only (element.is,
+        get_elem?-eq-get_or cur.events 0 (at_bound cur.events cur.j element.is)) in
+    let visit : One a.now cur.j here after = (known.loop-j-test.is, refl, refl, called.result, refl,
+        subst (λ t. Visited a.now t cur.store after.store cur.peers after.peers cur.io called.io called.result)
+            index called.ensures.io) in
+    let ext = known.extend-n in
+    let ready = state known.borrow-extend.new ext.result updated after.store after.peers ext.io in
+    let initial = state a.events.old a.n a.actions.old a.store.old a.peers.old known.io.old in
+    let more : GroupPrefix a.ep a.now initial (suc cur.j) ready =
+        (here, after, cur.invariant.8, visit, refl, refl, refl, ext.ensures.plain.visits, ext.ensures.io) in
+    let saved : Recorded a.store.old after.store = elim called.ensures.plain.records [
+        inl unchanged ↦ grind only (unchanged, cur.invariant.9)
+      | inr written ↦ trans a.store.old.cache.buckets cur.store.cache.buckets after.store.cache.buckets
+            a.store.old.journal cur.store.journal after.store.journal cur.invariant.9 written
+    ] in
+    let step : suc cur.j ≡ known.j.result = omega only known.j.is in
+    (omega only (cur.invariant.0, ext.ensures.plain.visits.0), ext.ensures.plain.visits.1,
+        omega only (known.j.is, known.loop-j-test.is, ext.ensures.plain.visits.0),
+        grind, omega only (known.j.is, cur.invariant.4, called.ensures.plain.budget),
+        called.ensures.plain.table.0, called.ensures.plain.table.1, called.ensures.plain.topology,
+        subst (λ j. GroupPrefix a.ep a.now initial j ready) step more, saved)

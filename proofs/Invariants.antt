@@ -260,7 +260,7 @@ net-serve generics = record {
   loop-j = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j-2 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
   loop-j-3 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
-  loop-i-2 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
+  loop-i-then-saturating_sub-ge1000 = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
 }
 
 abbrev pub client-printable {𝓁} : client-printable-given {𝓁, _}
