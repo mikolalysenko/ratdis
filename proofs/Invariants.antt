@@ -4,10 +4,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
-from Rattle.ratdis.crate.given use discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
+from Rattle.ratdis.crate.given use cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Rattle.ratdis.specs use charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor, ◌^◌
 from std.List use ◌++◌
 from Rattle.core.specs.Numbers.Decimal use of_natural
@@ -168,12 +168,20 @@ resp-decimal = record {
   loop-n-measure = λ now. now.i;
 }
 
+abbrev pub cache-placed {𝓁} : cache-placed-given {𝓁, _}
+cache-placed = record {
+  loop-i = λ now. (now.i ≤ length now.entries.now)
+    × ((j : ℕ) (e : cache-Entry) → j < now.i → get_elem? now.entries.now j ≡ Some e →
+        Resident now.b e);
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
 abbrev pub cache-impl-Cache-valid {𝓁} : cache-impl-Cache-valid-given {𝓁, _}
 cache-impl-Cache-valid = record {
   loop-i = λ now.
     (now.i ≤ 4096) × (length now.self.now.buckets ≡ 4096)
     × ((j : ℕ) (es : List cache-Entry) → j < now.i → get_elem? now.self.now.buckets j ≡ Some es →
-        (length es ≤ 16) × Unique es 0);
+        (length es ≤ 16) × Unique es 0 × Placed es j);
   loop-i-measure = λ now. 4096 - now.i;
 }
 

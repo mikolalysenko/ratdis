@@ -100,6 +100,9 @@ pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
         × ((j : ℕ) (e : types.cache-Entry) → get_elem? entries.old j ≡ Some e →
             e.key ≡ q.now.key.now → e.deadline ≤ now → e.deadline ≤ after.floor)
     }
+    ensures placement {
+        specs.bucket q.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
+    }
     ensures preserves {
         length entries.old ≤ 16 → specs.Unique entries.old 0 →
         (length entries.new ≤ 16) × specs.Unique entries.new 0

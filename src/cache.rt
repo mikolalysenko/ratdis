@@ -31,6 +31,24 @@ pub fn bucket(key: &[u8]) -> usize
 
 ghost { from native.List use get_elem? };
 
+#[total]
+fn placed(entries: &[Entry], b: usize) -> bool
+    ensures valid { result ≡ true → specs.Placed entries.now b }
+    ensures complete { specs.Placed entries.now b → result ≡ true }
+{
+    let mut i = 0;
+    while i < entries.len() {
+        let e = &entries[i];
+        if e.key.len() > MAX_KEY || e.value.len() > MAX_VALUE { return false; }
+        if e.deadline > i64::MAX as u64 && e.deadline != u64::MAX { return false; }
+        if e.deadline == 0 {
+            if !e.key.is_empty() || !e.value.is_empty() { return false; }
+        } else if bucket(&e.key) != b { return false; }
+        i += 1;
+    }
+    true
+}
+
 impl Cache {
     #[total]
     pub fn new() -> Self
@@ -59,7 +77,7 @@ impl Cache {
         if self.buckets.len() != BUCKETS { return false; }
         let mut i = 0;
         while i < BUCKETS {
-            if !crate::policy::valid_bucket(&self.buckets[i], 0) { return false; }
+            if !crate::policy::valid_bucket(&self.buckets[i], 0) || !placed(&self.buckets[i], i) { return false; }
             i += 1;
         }
         true

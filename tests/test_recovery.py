@@ -48,6 +48,20 @@ class RecoveredMap(unittest.TestCase):
                 self.assertIn(b"duplicate live", result.stderr)
                 self.assertEqual(self.log.read_bytes(), data)
 
+    def test_checksummed_cell_in_neighboring_bucket_is_never_repaired(self):
+        tag = self.log.read_bytes()
+        key = b"other"
+        record = bytearray(encode(len(tag), 0, key, b"payload"))
+        struct.pack_into("<I", record, 4, (bucket(key) ^ 1) * 16)
+        struct.pack_into("<I", record, 24, crc32c(record[:24]))
+        data = tag + record
+        self.log.write_bytes(data)
+        os.setxattr(self.log, FRONTIER, boundary(len(data)))
+        for mode in (["--check"], ["--recover"], []):
+            with self.subTest(mode=mode):
+                self.assertGreater(cli(*self.args, *mode).returncode, 0)
+                self.assertEqual(self.log.read_bytes(), data)
+
     def test_even_expired_duplicate_refused_independent_of_clock(self):
         tag = self.log.read_bytes()
         key = b"old"

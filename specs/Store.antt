@@ -9,7 +9,8 @@ from Rattle.ratdis.specs.Map use Unique, OnlyAt
 from Rattle.ratdis.specs.Transition use clear, put, Table
 from Rattle.ratdis.specs.Hash use bucket
 from native.Bool use ltb, leb, eqb
-from native.List use set, length-append, length, get_or, get_elem?
+from native.List use set, length-append, length, get_or, get_elem?, get_elem?-eq-get_or
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from RattleGenerated.Prelude use Some, None, Option
 from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
 from std.Logic use ◌⊎◌, ◌≢◌
@@ -145,9 +146,63 @@ abbrev pub Empty : Table → Type 0
 Empty table = (length table ≡ 4096) × ((j : ℕ) (es : List cache-Entry) →
     get_elem? table j ≡ Some es → length es ≡ 0)
 
+-- A retained cell is indexed by its whole key, even if the sampled time
+-- marks it expired. A tombstone carries no key or value.
+abbrev pub Resident : ℕ → cache-Entry → Type 0
+Resident b e =
+    (length e.key ≤ 512) × (length e.value ≤ 4096)
+    × ((e.deadline ≤ 9223372036854775807) ⊎ (e.deadline ≡ 18446744073709551615))
+    × (0 < e.deadline → bucket e.key ≡ b)
+    × (e.deadline ≡ 0 → (length e.key ≡ 0) × (length e.value ≡ 0))
+
+abbrev pub Placed : List cache-Entry → ℕ → Type 0
+Placed es b = (i : ℕ) (e : cache-Entry) → get_elem? es i ≡ Some e → Resident b e
+
 abbrev pub Sound : Table → Type 0
 Sound table = (j : ℕ) (es : List cache-Entry) → get_elem? table j ≡ Some es →
-    (length es ≤ 16) × Unique es 0
+    (length es ≤ 16) × Unique es 0 × Placed es j
+
+abbrev pub Cell : Table → ℕ → ℕ → cache-Entry → Type 0
+Cell table b i e = (es : List cache-Entry) × (get_elem? table b ≡ Some es) × (get_elem? es i ≡ Some e)
+
+-- No positive-deadline key can occur twice, including in another bucket.
+pub unique_position : (table : Table) (b c i j : ℕ) (e f : cache-Entry) →
+    Sound table → Cell table b i e → Cell table c j f →
+    0 < e.deadline → 0 < f.deadline → e.key ≡ f.key → (b ≡ c) × (i ≡ j)
+unique_position table b c i j e f sound x y live other same =
+    let p = sound b x.0 x.1 in
+    let q = sound c y.0 y.1 in
+    let eq : b ≡ c = grind only (p.2 i e x.2, q.2 j f y.2, live, other, same) in
+    (eq, p.1 i j e f x.2 (grind only (eq, x.1, y.1, y.2)) live other same)
+
+-- A miss excludes every cell in the entire table, not just the probed vector.
+abbrev pub Lookup : Table → List ℕ → ℕ → ℕ → Bool → Type 0
+Lookup table key now i hit =
+    (hit ≡ true → (e : cache-Entry) × Cell table (bucket key) i e × (e.key ≡ key) × (now < e.deadline))
+    × ((b j : ℕ) (e : cache-Entry) → Cell table b j e → e.key ≡ key → now < e.deadline →
+        (hit ≡ true) × (b ≡ bucket key) × (j ≡ i))
+
+pub lookup : (table : Table) (key : List ℕ) (now i : ℕ) (hit : Bool) →
+    Sound table → bucket key < length table → Choice (get_or table (bucket key) []) key now i hit →
+    Lookup table key now i hit
+lookup table key now i hit sound inside choice =
+    let b = bucket key in
+    let es = get_or table b [] in
+    let where_es = get_elem?-eq-get_or table [] inside in
+    ((λ yes.
+        let h = choice.2 yes in
+        (h.1, (es, where_es, h.2), h.3, h.4)),
+     λ c j e cell same live.
+        let ok = sound c cell.0 cell.1 in
+        let tag = (ok.2 j e cell.2).3 (omega only live) in
+        let eq : c ≡ b = grind only (tag, same) in
+        let saved : get_elem? es j ≡ Some e = grind only (eq, where_es, cell.1, cell.2) in
+        let pos = at_bound cell.0 j cell.2 in
+        let no : hit ≡ false → ⊥ = λ miss. choice.3 miss j e (omega only (pos, ok.0)) saved live same in
+        let yes : hit ≡ true = grind only no in
+        let selected = choice.2 yes in
+        (yes, eq, ok.1 j i e selected.1 cell.2 (grind only (eq, where_es, cell.1, selected.2))
+            (omega only live) (omega only selected.4) (grind only (same, selected.3))))
 
 -- A successful dispatch chooses exactly one bucket. Expose the response
 -- separately from the input buffer so multiple operations can be composed.
@@ -160,3 +215,4 @@ Served before after old new q now three prefix output i hit =
     × ActionLog entries b i hit q now old new
     × (after ≡ set before b (changed entries b i hit q now old))
     × (output ≡ prefix ++ Answer entries b i hit q now old three)
+    × (Sound before → Lookup before q.key.now now i hit)

@@ -157,6 +157,11 @@ pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], dea
     requires position { i ≤ length entries.old }
     requires capacity { i < 16 }
     ensures exact { entries.new ≡ specs.put entries.old i key.now value.now deadline }
+    ensures placement {
+        (b : ℕ) → specs.Placed entries.old b →
+        specs.Resident b (record { key = key.now; value = value.now; deadline = deadline }) →
+        specs.Placed entries.new b
+    }
     ensures size { length entries.new ≡ max (length entries.old) (i + 1) }
     ensures unique {
         (now : ℕ) → specs.Unique entries.old now →
@@ -187,6 +192,7 @@ pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], dea
 pub fn erase(entries: &mut [Entry], i: usize)
     requires { i < length entries.old }
     ensures exact { entries.new ≡ specs.clear entries.old i }
+    ensures placement { (b : ℕ) → specs.Placed entries.old b → specs.Placed entries.new b }
     ensures size { length entries.new ≡ length entries.old }
     ensures unique {
         (now : ℕ) → specs.Unique entries.old now → specs.Unique entries.new now

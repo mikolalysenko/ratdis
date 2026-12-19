@@ -14,6 +14,8 @@ BUGS = [
     ("journal-impl-Journal-next_offset", "Some(self.synced + self.pending.len())", "Some(self.synced)"),
     ("cache-impl-Cache-new", "while i < BUCKETS {\n            buckets.push",
      "while i + 1 < BUCKETS {\n            buckets.push"),
+    ("cache-placed", "else if bucket(&e.key) != b", "else if false"),
+    ("cache-placed", "e.value.len() > MAX_VALUE", "e.value.len() >= MAX_VALUE"),
     ("cache-bucket", "h ^ (h >> 32)", "h ^ (h >> 31)"),
     ("cluster-index", "port < base || port > last", "port < base || port >= last"),
     ("cluster-bounds", "(i + 1) * width - 1", "(i + 1) * width - 2"),

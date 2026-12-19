@@ -10,7 +10,12 @@ from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
 from Rattle.ratdis.specs.Store use save_bound
 from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-effect-goal
 from Rattle.std.contracts use string-String-read-Hidden
-from std.Logic use inr
+from std.Logic use inl, inr
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.ratdis.crate.needs use kv-apply-returns-clause-valid-goal, kv-apply-returns-clause-effect-goal
+from Rattle.ratdis.specs.Store use lookup
+from Rattle.ratdis.specs.Hash use bucket
+from native.List use get_or, get_elem?-eq-get_or
 from Rattle.ratdis.crate.needs use cluster-impl-Topology-redirect-returns-clause-append-goal,
     cluster-padding-returns-clause-exact-goal,
     cluster-append_id-returns-clause-exact-goal, cluster-append_row-returns-clause-exact-goal
@@ -262,3 +267,35 @@ net-consume-returns-then-not-close-clause-stopped _ known _ _ _ x frame =
 pub cluster-impl-Topology-redirect-returns-clause-append {𝓁} :
     cluster-impl-Topology-redirect-returns-clause-append-goal {𝓁}
 cluster-impl-Topology-redirect-returns-clause-append known = grind (default_tactic, append_assoc)
+
+pub kv-apply-returns-clause-valid {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-apply-returns-clause-valid-goal {𝓁}
+kv-apply-returns-clause-valid _ known valid j es at =
+    let b = known.bucket-b.result in
+    let old = known.element-value.value in
+    let table = known.args.table.old.buckets in
+    let start = valid b old (grind) in
+    let preserved = known.access.ensures.preserves start.0 start.1 in
+    let stored = known.access.ensures.placement (grind) start.2 in
+    let same = at_set_same table b known.borrow-access.new (grind) in
+    elim (same_or_not j b) [
+        inl equal ↦ grind only (equal, at, known.deref_mut.ensures, known.end-table, known.end-value, same, stored, preserved)
+      | inr other ↦ valid j es (grind only (other, at, known.deref_mut.ensures, known.end-table, known.end-value,
+            at_set_other table b j known.borrow-access.new other))
+    ]
+
+pub kv-apply-returns-clause-effect {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-apply-returns-clause-effect-goal {𝓁}
+kv-apply-returns-clause-effect _ known =
+    let facts = known.access.ensures in
+    let table = known.args.table.old.buckets in
+    let key = known.args.q.now.key.now in
+    let result = known.access.result in
+    let bound : bucket key < length table = grind in
+    let address = known.bucket-b.ensures.value in
+    let same : get_or table (bucket key) [] ≡ known.element-value.value =
+        grind only (known.deref_mut.ensures.before, known.element-value.is, address, get_elem?-eq-get_or table [] bound) in
+    (grind only (same, facts.selection), grind only (same, address, facts.log_delta),
+     grind only (same, address, known.end-table, known.end-value, known.deref_mut.ensures, facts.state),
+     grind only (same, address, facts.response), λ valid.
+        lookup table key known.args.now result.0 result.1 valid bound (grind only (same, facts.selection)))

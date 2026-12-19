@@ -279,3 +279,9 @@ The application theorem passed against the updated library contracts. The checke
 ## 2026-12-19 · Block errors and power loss
 
 Booted the [checked d5cba0d server](https://github.com/mikolalysenko/ratdis/actions/runs/50431413106) on ext4 in Linux 6.12.113 under QEMU 10.0.13. Its SHA256 was `f814b2e7ea39c6ec8c31f9c7e381aa770747cc6be6d16a0d2610d7a73bfeea7a`. The [test device](../tests/disk/) rejected one 4 KiB data write and, independently, the next flush after a data write. Both runs withheld the whole failed group's replies and recovered the previous acknowledgement. The healthy run kept both values after power loss. Five distinct stable images spanning the second SET recovered as old, old, old, old, new. This is bounded experimental evidence on one guest configuration.
+
+## 2026-12-19 · Whole-table lookup
+
+Upgraded the cache invariant from uniqueness inside one vector to global placement, cell validity and uniqueness. Proved that a hit identifies a matching live cell and that every matching live cell in any bucket forces a hit at that physical address. Added an independent rejection test for a correctly checksummed mutation placed one bucket away. Check, recovery and normal startup all preserved the failed file. The application theorem, 77 existing integration tests and the expanded recovery suite passed locally.
+
+The [hosted standard library build](https://github.com/mikolalysenko/ratdis/actions/runs/50432247784) also checked the stricter signal effect bounds. The next run includes the program guarantee witness and the placement checks together.
