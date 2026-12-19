@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Check every byte of CLUSTER SLOTS and measure the cost of serving a static map."""
+from argparse import ArgumentParser
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import socket
+from statistics import median
+import time
+
+from native import main_thread_time, thread_cost
+from fleet import sample
+from test_cluster import free_range
+from test_wide import slot_map
+from wire import frame, running
+
+SLOTS = frame("CLUSTER", "SLOTS")
+PING = frame("PING")
+PONG = b"+PONG\r\n"
+
+
+def connect(stack, port):
+    sock = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=15))
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return sock
+
+
+def receive(sock, scratch, expected):
+    pos = 0
+    while pos < len(expected):
+        n = sock.recv_into(scratch, min(len(scratch), len(expected) - pos))
+        if n == 0 or not expected.startswith(scratch[:n], pos):
+            raise ValueError(f"unexpected response at offset {pos}")
+        pos += n
+
+
+def retained(proc, port, peers, scratch, reply):
+    def resident():
+        mem = sample([proc])
+        return {k: mem[k] for k in ("pss_kib", "rss_kib", "swap_kib")}
+
+    with ExitStack() as stack:
+        profile = dict(peers=peers, before=resident())
+        streams = [connect(stack, port) for _ in range(peers)]
+        # A probe accepted after the other connections acts as a barrier.
+        probe = connect(stack, port)
+        probe.sendall(PING)
+        receive(probe, scratch, PONG)
+        profile["idle"] = resident()
+        for name, query, expected in (("ping", PING, PONG), ("slots", SLOTS, reply),
+                                      ("prefix", PING + SLOTS, PONG + reply)):
+            times = []
+            before = main_thread_time(proc.pid)
+            for sock in streams:
+                start = time.monotonic_ns()
+                sock.sendall(query)
+                receive(sock, scratch, expected)
+                times.append(time.monotonic_ns() - start)
+            after = main_thread_time(proc.pid)
+            if name != "ping":
+                key = "first_map" if name == "slots" else "first_prefix"
+                profile[key] = dict(server_ns_per_map=thread_cost(before, after, peers),
+                                    p50_us=round(median(times) / 1e3, 3),
+                                    p95_us=round(sorted(times)[(95 * peers - 1) // 100] / 1e3, 3),
+                                    maximum_us=round(max(times) / 1e3, 3))
+            profile[name] = resident()
+        for sock in streams:
+            sock.sendall(PING)
+            receive(sock, scratch, PONG)
+        return profile
+
+
+def timed(proc, sock, scratch, reply, depth, mib):
+    # Bound both the number of round trips for tiny maps and the volume
+    # of loopback traffic at the largest size. Avoid retaining depth maps.
+    cycles = max(2, min(1024, (mib << 20) // (depth * len(reply))))
+    query = SLOTS * depth
+
+    def exchange():
+        sock.sendall(query)
+        for _ in range(depth):
+            receive(sock, scratch, reply)
+
+    exchange()
+    before = main_thread_time(proc.pid)
+    cpu = time.process_time_ns()
+    start = time.monotonic_ns()
+    for _ in range(cycles):
+        exchange()
+    elapsed = time.monotonic_ns() - start
+    cpu = time.process_time_ns() - cpu
+    after = main_thread_time(proc.pid)
+    sock.sendall(PING)
+    receive(sock, scratch, PONG)
+    maps = depth * cycles
+    return dict(depth=depth, maps=maps, bytes_per_map=len(reply),
+                server_ns_per_map=thread_cost(before, after, maps),
+                driver_ns_per_map=round(cpu / maps), wall_ns_per_map=round(elapsed / maps),
+                maps_per_s=round(1e9 * maps / elapsed, 1))
+
+
+def trial(opts, binary, count, include_memory):
+    # All ports have five decimal digits so serialized lengths agree.
+    base = free_range(1, minimum=10000)
+    args = [binary, "--port", str(base), "--cluster", str(base), str(count),
+            "--max-clients", str(opts.peers + 4)]
+    expected = slot_map(base, ["127.0.0.1"] * count)
+    scratch = memoryview(bytearray(131072))
+    with ExitStack() as stack:
+        proc = stack.enter_context(running(
+            args, base, preexec_fn=lambda: os.sched_setaffinity(0, {opts.cpus[0]})))
+        sock = connect(stack, base)
+        costs = [timed(proc, sock, scratch, expected, d, opts.mib) for d in opts.depths]
+        row = dict(costs=costs)
+        if include_memory and opts.peers:
+            row["retained"] = retained(proc, base, opts.peers, scratch, expected)
+        return row
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("ratdis", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--counts", type=int, nargs="+", default=[2, 97, 512, 16384])
+    parser.add_argument("--depths", type=int, nargs="+", default=[1, 4])
+    parser.add_argument("--mib", type=int, default=16, help="approximate payload budget per timing")
+    parser.add_argument("--peers", type=int, default=32, help="sample retained memory on first trial")
+    parser.add_argument("--cpus", type=int, nargs=2, metavar=("SERVER", "CLIENT"))
+    args = parser.parse_args()
+    available = sorted(os.sched_getaffinity(0))
+    args.cpus = args.cpus or available[:2]
+    if len(set(args.cpus)) != 2 or not set(args.cpus) <= set(available):
+        parser.error("need two available CPUs")
+    if args.trials < 1 or args.mib < 1 or not 0 <= args.peers <= 512:
+        parser.error("use positive trials and payload budget and at most 512 extra peers")
+    if any(n < 2 or n > 16384 for n in args.counts) or any(d < 1 or d > 128 for d in args.depths):
+        parser.error("use 2 through 16,384 owners and depths 1 through 128")
+    os.sched_setaffinity(0, {args.cpus[1]})
+    bins = {"candidate": args.ratdis.resolve()}
+    if args.baseline:
+        bins["baseline"] = args.baseline.resolve()
+    model = next((l.split(":", 1)[1].strip() for l in Path("/proc/cpuinfo").read_text().splitlines()
+                  if l.startswith("model name")), "unknown")
+    print(json.dumps(dict(cpus=args.cpus, model=model, kernel=platform.release(),
+                          python=platform.python_version(), trials=args.trials,
+                          peers=args.peers, depths=args.depths, mib=args.mib,
+                          sha256={k: sha256(v.read_bytes()).hexdigest() for k, v in bins.items()})), flush=True)
+    for count in args.counts:
+        rows = []
+        for t in range(args.trials):
+            order = list(bins) if t % 2 == 0 else list(reversed(bins))
+            row = {k: trial(args, bins[k], count, t == 0) for k in order}
+            rows.append(row)
+            print(json.dumps(dict(owners=count, trial=t + 1, **row)), flush=True)
+        if args.baseline:
+            for i, depth in enumerate(args.depths):
+                ratios = {}
+                for field in ("server_ns_per_map", "wall_ns_per_map"):
+                    pairs = [(r["baseline"]["costs"][i][field], r["candidate"]["costs"][i][field])
+                             for r in rows]
+                    ratios[field] = round(median(a / b for a, b in pairs), 4) if all(
+                        a and b for a, b in pairs) else None
+                print(json.dumps(dict(owners=count, depth=depth, paired_speedup=ratios)), flush=True)
+
+
+if __name__ == "__main__":
+    main()

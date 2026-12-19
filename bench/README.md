@@ -76,6 +76,31 @@ computed inside each trial. The original `spread_over_*` fields remain ratios
 of medians. When Linux schedstat is available, `owner_ns_per_op` gives the
 owner's main-thread CPU time per command sent to it.
 
+### Cluster discovery
+
+```sh
+python3 bench/discovery.py bazel-bin/ratdis --counts 2 97 512 16384 --depths 1 4
+python3 bench/discovery.py bazel-bin/ratdis --baseline /path/to/previous --trials 6 --peers 64
+```
+
+This Linux loopback test starts one owner with a precomputed map for the
+chosen count. It pins the owner and driver to separate logical CPUs and
+checks every byte against an independently encoded `CLUSTER SLOTS` reply.
+The timed connection requests one or more maps at a time. Each sample
+uses between 2 and 1,024 round trips, aiming for `--mib` MiB of replies.
+It reports wall time, driver CPU and owner main-thread CPU per complete
+map. With a baseline the order alternates and the speedups are medians
+of paired ratios. This measures discovery on one node. It does not include
+connecting to the advertised peers.
+
+On the first trial, extra connections stay open while the test samples
+Linux RSS, PSS and swap before admission, after admission, after PING,
+after a single map and after a PING followed by a map in one pipeline.
+`first_map` gives complete response latency across those connections,
+each of which has sent PING. `first_prefix` times their next request,
+the prefixed map. Each phase visits the extra clients serially.
+Use `--peers 0` to skip these measurements.
+
 ### Durable expansion and partial outages
 
 To test many live owners with a single driver, use a local volume

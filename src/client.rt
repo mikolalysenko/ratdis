@@ -40,7 +40,9 @@ fn printable(bytes: &[u8]) -> bool
 }
 
 #[total]
-fn integer(out: &mut Vec<u8>, n: u64) {
+fn integer(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.number_reply n }
+{
     out.push(b':');
     resp::decimal(out, n as usize);
     out.extend_from_slice(b"\r\n");
@@ -143,57 +145,64 @@ impl Session {
         SYNTAX.to_vec()
     }
 
+    // Append directly to the peer's current reply group. In particular,
+    // a pipelined map must not allocate a temporary copy of the topology.
     #[total]
-    pub fn control(&mut self, f: &Frame<'_>, t: &Topology, log: &Option<crate::journal::Journal>) -> Vec<u8>
+    pub fn control(&mut self, f: &Frame<'_>, t: &Topology, log: &Option<crate::journal::Journal>,
+        out: &mut Vec<u8>)
         requires open { self.old.close ≡ false }
         ensures connection { specs.Protocol f.now self.old self.new }
-        ensures answer { specs.Control f.now t.now result }
+        ensures answer {
+            (reply : List ℕ) × (out.new ≡ out.old ++ reply) × specs.Control f.now t.now reply
+        }
     {
         let args = &f.args;
         let name = args[0];
         if word(name, b"PING") {
-            if f.count == 1 { return b"+PONG\r\n".to_vec(); }
-            if f.count == 2 { return bulk(args[1]); }
-            return b"-ERR wrong number of arguments for 'ping' command\r\n".to_vec();
+            if f.count == 1 { return out.extend_from_slice(b"+PONG\r\n"); }
+            if f.count == 2 { return resp::bulk(out, args[1]); }
+            return out.extend_from_slice(b"-ERR wrong number of arguments for 'ping' command\r\n");
         }
         if word(name, b"ECHO") {
-            if f.count == 2 { return bulk(args[1]); }
-            return b"-ERR wrong number of arguments for 'echo' command\r\n".to_vec();
+            if f.count == 2 { return resp::bulk(out, args[1]); }
+            return out.extend_from_slice(b"-ERR wrong number of arguments for 'echo' command\r\n");
         }
-        if word(name, b"HELLO") { return self.hello(f, t.count != 1); }
-        if word(name, b"CLIENT") { return self.metadata(f); }
+        if word(name, b"HELLO") { return out.extend_from_slice(&self.hello(f, t.count != 1)); }
+        if word(name, b"CLIENT") { return out.extend_from_slice(&self.metadata(f)); }
         if word(name, b"SELECT") {
-            if f.count != 2 { return b"-ERR wrong number of arguments for 'select' command\r\n".to_vec(); }
-            if crate::policy::same(args[1], b"0") { return OK.to_vec(); }
-            if !signed(args[1]) { return b"-ERR value is not an integer or out of range\r\n".to_vec(); }
-            return b"-ERR DB index is out of range\r\n".to_vec();
+            if f.count != 2 {
+                return out.extend_from_slice(b"-ERR wrong number of arguments for 'select' command\r\n");
+            }
+            if crate::policy::same(args[1], b"0") { return out.extend_from_slice(OK); }
+            if !signed(args[1]) { return out.extend_from_slice(b"-ERR value is not an integer or out of range\r\n"); }
+            return out.extend_from_slice(b"-ERR DB index is out of range\r\n");
         }
-        if word(name, b"INFO") { return crate::discovery::info(f, self.three, t.count != 1, log); }
-        if word(name, b"COMMAND") { return crate::discovery::commands(f, self.three); }
+        if word(name, b"INFO") {
+            return out.extend_from_slice(&crate::discovery::info(f, self.three, t.count != 1, log));
+        }
+        if word(name, b"COMMAND") { return out.extend_from_slice(&crate::discovery::commands(f, self.three)); }
         if word(name, b"CLUSTER") {
-            if t.count == 1 { return b"-ERR cluster support disabled\r\n".to_vec(); }
-            if f.count == 2 && word(args[1], b"SLOTS") { return t.slots.as_slice().to_vec(); }
+            if t.count == 1 { return out.extend_from_slice(b"-ERR cluster support disabled\r\n"); }
+            if f.count == 2 && word(args[1], b"SLOTS") { return out.extend_from_slice(&t.slots); }
             if f.count == 2 && word(args[1], b"INFO") {
-                return crate::discovery::cluster_info(t.count, self.three);
+                return out.extend_from_slice(&crate::discovery::cluster_info(t.count, self.three));
             }
             if f.count == 3 && word(args[1], b"KEYSLOT") {
-                let mut out = Vec::new();
-                integer(&mut out, crate::cluster::key_slot(args[2]) as u64);
-                return out;
+                return integer(out, crate::cluster::key_slot(args[2]) as u64);
             }
         }
-        if word(name, b"AUTH") { return NO_PASSWORD.to_vec(); }
+        if word(name, b"AUTH") { return out.extend_from_slice(NO_PASSWORD); }
         if word(name, b"QUIT") {
-            if f.count != 1 { return b"-ERR wrong number of arguments for 'quit' command\r\n".to_vec(); }
+            if f.count != 1 { return out.extend_from_slice(b"-ERR wrong number of arguments for 'quit' command\r\n"); }
             self.close = true;
-            return OK.to_vec();
+            return out.extend_from_slice(OK);
         }
         // A client may already have pipelined mutations after MULTI. A
         // refusal must not let them run as independent commands.
         if word(name, b"MULTI") || word(name, b"WATCH") {
             self.close = true;
-            return b"-ERR transactions are not supported\r\n".to_vec();
+            return out.extend_from_slice(b"-ERR transactions are not supported\r\n");
         }
-        UNKNOWN.to_vec()
+        out.extend_from_slice(UNKNOWN);
     }
 }

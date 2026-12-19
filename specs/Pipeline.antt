@@ -33,7 +33,7 @@ Effect f now before after first last prefix output =
     × ((reply : List ℕ) × (output ≡ prefix ++ reply) × Control f before.topology reply)
     × (Sound before.cache.buckets → Sound after.cache.buckets)
 
--- A large static CLUSTER SLOTS reply is an immutable suffix of the
+-- A static CLUSTER SLOTS reply is an immutable suffix of the
 -- peer's private bytes. Logical output and batch stopping are unchanged.
 abbrev pub queue : List ℕ → List ℕ → Bool → List ℕ
 queue prefix slots shared = cond shared (prefix ++ slots) prefix
@@ -43,16 +43,23 @@ pub queue_length : (prefix slots : List ℕ) (shared : Bool) →
 queue_length prefix slots true = length-append prefix slots
 queue_length prefix slots false = omega
 
-abbrev pub Deferred : resp-Frame → cluster-Topology → ℕ → Type 0
-Deferred f t used =
-    (65536 ≤ used + length t.slots) × (t.count ≢ 1) × (f.count ≡ 2)
+abbrev pub Discovery : resp-Frame → cluster-Topology → Type 0
+Discovery f t =
+    (t.count ≢ 1) × (f.count ≡ 2)
     × (name f ≡ [ 99, 108, 117, 115, 116, 101, 114 ])
     × (fold (arg f 1) ≡ [ 115, 108, 111, 116, 115 ])
 
+-- A shared reply may stop a batch early only at the output limit.
+-- A complete request with no other output can always borrow the map.
+abbrev pub Deferred : resp-Frame → cluster-Topology → ℕ → ℕ → Type 0
+Deferred f t used remaining =
+    Discovery f t × ((65536 ≤ used + length t.slots)
+        ⊎ ((used ≡ 0) × (f.used ≡ remaining) × (0 < length t.slots)))
+
 pub map_effect : (f : resp-Frame) (now : ℕ) (a : command-Store) (p : client-Session) (prior : List ℕ) →
-    Deferred f a.topology (length prior) → p.close ≡ false → Effect f now a a p p prior (prior ++ a.topology.slots)
+    Discovery f a.topology → p.close ≡ false → Effect f now a a p p prior (prior ++ a.topology.slots)
 map_effect f now a p prior tag active =
-    (refl, grind only tag.3, inl refl, active, grind only (active, tag.3), (a.topology.slots, refl, grind only tag.3), λ valid. valid)
+    (refl, grind only tag.2, inl refl, active, grind only (active, tag.2), (a.topology.slots, refl, grind only (tag.1, tag.2)), λ valid. valid)
 
 abbrev pub History : List ℕ → ℕ → command-Store → client-Session → List ℕ → ℕ → command-Store → client-Session → List ℕ → ℕ → Type 0
 History _ _ initial first prefix at final last output zero =

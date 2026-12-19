@@ -393,6 +393,7 @@ short_four n lo hi =
 
 pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc, short_one, short_two, short_three, short_four)
 pub ruleset view-integer-default_tactic = (default_tactic, append_assoc)
+pub ruleset client-integer-default_tactic = (default_tactic, append_assoc)
 
 pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
 resp-decimal-returns-clause-exact known =
@@ -515,7 +516,7 @@ net-consume-returns-then-deferred-clause-serial _ known =
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let effect = map_effect f args.now cur.store cur.session cur.out
-        (grind only (known.deferred.ensures.valid known.if-deferred.is, known.len-in-Ok.ensures.value)) (grind) in
+        (known.deferred.ensures.valid known.if-deferred.is).0 (grind) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
         f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.5 parsed effect in
     grind (trace)
