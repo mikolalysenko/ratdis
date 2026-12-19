@@ -1,0 +1,60 @@
+-- The epoll token identifies a peer. Only queued output is selected and
+-- every send starts at that peer's own unsent byte offset.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use net-Peer, journal-Journal, delivery-Reply
+from Rattle.ratdis.specs.Release use Sending
+from Rattle.ratdis.specs.Commit use Plain, Deciding, Decided
+from Rattle.std.specs.System.Io use Exchange
+from RattleIntegers.Integer use ℤ
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use drop, length, get_elem?, get_or
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub Pending : List (Option net-Peer) → ℕ → ℕ → net-Peer → Type 0
+Pending peers token action peer =
+    (action ≡ 2) × (token < length peers) × (get_elem? peers token ≡ Some (Some peer))
+    × (peer.sent < length peer.output)
+
+abbrev pub Ticket : List (Option net-Peer) → ℕ → ℕ → Option delivery-Reply → Type 0
+Ticket peers token action it =
+    elim it [
+        None ↦ (peer : net-Peer) → Pending peers token action peer → ⊥
+      | Some r ↦ (peer : net-Peer) × Pending peers token action peer
+            × (r.fd ≡ peer.fd) × (r.bytes.now ≡ drop peer.sent peer.output)
+    ]
+
+abbrev pub Queued : List (Option net-Peer) → List ℕ → List ℕ → ℕ → List delivery-Reply → Type 0
+Queued _ _ _ zero out = out ≡ []
+Queued peers events actions (suc i) out =
+    (first : List delivery-Reply) × Queued peers events actions i first
+    × (r : Option delivery-Reply)
+    × Ticket peers (get_or events (i * 12 + 4) 0) (get_or actions i 0) r
+    × (out ≡ elim r [ None ↦ first | Some reply ↦ first ++ [ reply ] ])
+
+abbrev pub Issuing : Option journal-Journal → List delivery-Reply →
+    List Exchange → List Exchange → Type 0
+Issuing log replies before trace = elim log [
+    None ↦ Sending replies before trace
+  | Some j ↦ Deciding j replies before trace
+]
+
+abbrev pub Issued : Option journal-Journal → List delivery-Reply → List ℤ →
+    List Exchange → List Exchange → Bool → Type 0
+Issued log replies results before after ok = elim log [
+    None ↦ (ok ≡ true) × Plain replies results before after
+  | Some j ↦ Decided j replies results before after ok
+]
+
+abbrev pub Flushing : Option journal-Journal → List (Option net-Peer) → List ℕ → List ℕ → ℕ →
+    List Exchange → List Exchange → Type 0
+Flushing log peers events actions n before trace =
+    (replies : List delivery-Reply) × Queued peers events actions n replies
+    × Issuing log replies before trace
+
+abbrev pub Flushed : Option journal-Journal → List (Option net-Peer) → List ℕ → List ℕ → ℕ →
+    List ℤ → List Exchange → List Exchange → Bool → Type 0
+Flushed log peers events actions n results before after ok =
+    (replies : List delivery-Reply) × Queued peers events actions n replies
+    × Issued log replies results before after ok

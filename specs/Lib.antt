@@ -79,5 +79,7 @@ pub mod Promise
 pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod Vote
 pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
+pub mod Emit
+pub from Emit use Ticket, Queued, Issuing, Issued, Flushing, Flushed
 pub mod Commit
 pub from Commit use Mirrored, Deciding, Decided
