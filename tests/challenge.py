@@ -411,6 +411,22 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for wrong offset in live log")
         print("rejected one-byte shift between live and replay offsets", flush=True)
+        store.write_text(original)
+
+        # Leave the logical write enabled, but suppress the persisted time
+        # advance when taking an expired position from a *different* key.
+        old = "&& (ltb 0 q.deadline || same_key old.key q.key.now)"
+        if original.count(old) != 1:
+            raise SystemExit("stale clock and overwrite control")
+        store.write_text(original.replace(old, "&& same_key old.key q.key.now"))
+        result = run(package)
+        store.write_text(original)
+        if (result.returncode == 0 or "Bridge.antt" not in result.stdout
+                or "old, found, inside, live, writes, choice.5, pos" not in result.stdout
+                or "`grind` found no proof" not in result.stdout):
+            print(result.stdout[-3000:])
+            raise SystemExit("missing rejection for reuse without a persisted clock")
+        print("rejected cross-key reuse ahead of the durable floor", flush=True)
         if failures:
             raise SystemExit("\n".join(failures))
 

@@ -5,9 +5,10 @@ from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-re
 from Rattle.ratdis.specs.Multiplex use Register
 from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag
 from Rattle.ratdis.specs.Partition use disjoint as disjoint_owners
-from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-preserved-goal
+from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-init-goal,
+    net-gather-io-loop-j-preserved-goal
 from Rattle.ratdis.specs.Group use One, GroupPrefix, Visited
-from Rattle.ratdis.specs.Bridge use Recorded, trans
+from Rattle.ratdis.specs.Bridge use Recorded, trans, unchanged as idle_group
 from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-turn-io-flush-ok-always-goal
 from Rattle.ratdis.specs.Group use state
 from native.List use set-get_or
@@ -1426,6 +1427,13 @@ net-gather-io-extend-n-always _ known =
         subst (λ t. Visited a.now t cur.store after.store cur.peers after.peers cur.io called.io called.result)
             index called.ensures.io) in
     own_steps λ _ poll. (here, cur.j, cur.invariant.8, known.loop-j-test.is, inr (after, visit, poll))
+
+pub net-gather-io-loop-j-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-gather-io-loop-j-init-goal {𝓁}
+net-gather-io-loop-j-init _ known =
+    let checked = known.requires.plain in
+    (omega, checked.bound, omega, omega, grind (default_tactic, checked.boundary),
+        checked.table.0, checked.table.1, checked.topology, refl, idle_group known.args.store.old)
 
 pub net-gather-io-loop-j-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-gather-io-loop-j-preserved-goal {𝓁}
