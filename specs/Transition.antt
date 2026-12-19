@@ -42,6 +42,9 @@ apply image r =
 
 -- A log may only append at the end of its bucket or overwrite a cell that
 -- exists. A delete must find the named key and a clock must advance.
+-- Writers before clock records reused expired finite leases with floor
+-- zero. A persistent key is protected even in such a prefix. After the
+-- first clock, every later deadline protects its key until that floor.
 abbrev pub Enabled : Image → Mutation → Type 0
 Enabled image r =
     let b = r.cell / 16 in
@@ -50,7 +53,9 @@ Enabled image r =
     ((r.cell ≡ 65536) × (image.floor < r.deadline))
     ⊎ ((r.cell < 65536) × (b < length image.table) × (i ≤ length entries)
         × (r.deadline ≡ 0 → (i < length entries) × ((old : cache-Entry) →
-            get_elem? entries i ≡ Some old → (0 < old.deadline) × (old.key ≡ r.key))))
+            get_elem? entries i ≡ Some old → (0 < old.deadline) × (old.key ≡ r.key)))
+        × ((old : cache-Entry) → get_elem? entries i ≡ Some old → image.floor < old.deadline →
+            (0 < image.floor) ⊎ (9223372036854775807 < old.deadline) → old.key ≡ r.key))
 
 -- Every step passes the actual physical preconditions at its own
 -- intermediate state. A well-encoded but impossible delete is excluded.

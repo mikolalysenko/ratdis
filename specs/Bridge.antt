@@ -80,15 +80,20 @@ combine top t u v (Some j) (Some k) c p q =
 pub enabled : (t : Table) (floor b i : ℕ) (q : kv-Action) (now : ℕ) (hit : Bool) →
     b < 4096 → b < length t → Choice (get_or t b []) q.key.now now i hit →
     writing q hit ≡ true → full q i ≡ false →
+    Protects (start t floor) (b * 16 + i) q.key.now →
     Enabled (start t floor) (change q b i)
-enabled t floor b i q now hit bound inside choice writes free =
+enabled t floor b i q now hit bound inside choice writes free safe =
     let pos : i < 16 = grind only (choice.1, choice.2, writes, free) in
     let addr : ((b * 16 + i) / 16 ≡ b) × ((b * 16 + i) % 16 ≡ i) = (omega only pos, omega only pos) in
     inr (omega only (bound, pos), omega only (inside, addr.0), grind only (addr, choice.0),
-        λ delete.
+        (λ delete.
             let found = choice.2 (grind only (writes, delete)) in
             let index = at_bound (get_or t b []) i found.2 in
-            (grind only (index, addr), λ old entry. grind only (found.2, found.3, found.4, addr, entry)))
+            (grind only (index, addr), λ old entry. grind only (found.2, found.3, found.4, addr, entry))),
+        λ old entry live _. elim safe [
+            inl clock ↦ absurd (omega only (clock, bound, pos))
+          | inr protected ↦ protected old entry live
+        ])
 
 checked_clock : (n owner : ℕ) (t : Table) (at floor when : ℕ) (advance : Bool) →
     (advance ≡ true → (16 ≤ at) × (at + 28 ≤ 1073741824)
@@ -149,7 +154,7 @@ cell top t at floor _ _ _ _ _ false _ _ _ _ _ _ _ _ _ _ =
     quiet top.count top.owner at (start t floor)
 cell top t at floor b i q now hit true bound inside choice suitable free bounds placement local protects sound =
     let ok = bounds refl in
-    let can = enabled t floor b i q now hit bound inside choice ok.0 free in
+    let can = enabled t floor b i q now hit bound inside choice ok.0 free (protects refl) in
     let pos : i < 16 = grind only (choice.1, choice.2, ok.0, free) in
     let addr : ((b * 16 + i) / 16 ≡ b) × ((b * 16 + i) % 16 ≡ i) × (b * 16 + i < 65536) =
         (omega only pos, omega only pos, omega only (bound, pos)) in
