@@ -84,6 +84,8 @@ from Rattle.ratdis.crate.needs use replicate-round-io-submit-x-always-goal,
 from Rattle.ratdis.specs.Confirm use Offering, Offered, proposal
 from Rattle.ratdis.specs.Solicit use address
 from std.Path use subst
+from Rattle.ratdis.crate.needs use acquire-ask-io-receive-reply-always-goal, acquire-ask-io-returns-goal
+from Rattle.ratdis.specs.Transfer use Incoming
 from Rattle.ratdis.crate.needs use election-solicit-io-receive-reply-always-goal
 from Rattle.ratdis.specs.Append use first as first_append, advance as advance_append, CanAppend
 from Rattle.ratdis.specs.Recovery use width
@@ -1313,6 +1315,30 @@ journal-crc-loop-cursor-preserved known =
          (sym (read_table xs _ _ known.element-bytes-5.is) k) (sym (read_table xs _ _ known.element-bytes-6.is) k)
          (sym (read_table xs _ _ known.element-bytes-7.is) k) (sym (read_table xs _ _ known.element-bytes-8.is) k))
      ∙ sym expanded ∙ ap (crc_state xs) (sym known.cursor.is))
+
+pub acquire-ask-io-receive-reply-always {𝓁} : acquire-ask-io-receive-reply-always-goal {𝓁}
+acquire-ask-io-receive-reply-always known =
+    let sent = known.transmit.ensures.io in
+    own_steps λ _ pull.
+        inr (known.transmit.io, (record {
+            call = sent.0.call;
+            is_call = grind only (sent.0.is_call, known.new-request.ensures.value);
+            is_next = sent.0.is_next
+        }, inl (refl, grind only (sent.1, known.if-not-transmit.is))), pull)
+
+pub acquire-ask-io-returns {𝓁} : acquire-ask-io-returns-goal {𝓁}
+acquire-ask-io-returns known =
+    let a = known.args in
+    let sent = known.transmit.ensures.io in
+    let ack = subst (λ msg. Incoming a.peer a.id known.transmit.io known.receive-reply.io msg)
+        known.in_ok-reply.is known.receive-reply.ensures.io in
+    record { plain = _; io =
+        (known.transmit.io, (record {
+            call = sent.0.call;
+            is_call = grind only (sent.0.is_call, known.new-request.ensures.value);
+            is_next = sent.0.is_next
+        }, inl (refl, grind only (sent.1, known.if-not-transmit.is))), ack,
+        known.acceptable.ensures.valid known.if-not-acceptable.is) }
 
 pub election-solicit-io-receive-reply-always {𝓁} : election-solicit-io-receive-reply-always-goal {𝓁}
 election-solicit-io-receive-reply-always known =

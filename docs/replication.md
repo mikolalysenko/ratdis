@@ -61,9 +61,22 @@ member to install it. For a WAL longer than the 16-byte signature, a
 successful FETCH reply can set bytes 48–51 to the value 10. Only the
 source that sent this offer may receive PROMOTE. This avoids sending
 the complete WAL back to its source. The other voters receive ordinary INSTALL messages.
-An older voter returns zero in this field. A new owner falls back to
-INSTALL on a missing or unrecognized offer. An older owner ignores the
-offer and sends INSTALL as usual.
+An older voter returns zero in this field, which selects ordinary INSTALL.
+A new owner rejects any other capability, a promotion offer for a
+signature-only image or a nonzero payload checksum in the FETCH reply.
+An older owner ignores the offer and sends INSTALL as usual.
+
+The [owner's FETCH contract](../specs/Acquire.antt) requires the original
+grant set and its highest choice. The selected link must match the
+configured group, map size, owner and winning member. The [implementation](../src/acquire.rt)
+sends that exact term and parent, receives the reply under the control
+timeout, and only then extends the receive timeout for data. A successful
+result includes a complete stream of the selected length to the new
+mirror. It assumes correct association between a descriptor and its
+endpoint, and that the remote body belongs to the reported state.
+The [election tests](../tests/test_acquire.py) leave two older voters
+online while the newest source disconnects. A bad response or short
+body stops the election even though a different majority is available.
 
 An offer expires after the next command on that same connection. The
 source must still hold the same promise and the exact parent. A change

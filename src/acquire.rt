@@ -1,0 +1,64 @@
+#![dialect(Rattle)]
+// Fetch the parent that won this ballot. No fallback to a lesser report.
+use crate::consensus::Position;
+use crate::election::{Choice, Votes};
+use crate::replication::{self as rpc, Message, Identity};
+use crate::transport;
+use std::os::linux;
+
+#[total]
+fn acceptable(reply: Message, term: u64, parent: Position) -> bool
+    ensures valid { result ≡ true → specs.SourceReply term parent reply }
+{
+    if crate::promote::offered(reply, parent, term) { return true; }
+    reply.op == rpc::OK && reply.promise == term && rpc::same(reply.point, parent)
+        && reply.size == 0 && reply.checksum == 0
+}
+
+#[never_panics]
+#[unconfined]
+fn ask(peer: u32, id: Identity, term: u64, parent: Position) -> Option<Message>
+    always io { specs.Own (specs.Seeking peer id term parent io.old) io.log }
+    ensures io {
+        elim result [
+            Some reply ↦ specs.Agreed peer id term parent io.old io.new reply
+          | None ↦ ⊤
+        ]
+    }
+{
+    let request = Message::new(rpc::FETCH, term, parent);
+    if !request.transmit(peer, id) { return None; }
+    let reply = Message::receive(peer, id)?;
+    if !acceptable(reply, term, parent) { return None; }
+    Some(reply)
+}
+
+#[never_panics]
+#[unconfined]
+fn extend(peer: u32) -> bool
+    always io { specs.Own (specs.WaitingForBody peer io.old) io.log }
+    ensures io {
+        (change : specs.WaitingForBody peer io.old io.new) × (result ≡ true → change.call.result ≡ pos 0)
+    }
+{
+    // Only receiving the body gets the longer timeout. Keep the header
+    // exchange on the ordinary control deadline.
+    let limit = [120u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    linux::setsockopt_rcvtimeo(peer, 1, 20, Some(&limit), 16) == 0
+}
+
+ghost { from RattleIntegers.Integer use pos };
+
+#[never_panics]
+#[unconfined]
+pub fn fetch(file: u32, peer: u32, id: Identity, term: u64, votes: Votes, choice: Choice,
+    buffer: &mut [u8]) -> (u8, Option<Message>)
+    requires selected { specs.SelectedSource id term votes choice }
+    always io { specs.Own (specs.Fetching file peer id term choice.parent io.old) io.log }
+    ensures io { result.0 ≡ 0 → specs.Fetched file peer id term votes choice io.old io.new result.1 }
+{
+    let Some(reply) = ask(peer, id, term, choice.parent) else { return (transport::LINK, None); };
+    if !extend(peer) { return (transport::LINK, None); }
+    let status = transport::copy(file, peer, true, 0, choice.parent.bytes, buffer);
+    (status, Some(reply))
+}
