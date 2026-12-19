@@ -5,6 +5,8 @@ mod Guarantee
 from Rattle.ratdis.specs.Dispatch use ascii
 from Rattle.ratdis.specs.Rename use c_name
 from Rattle.ratdis.specs.Copy use exact, more
+from Rattle.ratdis.specs.Projection use move, shorter, next, selected, sound
+from Rattle.ratdis.crate.needs use journal-vacuum-returns-clause-selected-goal, journal-vacuum-returns-clause-sound-goal
 from Rattle.ratdis.crate.needs use frontier-copy-io-loop-at-preserved-goal
 from Rattle.ratdis.crate.needs use frontier-page-io-returns-goal
 from Rattle.ratdis.crate.needs use frontier-inspect-io-returns-then-fgetxattr-truncating_cast-goal,
@@ -71,6 +73,8 @@ pub ruleset default_tactic = (
     at_take, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, beyond)
 
+pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
+pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
@@ -487,3 +491,13 @@ frontier-copy-io-loop-at-preserved known =
         grind only (known.at.is, next),
         grind only (known.at.is, fit.3, bound, known.page.ensures.io.0),
         omega only (known.at.is, next.length_ok, next.limit))
+
+pub journal-vacuum-returns-clause-selected {𝓁} : journal-vacuum-returns-clause-selected-goal {𝓁}
+journal-vacuum-returns-clause-selected known =
+    let a = known.args in
+    selected a.cache.old.buckets a.cache.new.buckets a.now (grind)
+
+pub journal-vacuum-returns-clause-sound {𝓁} : journal-vacuum-returns-clause-sound-goal {𝓁}
+journal-vacuum-returns-clause-sound known =
+    let a = known.args in
+    sound a.cache.old.buckets a.cache.new.buckets a.now (grind)

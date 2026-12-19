@@ -14,6 +14,8 @@ BUGS = [
     ("net-receive-io", "linux::read(fd, &mut input[used..])", "linux::read(fd, &mut input[..])"),
     ("net-shift", "input.copy_within(pos..used, 0);", ""),
     ("net-impl-Peer-prepare-io", "let n = receive(self.fd,", "let n = receive(self.fd ^ 1,"),
+    ("journal-trim", "if !policy::live(entries[i].deadline, now)", "if policy::live(entries[i].deadline, now)"),
+    ("journal-vacuum", "while b < cache.buckets.len()", "while b + 1 < cache.buckets.len()"),
     ("journal-signature", "count, owner, WAYS as u8, 12", "owner, count, WAYS as u8, 12"),
     ("journal-impl-Journal-next_offset", "Some(self.synced + self.pending.len())", "Some(self.synced)"),
     ("cache-impl-Cache-new", "while i < BUCKETS {\n            buckets.push",

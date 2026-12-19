@@ -305,3 +305,7 @@ The preceding [hosted build](https://github.com/mikolalysenko/ratdis/actions/run
 Proved the journal layout signature, marker lookup and publication, a streaming startup copy with mandatory readback, and the replacement syscall order. The new file is checked in 64 KiB blocks against the old one. A complete copy precedes the marker update. The file sync, directory-relative rename and directory sync must each succeed in order for renewal to succeed. The proof covers the descriptors, sizes and names given to this procedure. Correct path selection, opening a fresh locked inode and filesystem semantics remain explicit assumptions.
 
 Injected EIO on the second block read, second block write, attribute update, file sync and rename. Every failed restart left the committed inode and contents intact. Reopening without the fault installed a fresh inode and served the value. The local theorem passed, including the bound of three copy syscalls per block. The copy receives two 64 KiB buffers.
+
+## 2026-12-19 · Compaction filtering
+
+Separated removal of expired entries from journal emission. Proved that compaction keeps exactly the entries visible at the compaction sample, in order and without duplicating a cell. The original and filtered table have the same visible entries at every future time. This holds for arbitrary entry contents and includes empty keys and binary values. The full application theorem passed on the extracted routines.

@@ -20,6 +20,8 @@ pub mod Boundary
 pub from Boundary use Ask, Inspected, Marker
 pub mod Receive
 pub from Receive use Processed, buffered, Reading, Received, Prepared
+pub mod Projection
+pub from Projection use retain, scanned, Progress, Selected, Filtered
 pub mod Bridge
 pub from Bridge use Delta, Recorded
 pub mod Store

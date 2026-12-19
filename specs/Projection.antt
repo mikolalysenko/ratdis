@@ -1,0 +1,200 @@
+-- Stable, order-preserving elimination of expired entries. Compaction
+-- changes cell numbers, but not the answers at any later clock sample.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Transition use Table
+from Rattle.ratdis.specs.Store use Sound, Placed, Cell
+from Rattle.ratdis.specs.Map use Unique
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_take, at_front, at_back, at_bound,
+    take_next, drop_next, take_written, at_set_same, at_set_other
+from RattleGenerated.Prelude use Some, None
+from native.List use length, get_or, get_elem?-eq-get_or, take, drop, get_elem?, set, length-take, length-drop, length-append,
+    take_left, drop_left, take-take, take-append_of_le, take-length, drop_of_length-le,
+    take-append-drop, set-eq-take-append-cons-drop, length-set, drop-append, take-set_of_le
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Path use ◌≡◌, refl, ap, sym
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+
+abbrev pub retain : ℕ → List cache-Entry → List cache-Entry
+retain _ [] = []
+retain now (e ∷ es) =
+    let rest = retain now es in
+    cond (ltb now e.deadline) (e ∷ rest) rest
+
+pub shorter : (now : ℕ) (es : List cache-Entry) → length (retain now es) ≤ length es
+shorter _ [] = omega
+shorter now (e ∷ es) = grind only (shorter now es)
+
+abbrev pub Present : List cache-Entry → cache-Entry → Type 0
+Present es e = (i : ℕ) × (get_elem? es i ≡ Some e)
+
+pub kept : (now : ℕ) (es : List cache-Entry) (e : cache-Entry) →
+    Present es e → now < e.deadline → Present (retain now es) e
+kept _ [] _ found _ = absurd (omega only (at_bound [] found.0 found.1))
+kept now (x ∷ es) e (zero, eq) live =
+    (0, grind only (live, eq))
+kept now (x ∷ es) e (suc i, eq) live =
+    let next = kept now es e (i, eq) live in
+    let test : now < x.deadline ⊎ x.deadline ≤ now = grind in
+    elim test [
+        inl keep ↦ (suc next.0, grind only (next.1, keep))
+      | inr omit ↦ grind only (next, omit)
+    ]
+
+pub uncons : (x : cache-Entry) (xs : List cache-Entry) (e : cache-Entry) →
+    Present (x ∷ xs) e → (e ≡ x) ⊎ Present xs e
+uncons x xs e (zero, eq) = inl (grind only eq)
+uncons x xs e (suc j, eq) = inr (j, eq)
+
+pub original : (now : ℕ) (es : List cache-Entry) (e : cache-Entry) →
+    Present (retain now es) e → (now < e.deadline) × Present es e
+original _ [] e found = absurd (omega only (at_bound [] found.0 found.1))
+original now (x ∷ es) e found =
+    let test : now < x.deadline ⊎ x.deadline ≤ now = grind in
+    let from_tail : Present (retain now es) e → (now < e.deadline) × Present (x ∷ es) e =
+        λ saved. let prior = original now es e saved in (prior.0, (suc prior.1.0, prior.1.1)) in
+    elim test [
+        inl keep ↦
+            let next : get_elem? (x ∷ retain now es) found.0 ≡ Some e = grind only (keep, found.1) in
+            elim (uncons x (retain now es) e (found.0, next)) [
+                inl head ↦ (grind only (head, keep), (0, grind only head))
+              | inr tail ↦ from_tail tail
+            ]
+      | inr omit ↦ from_tail (grind only (found, omit))
+    ]
+-- The scan keeps a prefix untouched and filters the rest. Moving the
+-- boundary left by one either retains that last cell or removes just it.
+abbrev pub scanned : List cache-Entry → ℕ → ℕ → List cache-Entry
+scanned es now n = take n es ++ retain now (drop n es)
+
+pub move : (es xs : List cache-Entry) (now i : ℕ) (e : cache-Entry) →
+    i < length es → xs ≡ scanned es now (i + 1) → get_elem? xs i ≡ Some e →
+    (now < e.deadline → scanned es now i ≡ xs)
+    × (e.deadline ≤ now → scanned es now i ≡ take i xs ++ drop (i + 1) xs)
+move es xs now i e inside current at =
+    let rest = retain now (drop (i + 1) es) in
+    let front = take (i + 1) es in
+    let exact : length front ≡ i + 1 = omega only (inside, length-take (i + 1) es) in
+    let same : get_elem? es i ≡ Some e = grind only (at, current, exact,
+        at_front front rest i (omega only exact), at_take es (i + 1) i (omega)) in
+    let old = take_next es i same in
+    let tail = drop_next es i same in
+    let kept : take i xs ≡ take i es = grind only (current, exact,
+        take-append_of_le i front rest (omega only exact), take-take i (i + 1) es) in
+    let end : drop (i + 1) xs ≡ rest = grind only (current, exact, drop_left front rest) in
+    (λ live. grind only (old, tail, live, current, append_assoc (take i es) [ e ] rest),
+        λ expired. grind only (tail, kept, end, expired))
+
+-- An injective index into the original vector witnesses that no live
+-- entry was invented or duplicated.
+abbrev pub OneToOne : (ℕ → ℕ) → Type 0
+OneToOne f = (i j : ℕ) → f i ≡ f j → i ≡ j
+
+abbrev pub lifted : (ℕ → ℕ) → ℕ → ℕ
+lifted _ zero = 0
+lifted f (suc i) = suc (f i)
+
+pub injective : (f : ℕ → ℕ) → OneToOne f → OneToOne (lifted f)
+injective _ _ zero zero _ = refl
+injective _ _ zero (suc _) h = absurd (omega only h)
+injective _ _ (suc _) zero h = absurd (omega only h)
+injective f inj (suc i) (suc j) h = ap suc (inj i j (omega only h))
+
+pub record Into (xs ys : List cache-Entry) : Type 0 where
+    pub f : ℕ → ℕ
+    pub single : OneToOne f
+    pub at : (i : ℕ) → get_elem? xs i ≡ get_elem? ys (f i)
+
+pub under : (x : cache-Entry) (xs ys : List cache-Entry) (link : Into xs ys) (i : ℕ) →
+    get_elem? (x ∷ xs) i ≡ get_elem? (x ∷ ys) (lifted link.f i)
+under _ _ _ _ zero = refl
+under _ _ _ link (suc i) = link.at i
+
+pub subset : (now : ℕ) (es : List cache-Entry) → Into (retain now es) es
+subset _ [] = record { f = λ i. i; single = λ i j p. p; at = λ i. refl }
+subset now (x ∷ es) =
+    let link = subset now es in
+    let kept : Into (x ∷ retain now es) (x ∷ es) = record {
+        f = lifted link.f;
+        single = injective link.f link.single;
+        at = under x (retain now es) es link
+    } in
+    let dropped : Into (retain now es) (x ∷ es) = record {
+        f = λ i. suc (link.f i);
+        single = λ i j same. link.single i j (omega only same);
+        at = link.at
+    } in
+    grind only (kept, dropped)
+
+abbrev pub Selected : Table → ℕ → Type 0
+Selected t now = (b i : ℕ) (e : cache-Entry) → Cell t b i e → now < e.deadline
+
+abbrev pub Progress : Table → Table → ℕ → ℕ → Type 0
+Progress t u now count =
+    (length t ≡ length u)
+    × ((b : ℕ) (es : List cache-Entry) → get_elem? t b ≡ Some es →
+        get_elem? u b ≡ Some (cond (ltb b count) (retain now es) es))
+
+abbrev pub Filtered : Table → Table → ℕ → Type 0
+Filtered t u now = Progress t u now (length t)
+
+pub row : (t u : Table) (now b : ℕ) (es : List cache-Entry) →
+    Filtered t u now → get_elem? u b ≡ Some es →
+    (xs : List cache-Entry) × (get_elem? t b ≡ Some xs) × (es ≡ retain now xs)
+row t u now b es filtered found =
+    let inside : b < length t = omega only (filtered.0, at_bound u b found) in
+    let old = get_elem?-eq-get_or t [] inside in
+    (get_or t b [], old, grind only (inside, found, filtered.1 b (get_or t b []) old))
+
+pub selected : (t u : Table) (now : ℕ) → Filtered t u now → Selected u now
+selected t u now filtered b i e found =
+    let old = row t u now b found.0 filtered found.1 in
+    (original now old.0 e (i, grind only (old.2, found.2))).0
+
+pub sound : (t u : Table) (now : ℕ) → Filtered t u now → Sound t → Sound u
+sound t u now filtered valid b es found =
+    let old = row t u now b es filtered found in
+    let ok = valid b old.0 old.1 in
+    let link : Into es old.0 = grind only (old.2, subset now old.0) in
+    (grind only (ok.0, old.2, shorter now old.0),
+        (λ i j x y first second left right same.
+            link.single i j (ok.1 (link.f i) (link.f j) x y
+                (grind only (first, link.at i)) (grind only (second, link.at j)) left right same)),
+        λ i e at. ok.2 (link.f i) e (grind only (at, link.at i)))
+
+-- Equality includes both payload and absolute deadline. The future
+-- sample can be any natural number at or after compaction.
+abbrev pub Visible : Table → ℕ → ℕ → cache-Entry → Type 0
+Visible t b sample e = (i : ℕ) × Cell t b i e × (sample < e.deadline)
+
+pub equivalent : (t u : Table) (now future b : ℕ) (e : cache-Entry) →
+    Filtered t u now → now ≤ future →
+    (Visible t b future e → Visible u b future e) × (Visible u b future e → Visible t b future e)
+equivalent t u now future b e filtered later =
+    ((λ live.
+        let old = live.1 in
+        let inside = at_bound t b old.1 in
+        let after = kept now old.0 e (live.0, old.2) (omega only (later, live.2)) in
+        (after.0, (retain now old.0, grind only (inside, filtered.1 b old.0 old.1), after.1), live.2)),
+    λ live.
+        let old = row t u now b live.1.0 filtered live.1.1 in
+        let prev = original now old.0 e (live.0, grind only (old.2, live.1.2)) in
+        (prev.1.0, (old.0, old.1, prev.1.1), live.2))
+
+pub next : (t u : Table) (now b : ℕ) (current : List cache-Entry) →
+    Progress t u now b → get_elem? u b ≡ Some current →
+    Progress t (set u b (retain now current)) now (b + 1)
+next t u now b current progress found =
+    let inside = at_bound u b found in
+    let bound : b < length t = omega only (inside, progress.0) in
+    let old = get_elem?-eq-get_or t [] bound in
+    let same : current ≡ get_or t b [] = grind only (found, progress.1 b (get_or t b []) old) in
+    (grind only (length-set, progress.0), λ i es at.
+        let cases : (i ≡ b) ⊎ (i ≢ b) = grind in
+        elim cases [
+            inl equal ↦ grind only (equal, old, same, at, at_set_same u b (retain now current) inside)
+          | inr other ↦ grind only (other, progress.1 i es at,
+                at_set_other u b i (retain now current) other)
+        ])

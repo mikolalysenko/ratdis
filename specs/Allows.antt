@@ -48,6 +48,8 @@ allowances = [
   ("frontier::inspect", calls_named [ "fgetxattr" ]),
   ("frontier::publish", calls_named [ "write", "fdatasync", "fsetxattr", "fsync" ]),
   ("journal::seal", allocations),
+  ("journal::vacuum", allocations),
+  ("journal::trim", allocations),
   ("journal::signature", allocations),
   ("kv", allocations),
   ("client", allocations),
