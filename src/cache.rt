@@ -83,23 +83,29 @@ use crate::filter::Bucket;
 
 pub struct Cache {
     pub buckets: Vec<Bucket>,
+    prefix: crate::prefix::Prefix,
 }
 
 // The local table hashes every byte, including bytes outside cluster hash tags.
+#[inline(always)]
+#[total]
+fn position(key: &[u8], h: u64) -> (usize, u8)
+    requires { h ≡ specs.fnv key.now (length key.now) }
+    ensures { result.0 ≡ specs.bucket key.now }
+    ensures bound { result.0 < 4096 }
+    ensures fingerprint { result.1 ≡ specs.fingerprint key.now }
+{
+    let mixed = h ^ (h >> 32);
+    ((mixed as usize) & (BUCKETS - 1), ((mixed >> 16) as u8).max(1))
+}
+
 #[total]
 pub fn locate(key: &[u8]) -> (usize, u8)
     ensures { result.0 ≡ specs.bucket key.now }
     ensures bound { result.0 < 4096 }
     ensures fingerprint { result.1 ≡ specs.fingerprint key.now }
 {
-    let mut h = 14695981039346656037u64;
-    let mut i = 0;
-    while i < key.len() {
-        h = (h ^ key[i] as u64).wrapping_mul(1099511628211);
-        i += 1;
-    }
-    let mixed = h ^ (h >> 32);
-    ((mixed as usize) & (BUCKETS - 1), ((mixed >> 16) as u8).max(1))
+    position(key, crate::prefix::hash(key))
 }
 
 #[total]
@@ -146,7 +152,25 @@ impl Cache {
             buckets.push(Bucket::new());
             i += 1;
         }
-        Self { buckets }
+        Self::from_buckets(buckets)
+    }
+
+    #[total]
+    pub fn from_buckets(buckets: Vec<Bucket>) -> Self
+        ensures { result.buckets ≡ buckets }
+    {
+        Self { buckets, prefix: crate::prefix::Prefix::new() }
+    }
+
+    #[inline(always)]
+    #[total]
+    pub fn locate(&mut self, key: &[u8]) -> (usize, u8)
+        ensures { result.0 ≡ specs.bucket key.now }
+        ensures bound { result.0 < 4096 }
+        ensures fingerprint { result.1 ≡ specs.fingerprint key.now }
+        ensures unchanged { self.new ≡ self.old }
+    {
+        position(key, self.prefix.hash(key))
     }
 
     #[total]

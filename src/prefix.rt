@@ -1,0 +1,75 @@
+// Resume the byte-for-byte local FNV-1a recurrence at any verified state.
+#![dialect(Rattle)]
+
+#[inline(always)]
+#[total]
+fn finish(key: &[u8], mut i: usize, mut h: u64) -> u64
+    requires fits { i ≤ length key.now }
+    requires prefix { h ≡ specs.fnv key.now i }
+    ensures { result ≡ specs.fnv key.now (length key.now) }
+{
+    while i < key.len() {
+        h = (h ^ key[i] as u64).wrapping_mul(1099511628211);
+        i += 1;
+    }
+    h
+}
+
+#[inline(always)]
+#[total]
+pub fn hash(key: &[u8]) -> u64
+    ensures { result ≡ specs.fnv key.now (length key.now) }
+{
+    finish(key, 0, 14695981039346656037)
+}
+
+// Remember the last eight-byte prefix per table. Only digest can use seed,
+// after a full byte comparison. The ghost field checks the recurrence
+// at construction and after every update. This private accelerator has
+// no observable state and is never consulted for replay or validation.
+#[derive(Drop)]
+pub struct Prefix {
+    bytes: [u8; 8],
+    seed: u64,
+    ghost valid: { seed ≡ specs.fnv bytes 8 },
+}
+
+impl core::marker::Model for Prefix {
+    ghost Value = { Unit };
+    ghost Prefix = { λ _ _. tt };
+}
+
+impl Prefix {
+    #[total]
+    pub fn new() -> Self {
+        let bytes = [0u8; 8];
+        Self { bytes, seed: hash(&bytes) }
+    }
+
+    #[inline(always)]
+    #[total]
+    fn digest(&mut self, prefix: &[u8]) -> u64
+        requires { length prefix.now ≡ 8 }
+        ensures { result ≡ specs.fnv prefix.now 8 }
+    {
+        if self.bytes.as_slice() == prefix { return self.seed; }
+        let h = hash(prefix);
+        self.bytes.copy_from_slice(prefix);
+        self.seed = h;
+        h
+    }
+
+    #[inline(always)]
+    #[total]
+    pub fn hash(&mut self, key: &[u8]) -> u64
+        ensures unchanged { self.new ≡ self.old }
+        ensures { result ≡ specs.fnv key.now (length key.now) }
+    {
+        if key.len() >= 8 {
+            let h = self.digest(&key[..8]);
+            finish(key, 8, h)
+        } else {
+            hash(key)
+        }
+    }
+}

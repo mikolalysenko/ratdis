@@ -16,7 +16,7 @@ from Rattle.ratdis.specs.Handles use handles
 from Rattle.ratdis.specs.Pool use Built
 from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
-    cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
+    cluster-impl-Topology-new-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
     setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
@@ -135,8 +135,8 @@ filter-refresh = record {
   loop-i-measure = λ cur. length cur.cells - cur.i;
 }
 
-abbrev pub cache-locate {𝓁} : cache-locate-given {𝓁, _}
-cache-locate = record {
+abbrev pub prefix-finish {𝓁} : prefix-finish-given {𝓁, _}
+prefix-finish = record {
   loop-i = λ now. (now.i ≤ length now.key.now) × (now.h ≡ fnv now.key.now now.i);
   loop-i-measure = λ now. length now.key - now.i;
 }

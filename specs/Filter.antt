@@ -16,12 +16,13 @@ from std.Bool use Bool, false, cond
 from std.List use List, ◌++◌, append_assoc
 from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
 
--- The generated Store takes the model of its bucket as an argument.
+-- The generated Store and Voter take the models of their buckets
+-- and the private prefix accelerator as arguments.
 abbrev pub command-Store : Type 0
-command-Store = Store (List cache-Entry)
+command-Store = Store (List cache-Entry) Unit
 
 abbrev pub voter-Voter : Type 0
-voter-Voter = Voter (List cache-Entry)
+voter-Voter = Voter (List cache-Entry) Unit
 
 abbrev pub fingerprint : List ℕ → ℕ
 fingerprint key =

@@ -21,6 +21,7 @@ allowances = [
   ("split::same", allocations),
   ("split::install", calls_named [ "fsetxattr", "fgetxattr", "pread64", "fsync", "renameat2" ]),
   ("cache", allocations),
+  ("prefix", allocations),
   ("clock", calls_named [ "clock_gettime" ]),
   ("clock::decode", allocations),
   ("checksum", allocations),
