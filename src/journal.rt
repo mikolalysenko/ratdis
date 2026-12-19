@@ -528,7 +528,7 @@ impl Journal {
     #[never_panics]
     #[unconfined]
     fn publish_child(&mut self, parent: u32, fd: u32, count: u16, child: u16, at: u64,
-        cache: &Cache, check: &mut Cache, scratch: &mut [u8]) -> bool
+        cache: &Cache, blank: &Cache, scratch: &mut [u8]) -> bool
         requires fresh {
             (self.old.fd ≡ fd) × (self.old.floor ≡ at) × (self.old.pending ≡ [])
             × specs.Signature count child self.old.tag
@@ -538,19 +538,18 @@ impl Journal {
             (length cache.now.buckets ≡ 4096) × specs.Sound cache.now.buckets
             × specs.Selected cache.now.buckets at
         }
-        requires empty { specs.Empty check.old.buckets × (length scratch.old ≡ 65536) }
-        ensures exact { result ≡ true → check.new.buckets ≡ cache.now.buckets }
+        requires empty { specs.Empty blank.now.buckets × (length scratch.old ≡ 65536) }
         always io {
             specs.Own (specs.Splitting parent fd count child at self.old.tag
-                check.old.buckets cache.now.buckets io.old) io.log
+                blank.now.buckets cache.now.buckets io.old) io.log
         }
         ensures io {
             result ≡ true → specs.SplitOff parent fd count child at self.old.tag
-                check.old.buckets cache.now.buckets self.new io.old io.new
+                blank.now.buckets cache.now.buckets self.new io.old io.new
         }
     {
         if !self.snapshot(fd, cache, at) { return false; }
-        crate::split::install(parent, fd, self.synced, count, child, at, cache, check, scratch, 1).is_some()
+        crate::split::install(parent, fd, self.synced, count, child, at, cache, blank, scratch, 1).is_some()
     }
 
     // Only ordinary standalone restart may replace the active WAL here.
@@ -558,7 +557,7 @@ impl Journal {
     #[never_panics]
     #[unconfined]
     fn publish_restart(&mut self, parent: u32, fd: u32, count: u16, owner: u16, at: u64,
-        cache: &Cache, check: &mut Cache, scratch: &mut [u8]) -> Option<Origin>
+        cache: &Cache, blank: &Cache, scratch: &mut [u8]) -> Option<Origin>
         requires fresh {
             (self.old.fd ≡ fd) × (self.old.pending ≡ [])
             × specs.Signature count owner self.old.tag
@@ -568,12 +567,11 @@ impl Journal {
             (length cache.now.buckets ≡ 4096) × specs.Sound cache.now.buckets
             × specs.Selected cache.now.buckets at
         }
-        requires empty { specs.Empty check.old.buckets × (length scratch.old ≡ 65536) }
+        requires empty { specs.Empty blank.now.buckets × (length scratch.old ≡ 65536) }
         ensures target { specs.SameTarget self.old self.new }
         ensures exact {
             elim result [
-                Some src ↦ (check.new.buckets ≡ cache.now.buckets)
-                    × (self.new.pending ≡ []) × (16 ≤ self.new.synced) × (self.new.synced ≤ 303824940)
+                Some src ↦ (self.new.pending ≡ []) × (16 ≤ self.new.synced) × (self.new.synced ≤ 303824940)
                     × (src.end ≡ self.new.synced) × (src.floor ≡ self.new.floor)
                     × (self.new.floor ≡ cond (ltb 0 self.old.floor) at 0)
               | None ↦ ⊤
@@ -581,15 +579,15 @@ impl Journal {
         }
         always io {
             specs.Own (specs.Staging 0 parent fd count owner (cond (ltb 0 self.old.floor) at 0)
-                self.old.tag check.old.buckets cache.now.buckets io.old) io.log
+                self.old.tag blank.now.buckets cache.now.buckets io.old) io.log
         }
         ensures io {
             result ≢ None → specs.Staged 0 parent fd count owner (cond (ltb 0 self.old.floor) at 0)
-                self.old.tag check.old.buckets cache.now.buckets self.new io.old io.new
+                self.old.tag blank.now.buckets cache.now.buckets self.new io.old io.new
         }
     {
         if !self.snapshot(fd, cache, at) { return None; }
-        crate::split::install(parent, fd, self.synced, count, owner, self.floor, cache, check, scratch, 0)
+        crate::split::install(parent, fd, self.synced, count, owner, self.floor, cache, blank, scratch, 0)
     }
 
     #[unconfined]
@@ -619,9 +617,9 @@ impl Journal {
         let mut writer = Self { file, fd, floor, synced: HEADER, pending: Vec::new(), dir,
             tag: signature(count, owner), compact, threshold: compact, compactions: 1, leader: None };
         vacuum(cache, at);
-        let mut check = Cache::new();
+        let blank = Cache::new();
         let mut scratch = vec![0u8; 65536];
-        let Some(origin) = writer.publish_restart(parent, fd, count, owner, at, cache, &mut check, &mut scratch)
+        let Some(origin) = writer.publish_restart(parent, fd, count, owner, at, cache, &blank, &mut scratch)
             else { return Err(io::Error::new(ErrorKind::Other, "restart verification or publication failed")); };
         let after = writer.synced;
         writer.threshold = threshold(compact, after);
@@ -647,9 +645,9 @@ impl Journal {
         let fd = file.as_raw_fd() as u32;
         let mut writer = Self { file, fd, floor: at, synced: HEADER, pending: Vec::new(), dir,
             tag: signature(count, child), compact: 0, threshold: 0, compactions: 0, leader: None };
-        let mut readback = Cache::new();
+        let blank = Cache::new();
         let mut scratch = vec![0u8; 65536];
-        if !writer.publish_child(parent, fd, count, child, at, cache, &mut readback, &mut scratch) {
+        if !writer.publish_child(parent, fd, count, child, at, cache, &blank, &mut scratch) {
             return Err(io::Error::new(ErrorKind::Other, "split verification or publication failed"));
         }
         Ok(writer.dir)
@@ -858,19 +856,19 @@ pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize
     Some(floor)
 }
 
-struct Change<'a> {
-    loc: (usize, u8),
-    cell: usize,
-    key: &'a [u8],
-    value: &'a [u8],
-    deadline: u64,
-    size: usize,
+pub(crate) struct Change<'a> {
+    pub(crate) loc: (usize, u8),
+    pub(crate) cell: usize,
+    pub(crate) key: &'a [u8],
+    pub(crate) value: &'a [u8],
+    pub(crate) deadline: u64,
+    pub(crate) size: usize,
 }
 
 // Accept exactly one complete legal record at this offset. A truncated
 // record may finish in the next window. It is never consumed here.
 #[total]
-fn inspect(bytes: &[u8], at: usize) -> Option<Change<'_>>
+pub(crate) fn inspect(bytes: &[u8], at: usize) -> Option<Change<'_>>
     ensures location {
         elim result [
             Some x ↦ (x.loc.0 ≡ specs.bucket x.key.now) × (x.loc.1 ≡ specs.fingerprint x.key.now)
@@ -980,7 +978,7 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
 }
 
 #[total]
-fn belongs(x: &Change<'_>, count: u16, owner: u16) -> bool
+pub(crate) fn belongs(x: &Change<'_>, count: u16, owner: u16) -> bool
     requires location { x.now.loc.0 ≡ specs.bucket x.now.key.now }
     ensures correct { result ≡ true → specs.Assigned count owner x.now.cell x.now.key.now }
     ensures complete {

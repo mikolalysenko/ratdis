@@ -3,7 +3,7 @@ from contextlib import ExitStack
 import socket
 import unittest
 
-from test_cluster import free_range
+from test_cluster import free_range, slot_keys
 from test_release import cli
 from wire import Client, server
 
@@ -30,6 +30,23 @@ class Endpoints(unittest.TestCase):
                 with self.assertRaises(OSError):
                     socket.create_connection(("127.0.0.1", base+i), timeout=.5).close()
 
+    def test_advertised_addresses_match_discovery_and_redirects(self):
+        # Keep the only live listener on loopback. The other addresses
+        # appear on the wire, but the test never follows a redirect.
+        hosts = ["127.0.0.1", "10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.255.254"]
+        base = free_range(1)
+        keys = slot_keys()
+        args = ("--cluster", str(base), str(len(hosts)), "--advertise", ",".join(hosts[:2]),
+                "--advertise", ",".join(hosts[2:]))
+        with server(*args, port=base), Client(base) as c:
+            rows = c.command("CLUSTER", "SLOTS")
+            self.assertEqual(len(rows), len(hosts))
+            for i, host in enumerate(hosts):
+                self.assertEqual(rows[i][2][:2], [host.encode(), base + i])
+                if i:
+                    slot = (16384 * i + len(hosts) - 1) // len(hosts)
+                    self.assertEqual(c.command("GET", keys[slot]), f"MOVED {slot} {host}:{base + i}".encode())
+
     def test_rejects_unusable_or_ambiguous_maps(self):
         cluster = ["--cluster", "6380", "2"]
         for opts in [("--port", "+6380"), ("--bind", "0.0.0.0"), ("--bind", "8.8.8.8"),
@@ -37,6 +54,12 @@ class Endpoints(unittest.TestCase):
                      ("--advertise", "127.0.0.1"), (*cluster, "--advertise", "127.0.0.1"),
                      (*cluster, "--advertise", "127.0.0.1,"),
                      (*cluster, "--advertise", "192.168.2.2,8.8.8.8"),
+                     (*cluster, "--advertise", "127.0.0.1,172.15.255.255"),
+                     (*cluster, "--advertise", "127.0.0.1,172.32.0.1"),
+                     (*cluster, "--advertise", "127.0.0.1", "--advertise", "127.0.00.2"),
+                     (*cluster, "--advertise", "127.0.0.1,127.000.0.2"),
+                     (*cluster, "--advertise", "127.0.0.1,127.0.0.2 "),
+                     (*cluster, "--advertise", "127.0.0.1,127.0.0.2\r\n"),
                      (*cluster, "--advertise", "127.0.0.1,127.0.0.2,127.0.0.3")]:
             with self.subTest(opts=opts):
                 result = cli(*opts)

@@ -1,0 +1,117 @@
+#![dialect(Rust)]
+// A staged checkpoint has a much stronger shape than an append log.
+// Consume exactly its optional clock and one entry per retained cell in
+// bucket order. Reuse the ordinary decoder and ownership checks, but
+// compare payloads in the read buffer without building a second cache.
+use crate::cache::{BUCKETS, Cache, MAX_KEY, MAX_VALUE, WAYS};
+use crate::journal::{Change, HEADER, RECORD, belongs, inspect};
+use crate::policy;
+use std::os::linux;
+ghost { from native.List use take };
+
+pub(crate) struct Cursor {
+    b: usize,
+    i: usize,
+    floor: u64,
+}
+
+#[total]
+fn skip(cache: &Cache, first: usize) -> usize
+    requires shape { (length cache.now.buckets ≡ 4096) × (first ≤ 4096) }
+    ensures skipped { specs.Skipped cache.now.buckets first result }
+{
+    let mut b = first;
+    while b < BUCKETS && cache.buckets[b].rows().is_empty() {
+        b += 1;
+    }
+    b
+}
+
+#[total]
+fn advance(cache: &Cache, clock: u64, cursor: &mut Cursor, x: &Change<'_>) -> bool
+    requires shape { length cache.now.buckets ≡ 4096 }
+    ensures checked {
+        result ≡ true → specs.Reviewed cache.now.buckets cursor.old cursor.new
+            record { cell = x.now.cell; key = x.now.key.now; value = x.now.value.now; deadline = x.now.deadline }
+    }
+{
+    if x.deadline == 0 { return false; }
+    if cursor.floor != clock {
+        if cursor.floor != 0 || x.cell != BUCKETS * WAYS || x.deadline != clock { return false; }
+        cursor.floor = clock;
+        return true;
+    }
+    let b = cursor.b;
+    let i = cursor.i;
+    if b >= BUCKETS || i >= WAYS || x.cell != b * WAYS + i { return false; }
+    let row = cache.buckets[b].rows();
+    if i >= row.len() { return false; }
+    let e = &row[i];
+    if e.deadline != x.deadline || !policy::same(&e.key, x.key) || !policy::same(&e.value, x.value) {
+        return false;
+    }
+    if i + 1 == row.len() {
+        cursor.b = skip(cache, b + 1);
+        cursor.i = 0;
+    } else {
+        cursor.i = i + 1;
+    }
+    true
+}
+
+#[total]
+fn window(cache: &Cache, clock: u64, cursor: &mut Cursor, bytes: &[u8], at: usize,
+    count: u16, owner: u16) -> Option<usize>
+    requires shape { length cache.now.buckets ≡ 4096 }
+    requires span { (16 ≤ at) × (at + length bytes.now ≤ 1073741824) }
+    ensures progress {
+        elim result [
+            Some n ↦ (28 ≤ n) × (n ≤ length bytes.now)
+                × ((n ≡ length bytes.now) ⊎ (60901 ≤ n))
+          | None ↦ ⊤
+        ]
+    }
+    ensures applied {
+        elim result [
+            Some n ↦ specs.Traversed count owner at cache.now.buckets cursor.old (take n bytes.now) cursor.new
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut pos = 0;
+    loop {
+        let x = inspect(&bytes[pos..], at + pos)?;
+        if !belongs(&x, count, owner) || !advance(cache, clock, cursor, &x) { return None; }
+        pos += x.size;
+        let stop = if bytes.len() == 65536 { RECORD + MAX_KEY + MAX_VALUE } else { 1 };
+        if bytes.len() - pos < stop { return Some(pos); }
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn replay(fd: u32, initial: &Cache, cache: &Cache, clock: u64, scratch: &mut [u8],
+    end: usize, count: u16, owner: u16) -> bool
+    requires shape { specs.Empty initial.now.buckets × (length cache.now.buckets ≡ 4096) }
+    requires span { (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
+    always io { specs.Own (specs.Asked fd 0 end) io.log }
+    ensures io {
+        result ≡ true → (16 + 60901 * (length io.new - length io.old) ≤ end + 60900)
+        × specs.Retains io.old io.new
+        × specs.LoadedFor fd 0 (length io.old) end count owner initial.now.buckets
+            (specs.start cache.now.buckets clock) io.new
+    }
+{
+    let mut cursor = Cursor { b: skip(cache, 0), i: 0, floor: 0 };
+    let mut at = HEADER;
+    while at < end {
+        let n = (end - at).min(scratch.len());
+        let got = linux::pread64(fd, &mut scratch[..n], at);
+        if got != n as isize { return false; }
+        let Some(used) = window(cache, clock, &mut cursor, &scratch[..n], at, count, owner) else {
+            return false;
+        };
+        at += used;
+    }
+    cursor.b == BUCKETS && cursor.i == 0 && cursor.floor == clock
+}
