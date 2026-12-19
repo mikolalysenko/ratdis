@@ -70,6 +70,20 @@ class Group(unittest.TestCase):
         self.addCleanup(stop)
         return proc
 
+    def test_failure_marker_blocks_campaign_before_any_promise(self):
+        marker = self.owner / "ratdis.failed"
+        marker.touch(mode=0o600)
+        for standby in ([], ["--standby"]):
+            attempt = cli(*self.config, "--dir", self.owner, "--port", str(self.port), *standby)
+            self.assertGreater(attempt.returncode, 0, attempt)
+            self.assertEqual(list(self.owner.iterdir()), [marker])
+            for voter in self.voters:
+                self.assertEqual(voter.ask(INSPECT)[:3], (OK, 0, (0, 0, 16)))
+        # A healthy, separate working directory is still eligible immediately.
+        with self.leader(d=self.directory()) as (port, _), Client(port) as client:
+            self.assertEqual(client.command("PING"), b"PONG")
+            self.assertEqual(self.position(0), (1, 0, 16))
+
     def test_boundary_jump_cannot_strand_an_eligible_majority(self):
         # One legitimate maximum jump must never cause a proposer to keep
         # advancing that voter alone, out of reach of both other voters.

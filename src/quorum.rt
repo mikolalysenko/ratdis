@@ -276,6 +276,9 @@ impl Owner {
             ]
         }
     {
+        // A marker can survive even if the rest of a failed volume is
+        // missing. Do not advance any promises before checking it.
+        dir.check_failure(false)?;
         if crate::frontier::standalone(dir)? || crate::voter::present(dir)? {
             return Err(rpc::invalid());
         }
