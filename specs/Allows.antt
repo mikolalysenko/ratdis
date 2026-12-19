@@ -110,6 +110,7 @@ allowances = [
   ("delivery::issue", calls_named [ "write", "fdatasync", "fsetxattr", "fsync", "sendto", "recvfrom_no_address" ]),
   ("delivery::local", calls_named [ "write", "fdatasync", "fsetxattr", "fsync", "sendto" ]),
   ("voter::impl-Voter::append", calls_named [ "recvfrom_no_address", "write", "fdatasync", "fsetxattr", "fsync", "sendto" ]),
+  ("vote::install", calls_named [ "fsetxattr", "fsync", "renameat2", "sendto" ]),
   ("vote::save", calls_named [ "write", "fsync", "renameat2" ]),
   ("voter::impl-Voter::prepare", calls_named [ "write", "fsync", "renameat2", "sendto" ]),
   ("vote::reply", calls_named [ "sendto" ]),

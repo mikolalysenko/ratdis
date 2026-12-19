@@ -44,3 +44,20 @@ pub fn save(dir: u32, file: u32, id: Identity, term: u64) -> bool
     if std::os::linux::write(file, &packet) != 60 { return false; }
     crate::storage::swap(dir, file, b"ratdis.promise.next\0", b"ratdis.promise\0")
 }
+
+// The active replica name must be durable before a positive response.
+// Preserve the new position even if the reply is short or lost.
+#[never_panics]
+#[unconfined]
+pub fn install(peer: u32, dir: u32, fd: u32, id: Identity, next: Position) -> u8
+    requires range { (16 ≤ next.bytes) × (next.bytes ≤ 1073741824) }
+    ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+    always io { specs.Own (specs.PublishingVote peer dir fd id next io.old) io.log }
+    ensures io { specs.PublishedVote peer dir fd id next io.old io.new result }
+{
+    if !frontier::mark(fd, next.bytes) { return FAILED; }
+    if !crate::storage::swap(dir, fd, b"ratdis.replica.next\0", b"ratdis.replica\0") {
+        return FAILED;
+    }
+    if reply(peer, id, next.term, next) { SENT } else { LOST }
+}

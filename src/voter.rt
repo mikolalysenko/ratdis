@@ -226,17 +226,17 @@ impl Voter {
     }
 
     #[unconfined]
-    fn install(&mut self, peer: &mut TcpStream, next: Position) -> io::Result<bool>
+    fn install(&mut self, peer: &mut TcpStream, next: Position) -> io::Result<u8>
         ensures vote {
             elim result [
-                Ok installed ↦
-                    ((installed ≡ false) × specs.SameVote self.old self.new)
-                    ⊎ ((installed ≡ true) × specs.InstalledVote self.old self.new next)
+                Ok status ↦
+                    ((status ≡ 0) × specs.SameVote self.old self.new)
+                    ⊎ (((status ≡ 3) ⊎ (status ≡ 4)) × specs.InstalledVote self.old self.new next)
               | Err _ ↦ ⊤
             ]
         }
     {
-        if !consensus::replace(self.promise, self.point, next) { return Ok(false); }
+        if !consensus::replace(self.promise, self.point, next) { return Ok(vote::REFUSE); }
         let mut file = self.dir.open(DATA_NEXT, true)?;
         let header = Message::new(rpc::SNAPSHOT, self.promise, next);
         file.write_all(&header.encode(self.id))?;
@@ -246,7 +246,7 @@ impl Voter {
             if !rpc::pull(peer.as_raw_fd() as u32, &mut self.buffer[..n]) {
                 drop(file);
                 self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
-                return Ok(false);
+                return Ok(vote::REFUSE);
             }
             file.write_all(&self.buffer[..n])?;
             left -= n;
@@ -267,15 +267,19 @@ impl Voter {
                     drop(file);
                     self.dir.discard(DATA_NEXT, &self.id.tag(rpc::SNAPSHOT))?;
                     self.reload()?;
-                    return Ok(false);
+                    return Ok(vote::REFUSE);
                 }
             };
         }
-        frontier::stamp(&file, next.bytes)?;
-        self.dir.replace(&file, DATA_NEXT, DATA)?;
+        let result = vote::install(peer.as_raw_fd() as u32, self.dir.descriptor(),
+            file.as_raw_fd() as u32, self.id, next);
+        if result == vote::FAILED {
+            self.dir.quarantine();
+            return Err(io::Error::new(ErrorKind::Other, "replica publication failed, check storage before --recover"));
+        }
         self.file = file;
         self.point = next;
-        Ok(true)
+        Ok(result)
     }
 
     // A selected source can adopt its own stable image only on the
@@ -443,20 +447,21 @@ impl Voter {
         if req.op == rpc::APPEND { return self.accept(peer, req); }
         if req.size != 0 || req.checksum != 0 { return Ok(false); }
         if req.op == rpc::PREPARE { return self.grant(peer, req.promise); }
-        let transfer = req.op == rpc::INSTALL;
-        if transfer && rpc::timeout(peer, true).is_err() { return Ok(false); }
-        let success = match req.op {
-            rpc::INSPECT => true,
-            rpc::INSTALL if req.promise == self.promise => self.install(peer, req.point)?,
-            _ => false,
-        };
-        if success && req.op != rpc::INSPECT { self.contact = Some(Instant::now()); }
-        let code = if success { rpc::OK } else { rpc::REFUSED };
-        let mut reply = Message::new(code, self.promise, self.point);
-        if req.op == rpc::INSPECT && self.busy() { reply.size = 1; }
-        if reply.send(peer, self.id).is_err() || !success { return Ok(false); }
-        if transfer && rpc::timeout(peer, false).is_err() { return Ok(false); }
-        Ok(true)
+        if req.op == rpc::INSTALL && req.promise == self.promise {
+            if rpc::timeout(peer, true).is_err() { return Ok(false); }
+            let status = self.install(peer, req.point)?;
+            if status != vote::REFUSE {
+                self.contact = Some(Instant::now());
+                return Ok(status == vote::SENT && rpc::timeout(peer, false).is_ok());
+            }
+        }
+        if req.op != rpc::INSPECT {
+            let _ = Message::new(rpc::REFUSED, self.promise, self.point).send(peer, self.id);
+            return Ok(false);
+        }
+        let mut reply = Message::new(rpc::OK, self.promise, self.point);
+        if self.busy() { reply.size = 1; }
+        Ok(reply.send(peer, self.id).is_ok())
     }
 }
 
