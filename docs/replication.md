@@ -29,7 +29,7 @@ One request at a time per TCP connection. Contiguous integer fields are little-e
 | 28–35 | Accepted term |
 | 36–43 | Generation |
 | 44–47 | WAL byte position |
-| 48–51 | Append byte count or busy indicator on INSPECT reply |
+| 48–51 | APPEND byte count, INSPECT reply busy flag or FETCH reply capability |
 | 52–55 | CRC32C of the append bytes, zero for an empty body |
 | 56–59 | CRC32C of bytes 0–55 |
 
@@ -42,8 +42,35 @@ One request at a time per TCP connection. Contiguous integer fields are little-e
 | APPEND (5) | Require exactly the installed term, generation and predecessor length. Bound the payload to 1 MiB and check its integrity. Replay it against the voter's table and refuse a skipped cell, a second cell for one key, replacement of a different unexpired key, a clock that does not advance or a record for another shard. Then append, sync data and publish the durable boundary. A refused batch changes neither the file nor the boundary. Zero bytes requests a read barrier. |
 | OK (6) / REFUSED (7) | Report the durable state. Drop a refused or malformed connection. |
 | PROMISE (8) / SNAPSHOT (9) | Disk headers only. |
+| PROMOTE (10) | After an explicit FETCH offer on this connection, install the exact same WAL under the promised term, generation zero. The request names the old position and has no body. |
 
 Each header uses a single 60-byte blocking receive with MSG_WAITALL. Each append body uses one receive for at most 1 MiB. A longer snapshot streams in blocks of up to 64 KiB. Partial sends or receives fail the exchange. The normal socket timeout is 600 ms per call. The transfer timeout is 120 s per call. These limits do not bound scheduling time, installation, disk access or total transfer time.
+
+### Installing at the selected source
+
+During an election the owner fetches the complete parent from the member
+selected by the PREPARE round. It validates the WAL before asking any
+member to install it. For a WAL longer than the 16-byte signature, a
+successful FETCH reply can set bytes 48–51 to the value 10. Only the
+source that sent this offer may receive PROMOTE. This avoids sending
+the complete WAL back to its source. The other voters receive ordinary INSTALL messages.
+An older voter returns zero in this field. A new owner falls back to
+INSTALL on a missing or unrecognized offer. An older owner ignores the
+offer and sends INSTALL as usual.
+
+An offer expires after the next command on that same connection. The
+source must still hold the same promise and the exact parent. A change
+of promise, acceptance of a different position, or reconnect invalidates
+the offer. The voter creates a new snapshot header, copies its accepted
+WAL to the new inode and verifies every full and partial page by readback.
+It keeps the existing table and clock. Only after the same frontier,
+file and directory barriers as INSTALL can it acknowledge the new term.
+A lost acknowledgement leaves that acceptance durable. The owner still
+needs confirmations for the new position from at least two voters.
+Compaction and reconnect never use this exchange. A failed local copy or
+publication stops the voter and attempts to leave the storage failure
+marker. Follow the [offline recovery procedure](storage.md) after
+checking the device.
 
 ## Evidence boundary
 
@@ -109,8 +136,17 @@ and restarts them before timing. This separates history length from live
 table size. Each timed interval runs from owner launch through the first
 successful PING, with a 1 ms retry interval. It includes the election, WAL
 transfer and durable installation. The benchmark also reports process CPU
-seconds for the owner and the sum across voters. Pair order alternates.
-Setup, voter startup, validation and teardown are outside the timer.
+seconds for the owner and the sum across voters, plus Linux main-thread
+nanoseconds when available. After the timer stops, the harness checks the
+owner mirror and all three installed WALs against the original digest, each
+snapshot header, each committed frontier and the recovered value. Setup,
+voter startup, verification and teardown are outside the timer.
+
+Use `--scratch DIR` to select a filesystem. Pair order alternates. For three
+builds, add `--previous PATH --trials 6` to the command above. Each order
+runs once per six trials. The summary gives median times for each binary,
+the median of each reference time divided by its paired candidate time,
+and the number of trials the candidate won against each reference.
 
 With `--rejoin`, each trial also stops one voter, writes a 4 KiB record and
 restarts that voter. The check compares the full recovered WAL to the

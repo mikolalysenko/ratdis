@@ -1,0 +1,60 @@
+-- The new name is installed only after a complete readback of the
+-- projected child. The final swap must not replace an existing WAL.
+from Prim.Native.Nat use ℕ
+from Rattle.ratdis.specs.Initialize use active_wal
+from Rattle.ratdis.specs.Release use Marking, Marked
+from Rattle.ratdis.specs.Startup use Signature, Opening, Opened
+from Rattle.ratdis.specs.Snapshot use ImageLog, Writing
+from Rattle.ratdis.specs.Rename use ReplacingWith, ReplacedWith
+from Rattle.ratdis.specs.Transition use Table
+from Rattle.ratdis.types use startup-Origin, journal-Journal
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use Some
+from std.List use List, [], ◌∷◌
+from std.Bool use true
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev next_wal : List ℕ
+next_wal = [ 114, 97, 116, 100, 105, 115, 46, 119, 97, 108, 46, 110, 101, 120, 116, 0 ]
+
+abbrev pub Checked : (fd end count child at : ℕ) → Table → Table → List Exchange → List Exchange → Type 0
+Checked fd end count child at initial image before after =
+    (src : startup-Origin) × (src.end ≡ end) × (src.floor ≡ at)
+    × Opened fd 0 end count child initial image before after (Some src)
+
+abbrev pub Installing : (dir fd end count child at : ℕ) → Table → Table → List Exchange → List Exchange → Type 0
+Installing dir fd end count child at initial image before log =
+    Marking fd end before log
+    ⊎ ((marked : List Exchange) × Marked fd end before marked true
+        × (Opening fd 0 end count child marked log
+            ⊎ ((checked : List Exchange) × Checked fd end count child at initial image marked checked
+                × ReplacingWith dir fd next_wal active_wal 1 checked log)))
+
+abbrev pub Installed : (dir fd end count child at : ℕ) → Table → Table → List Exchange → List Exchange → Type 0
+Installed dir fd end count child at initial image before after =
+    (marked : List Exchange) × Marked fd end before marked true
+    × (checked : List Exchange) × Checked fd end count child at initial image marked checked
+    × ReplacedWith dir fd next_wal active_wal 1 checked after true
+
+-- Link snapshot output to the exact end, identity, cut and table supplied
+-- to the readback and exclusive publication. No partial write qualifies.
+abbrev Ready : (fd count child at : ℕ) → List ℕ → Table → journal-Journal →
+    List Exchange → List Exchange → Type 0
+Ready fd count child at tag image staged before after =
+    Signature count child tag × (staged.floor ≡ at) × (staged.pending ≡ [])
+    × ImageLog fd tag image staged before after
+
+abbrev pub Splitting : (dir fd count child at : ℕ) → List ℕ → Table → Table →
+    List Exchange → List Exchange → Type 0
+Splitting dir fd count child at tag initial image before log =
+    Writing fd log
+    ⊎ ((ready : List Exchange) × (staged : journal-Journal)
+        × Ready fd count child at tag image staged before ready
+        × Installing dir fd staged.synced count child at initial image ready log)
+
+abbrev pub SplitOff : (dir fd count child at : ℕ) → List ℕ → Table → Table → journal-Journal →
+    List Exchange → List Exchange → Type 0
+SplitOff dir fd count child at tag initial image staged before after =
+    (ready : List Exchange) × Ready fd count child at tag image staged before ready
+    × Installed dir fd staged.synced count child at initial image ready after

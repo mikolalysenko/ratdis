@@ -1,0 +1,106 @@
+-- Connect one epoll group to the staged buffer selected by commit and
+-- to the bytes startup can actually read. Stable storage and a healthy
+-- marker read are explicit hypotheses, separate from process behavior.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.ratdis.types use journal-Journal, startup-Origin, cluster-Topology
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Transition use Table, Run, start
+from Rattle.ratdis.specs.Routing use Configured
+from Rattle.ratdis.specs.ValidatedTrace use Certified, extend_image
+from Rattle.ratdis.specs.Bridge use Stored, Eligible, end, whole, restart
+from Rattle.ratdis.specs.Replay use Recoverable
+from Rattle.ratdis.specs.Read use Healthy, JournalImage, Retains, extends_one, extends_many, later, Loaded
+from Rattle.ratdis.specs.Boundary use Ask, Marker, recognized
+from Rattle.ratdis.specs.Startup use Opened, Signature
+from Rattle.ratdis.specs.Pipeline use Settled
+from Rattle.ratdis.specs.Emit use Flushed
+from Rattle.ratdis.specs.Group use Peers, State, Log
+from Rattle.ratdis.specs.Finish use CompletedGroup
+from RattleIntegers.Integer use pos, ℤ
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use take, drop, length, length-append, take-length, get_or
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, subst
+
+-- Both quorum and standalone flows use the *same* submitted journal
+-- for the decoder preconditions and for the syscall witness. A failed
+-- commit may have a staged image too. It does not imply publication.
+pub submitted : (ep now : ℕ) (initial : State) (events : List ℕ) (n : ℕ) (masks : List ℕ)
+    (final : command-Store) (peers : Peers) (positions : List ℕ) (results : List ℤ)
+    (after : Log) (ok : Bool) (j : journal-Journal) →
+    CompletedGroup ep now initial events n masks final peers positions results after ok →
+    initial.store.journal ≡ Some j → Settled initial.store.journal → Sound initial.store.cache.buckets →
+    (k : journal-Journal) × Eligible initial.store.topology initial.store.cache.buckets final.cache.buckets j k
+    × (prior : Log) × (prepared : Peers) × (actions : List ℕ)
+    × Flushed (Some k) prepared final.topology.slots events actions n positions results prior after ok
+submitted ep now initial events n masks final peers positions results after ok j done durable settled valid =
+    let group = done.2 in
+    let a = initial.store in
+    let b = group.1 in
+    let written = whole a b j group.4.1 durable settled valid in
+    let proved = subst (λ t. Eligible a.topology a.cache.buckets t j written.0)
+        (grind only group.2) written.2 in
+    let sent = subst (λ log. Flushed log done.0 b.topology.slots events done.1 n positions results group.0 after ok)
+        written.1 group.5 in
+    (written.0, proved, group.0, done.0, done.1,
+        subst (λ slots. Flushed (Some written.0) done.0 slots events done.1 n positions results group.0 after ok)
+            (grind only group.3) sent)
+
+-- Accept any tail after the published end, including a torn next batch.
+-- The prefix need only be replayable. A compacted image need not have
+-- been produced by any particular sequence of client commands.
+pub image : (top : cluster-Topology) (initial t u : Table) (stable disk : List ℕ)
+    (j k : journal-Journal) → Configured top → j.synced ≡ 16 + length stable →
+    Run 16 (start initial 0) stable (start t j.floor) →
+    Recoverable top.count top.owner 16 (start initial 0) stable →
+    Eligible top t u j k →
+    end k ≤ length disk → drop 16 (take (end k) disk) ≡ stable ++ k.pending →
+    Stored initial stable u k × JournalImage top.count top.owner (end k) initial disk
+image top initial t u stable disk j k cfg offset prior ready written fits prefix =
+    let batch = subst (λ at. Certified top.count top.owner at (start t j.floor) k.pending (start u k.floor))
+        offset written.2 in
+    let result = extend_image top.count top.owner (start initial 0) (start t j.floor) (start u k.floor)
+        stable k.pending prior ready batch in
+    (record { offset = grind only (offset, written.0); witness = result.1 },
+        (cfg.0, cfg.1, fits, grind only (result.0, prefix)))
+
+abbrev pub Attribute : ℕ → ℕ → Log → Log → Type 0
+Attribute fd limit before after =
+    (marked : Log) → Retains marked after → (r : Ask fd before marked) →
+        (r.call.result ≡ pos 16) × Marker limit (get_or r.call.received 0 [])
+
+-- A valid published generation on a working device can neither be
+-- refused by startup nor return a different table or expiration floor.
+pub reopen : (fd base count owner : ℕ) (initial expected current : Table) (stable disk : List ℕ)
+    (j : journal-Journal) (before after : Log) (origin : Option startup-Origin) →
+    Stored initial stable expected j → JournalImage count owner (end j) initial disk →
+    drop 16 (take (end j) disk) ≡ stable ++ j.pending →
+    length disk ≤ 1073741824 → Signature count owner (take 16 disk) →
+    Healthy fd base (length before) disk after → Attribute fd (end j) before after →
+    Opened fd base (length disk) count owner initial current before after origin →
+    (r : startup-Origin) × (origin ≡ Some r) × (r.end ≡ end j)
+        × (r.floor ≡ j.floor) × (current ≡ expected)
+reopen _ _ _ _ _ _ _ _ disk j _ _ None _ ready _ size tag good attr rejected =
+    absurd (rejected (end j) disk ready.2 size tag ready good attr)
+reopen fd base count owner initial expected current stable disk j before after (Some r)
+        state ready prefix size tag good attr opened =
+    let marked = opened.0 in
+    let inspected = opened.1 in
+    let scan = opened.2 in
+    let tagged = scan.0 in
+    let read = scan.1.0 in
+    let kept = extends_many marked tagged after
+        (extends_one marked marked tagged read.call (omega, take-length marked) read.is_next) scan.4 in
+    let answer = attr marked kept inspected.0 in
+    let eq : r.end ≡ end j = grind only (inspected.1 answer.0,
+        recognized (end j) (length disk) _ answer.1 ready.2 size) in
+    let order : length before ≤ length tagged = grind only (inspected.0.is_next,
+        length-append before [ inspected.0.call ], read.is_next, length-append marked [ read.call ]) in
+    let reads = later fd base (length before) (length tagged) disk after order good in
+    let loaded = subst (λ limit. Loaded fd base (length tagged) limit initial (start current r.floor) after)
+        eq scan.3 in
+    let same = restart initial stable expected j fd base (length tagged) disk after (start current r.floor)
+        state ready.2 prefix reads.0 loaded in
+    (r, refl, eq, grind only same, grind only same)

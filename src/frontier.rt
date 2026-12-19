@@ -210,20 +210,20 @@ fn page(src: u32, dst: u32, at: usize, input: &mut [u8], check: &mut [u8]) -> bo
 
 #[never_panics]
 #[unconfined]
-fn copy(src: u32, dst: u32, total: usize, input: &mut [u8], check: &mut [u8]) -> bool
+pub(crate) fn copy(src: u32, dst: u32, base: usize, total: usize, input: &mut [u8], check: &mut [u8]) -> bool
     requires extent {
-        (length input.old ≡ 65536) × (length check.old ≡ 65536) × (total ≤ 1073741884)
+        (length input.old ≡ 65536) × (length check.old ≡ 65536) × (base + total ≤ 1073741884)
     }
-    always io { specs.Own (specs.Doing src dst total) io.log }
+    always io { specs.Own (specs.Doing src dst base total) io.log }
     ensures io {
         (length io.new - length io.old ≤ 3 * ((total + 65535) / 65536))
-        × (result ≡ true → specs.Copied src dst io.old total io.new)
+        × (result ≡ true → specs.Copied src dst base io.old total io.new)
     }
 {
     let mut at = 0;
     while at < total {
         let n = (total - at).min(65536);
-        if !page(src, dst, at, &mut input[..n], &mut check[..n]) { return false; }
+        if !page(src, dst, base + at, &mut input[..n], &mut check[..n]) { return false; }
         at += n;
     }
     true
@@ -245,7 +245,7 @@ fn renew_at(dir: u32, src: u32, dst: u32, prefix: usize, end: usize,
         result ≡ true → specs.Renewed dir src dst prefix end stage.now target.now io.old io.new
     }
 {
-    if !copy(src, dst, prefix + end, input, check) { return false; }
+    if !copy(src, dst, 0, prefix + end, input, check) { return false; }
     if !mark(dst, end) { return false; }
     crate::storage::swap(dir, dst, stage, target)
 }

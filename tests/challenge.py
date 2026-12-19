@@ -68,6 +68,17 @@ BUGS = [
     ("election-poll-io", "solicit(c, Identity { member: 2", "solicit(c, Identity { member: 1"),
     ("quorum-campaign", "generation: 0, bytes: choice.parent.bytes", "generation: 0, bytes: 16"),
     ("journal-inspect", "loc: cache::locate(key),", "loc: cache::locate(value),"),
+    ("promote-offered", "reply.size == rpc::PROMOTE as usize", "true"),
+    ("promote-accept", "request.promise != promise", "false"),
+    ("promote-accept", "!rpc::same(request.point, parent)", "false"),
+    ("promote-replace-io", "src, dst, rpc::HEADER, next.bytes", "src, dst, 0, next.bytes"),
+    ("promote-replace-io", "crate::frontier::mark(dst, next.bytes)", "crate::frontier::mark(src, next.bytes)"),
+    ("promote-commit-io", "return vote::FAILED;", "return vote::SENT;"),
+    ("promote-eligible", "id.member == ticket.member", "true"),
+    ("promote-request-io", "command(next.term, ticket.parent)", "command(next.term, next)"),
+    ("voter-impl-Connection-begin", "self.offer = None;", ""),
+    ("voter-impl-Voter-handle", "connection.offer = Some(reply);", "connection.offer = Some(req);"),
+    ("voter-impl-Voter-promote", "self.point = next;\n        self.contact", "self.point.bytes = next.bytes;\n        self.contact"),
     ("resume-gap", "!rpc::same(confirmed, old)", "false"),
     ("resume-gap", "old.generation != target.generation", "false"),
     ("resume-gap", "old.bytes >= target.bytes", "old.bytes > target.bytes"),
@@ -195,6 +206,14 @@ BUGS = [
     ("frontier-page-io", "linux::pread64(dst, check, at)", "linux::pread64(dst ^ 1, check, at)"),
     ("frontier-copy-io", "    while at < total {", "    while at + 1 < total {"),
     ("frontier-append-io", "crate::delivery::local(fd, batch, end", "crate::delivery::local(fd ^ 1, batch, end"),
+    ("split-owner", "(p.first as usize + j)", "(p.first as usize + 0)"),
+    ("split-route", "Some(policy::owner(slot, p.count))", "Some(policy::owner(slot, p.input))"),
+    ("split-select", "if ids[i] == child", "if ids[i] != child"),
+    ("split-append", "&e.value, e.deadline, tag, false", "&e.value, u64::MAX, tag, false"),
+    ("split-same_row", "!policy::same(&x.value, &y.value)", "false"),
+    ("split-install-io", "origin.end() != end ||", ""),
+    ("split-install-io", r'b"ratdis.wal\0", 1)', r'b"ratdis.wal\0", 0)'),
+    ("journal-impl-Journal-publish_child-io", "split::install(parent, fd,", "split::install(parent ^ 1, fd,"),
     ("storage-recognized", "if size > limit { return false; }", ""),
     ("storage-swap-io", "swap_with(dir, file, stage, target, 0)", "swap_with(dir, file, stage, target, 1)"),
     ("frontier-create-io", "if !mark(fd, HEADER) { return false; }", ""),
@@ -392,6 +411,22 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for wrong offset in live log")
         print("rejected one-byte shift between live and replay offsets", flush=True)
+        store.write_text(original)
+
+        # Leave the logical write enabled, but suppress the persisted time
+        # advance when taking an expired position from a *different* key.
+        old = "&& (ltb 0 q.deadline || same_key old.key q.key.now)"
+        if original.count(old) != 1:
+            raise SystemExit("stale clock and overwrite control")
+        store.write_text(original.replace(old, "&& same_key old.key q.key.now"))
+        result = run(package)
+        store.write_text(original)
+        if (result.returncode == 0 or "Bridge.antt" not in result.stdout
+                or "old, found, inside, live, writes, choice.5, pos" not in result.stdout
+                or "`grind` found no proof" not in result.stdout):
+            print(result.stdout[-3000:])
+            raise SystemExit("missing rejection for reuse without a persisted clock")
+        print("rejected cross-key reuse ahead of the durable floor", flush=True)
         if failures:
             raise SystemExit("\n".join(failures))
 

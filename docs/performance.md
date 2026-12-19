@@ -1,5 +1,41 @@
 # Ratdis performance
 
+## Checked owner comparison
+
+On an Intel Xeon 6975P-C, a single checked Ratdis owner served **9.05M commands/s** on the primary pipelined mix. Redis 8.12.2 served **2.54M**. Across six alternating pairs the median speedup was **3.56×**. At pipeline depth one both the driver and the owner used a full CPU. Throughput there was within 1% of the earlier Ratdis build.
+
+The [hosted comparison](https://github.com/mikolalysenko/ratdis/actions/runs/50505720602) used the [81b8240 candidate](https://github.com/mikolalysenko/ratdis/tree/81b8240) and [5c3a836 baseline](https://github.com/mikolalysenko/ratdis/tree/5c3a836), both built with the same optimized proof toolchain. The candidate includes expiry-aware SIMD lookup, sliced checksums, the common request parser, flexible partition widths and additional string commands. This comparison measures their combined effect. Later event, split and promotion changes are outside these measurements.
+
+[Raw trials and executable digests](../bench/results/server-81b8240) record Linux 7.0.0-1018-aws and separate physical cores for the server and load generator. The [driver](../bench/native.py) uses loopback, keeps one pipeline outstanding on each of 16 connections and checks every response byte. Each pair replays the same trace, reversing execution order between pairs. Unless specified, each side runs 2,621,440 timed commands at depth 128 with 16,384 keys, 64-byte values, 90% GET hits and 10% SET overwrites. The full rows use 65,536 keys, the leased rows set an hour-long TTL and skew directs 90% of requests to the hottest 1% of each client's keys.
+
+Rates are separate medians in millions of commands/s. Ratios show the median and full range of the **paired** speedups. The latency columns are medians of the trial p99 durations in microseconds for an entire pipeline. Each Redis and Ratdis-baseline comparison has its own candidate trials.
+
+| Reference | Load | Reference M/s | Ratdis M/s | Paired speedup (range) | Reference p99 µs | Ratdis p99 µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Redis 8.12.2 | Primary | 2.540 | 9.052 | 3.564× (3.441–3.833) | 994.4 | 306.6 |
+| Redis 8.12.2 | Depth 1 | 0.239 | 0.259 | 1.101× (1.070–1.123) | 108.9 | 99.2 |
+| Redis 8.12.2 | Durable | 1.726 | 3.972 | 2.241× (2.197–2.373) | 1439.3 | 611.2 |
+| 5c3a836 | Primary | 7.390 | 8.947 | 1.225× (1.168–1.281) | 418.3 | 318.9 |
+| 5c3a836 | GET hits | 7.728 | 9.268 | 1.199× (1.187–1.212) | 361.9 | 304.6 |
+| 5c3a836 | SET overwrites | 5.811 | 6.503 | 1.120× (1.096–1.140) | 486.4 | 442.7 |
+| 5c3a836 | GET misses | 10.748 | 18.194 | 1.703× (1.531–1.811) | 322.3 | 187.1 |
+| 5c3a836 | Full rows | 3.663 | 6.617 | 1.773× (1.611–1.904) | 769.2 | 529.6 |
+| 5c3a836 | Leased | 7.215 | 8.669 | 1.204× (1.193–1.217) | 381.9 | 315.1 |
+| 5c3a836 | Full leased rows | 3.588 | 6.533 | 1.830× (1.678–1.958) | 767.7 | 426.8 |
+| 5c3a836 | Skew | 11.237 | 11.408 | 1.015× (0.978–1.131) | 240.4 | 234.1 |
+| 5c3a836 | Depth 1 | 0.262 | 0.261 | 0.990× (0.976–1.025) | 98.7 | 100.5 |
+| 5c3a836 | Durable | 2.882 | 3.839 | 1.348× (1.316–1.379) | 768.7 | 615.2 |
+
+Depth one ran 163,840 requests per side. Durable pairs ran 1,310,720 per side with Ratdis standalone group commit and Redis AOF `appendfsync always`, snapshots and automatic AOF rewrites disabled. The guest storage stack, client load and closed-loop queueing affect these numbers. They do not predict open-loop tail latency, power-loss safety, quorum throughput or scaling across machines.
+
+Eight further pairs used a warm 135,233,552-byte journal of 32,768 overwrites. Median time from launch to PING fell from 1.268 s to 0.166 s (7.63× paired). The driver also verified the last value after each restart. The read-only check fell from 1.170 s to 0.068 s (17.16× paired). Paired wall speedups for `CLUSTER KEYSLOT` were 1.29×, 3.22× and 8.40× for 12, 64 and 512-byte inputs.
+
+To reproduce the matrix on an idle Linux host, use the [suite](../bench/suite.py) with three built binaries and a new output directory.
+
+```sh
+python3 -B bench/suite.py ./ratdis-81b8240 ./ratdis-5c3a836 ./redis-server paired
+```
+
 ## Checked slot lookups and journal replay
 
 [Eight paired trials](../bench/results/7124c1c-paths.jsonl) compared the

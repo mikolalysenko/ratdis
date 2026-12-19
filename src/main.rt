@@ -21,7 +21,9 @@ mod quorum;
 mod replicate;
 mod replication;
 mod resp;
+mod promote;
 mod resume;
+mod split;
 mod startup;
 mod storage;
 mod vote;
@@ -37,6 +39,7 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
               [--bind IP] [--check | --recover]
        ratdis --new-group OWNER COUNT DIR0 DIR1 DIR2
        ratdis --rebuild-group GROUP OWNER COUNT I SRC_I J SRC_J DIR0 DIR1 DIR2
+       ratdis --split SOURCE OWNER COUNT CHILD0 CHILD1 [CHILD...]
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
@@ -191,6 +194,14 @@ fn options() -> Option<Options>
 fn run() -> io::Result<()> {
     let mut flags = std::env::args().skip(1);
     if let Some(first) = flags.next() {
+        if first == "--split" {
+            let mut args = Vec::new();
+            for arg in flags {
+                if args.len() == 16387 { return Err(io::ErrorKind::InvalidInput.into()); }
+                args.push(arg);
+            }
+            return split::run(&args);
+        }
         if first == "--new-group" || first == "--rebuild-group" {
             let mut args = Vec::new();
             for arg in flags {

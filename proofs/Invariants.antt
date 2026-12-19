@@ -29,6 +29,12 @@ from RattleGenerated.Prelude use
     Some, true, false, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from native.List use drop, get_elem?, take, get_or
 
+from Rattle.ratdis.crate.given use split-lock-given
+from Rattle.ratdis.crate.given use split-row_ids-given, split-assign-given, split-select-given,
+    split-project-given, split-same_row-given, split-same-given
+from Rattle.ratdis.specs.Split use Routes, Planned, pick, Projected, EqualRows, EqualTables
+
+
 abbrev pub delivery-send-io {𝓁} : delivery-send-io-given {𝓁, _}
 delivery-send-io = record {
   loop-i = λ now.
@@ -328,7 +334,7 @@ frontier-copy = record {
 abbrev pub frontier-copy-io {𝓁} : frontier-copy-io-given {𝓁, _}
 frontier-copy-io = record {
   loop-at = λ now. (now.at ≤ now.total) × (length now.input.old ≡ 65536) × (length now.check.old ≡ 65536)
-    × Copied now.src now.dst now.io.old now.at now.io.now
+    × Copied now.src now.dst now.base now.io.old now.at now.io.now
     × (now.at < now.total → 65536 * (length now.io.now - length now.io.old) ≤ 3 * now.at)
     × (65536 * (length now.io.now - length now.io.old) ≤ 3 * (now.at + 65535));
 }
@@ -402,3 +408,55 @@ resume-compare-io = record {
     × (cur.at < cur.total → length cur.io.now - length cur.io.old ≤ 2 * (cur.at / 65536))
     × (length cur.io.now - length cur.io.old ≤ 2 * ((cur.at + 65535) / 65536));
 }
+
+abbrev pub split-row_ids {𝓁} : split-row_ids-given {𝓁, _}
+split-row_ids = record {
+  loop-i = λ now.
+    (now.i ≤ length now.entries.now) × (length now.ids ≡ now.i)
+    × Routes now.p.now now.entries.now now.ids;
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub split-assign {𝓁} : split-assign-given {𝓁, _}
+split-assign = record {
+  loop-b = λ now.
+    (now.b ≤ length now.source.now.buckets) × (length now.ids ≡ now.b)
+    × Planned now.p.now now.source.now.buckets now.ids;
+  loop-b-measure = λ now. length now.source.buckets - now.b;
+}
+
+abbrev pub split-select {𝓁} : split-select-given {𝓁, _}
+split-select = record {
+  loop-i = λ now.
+    (now.i ≤ length now.entries.now) × (length now.out ≤ now.i)
+    × (now.out ≡ pick now.entries.now now.ids.now now.child now.i);
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub split-project {𝓁} : split-project-given {𝓁, _}
+split-project = record {
+  loop-b = λ now.
+    (now.b ≤ length now.source.now.buckets) × (length now.buckets ≡ now.b)
+    × Projected now.source.now.buckets now.ids.now now.child now.buckets;
+  loop-b-measure = λ now. 4096 - now.b;
+}
+
+abbrev pub split-same_row {𝓁} : split-same_row-given {𝓁, _}
+split-same_row = record {
+  loop-i = λ now.
+    (now.i ≤ length now.xs.now) × (length now.xs.now ≡ length now.ys.now)
+    × EqualRows now.xs.now now.ys.now now.i;
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub split-same {𝓁} : split-same-given {𝓁, _}
+split-same = record {
+  loop-i = λ now.
+    (now.i ≤ length now.a.now.buckets) × (length now.a.now.buckets ≡ length now.b.now.buckets)
+    × EqualTables now.a.now.buckets now.b.now.buckets now.i;
+  loop-i-measure = λ now. length now.a.buckets - now.i;
+}
+
+abbrev pub split-lock {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → split-lock-given {𝓁, _} generics
+split-lock generics = record { loop-i = λ now. 1 ≤ now.i; }

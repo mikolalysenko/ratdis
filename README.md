@@ -71,7 +71,7 @@ redis-cli -2 -c -p 7000 SET foo bar
 redis-cli -2 -c -p 7000 GET foo
 ```
 
-[Client checks](tests/clients/) cover redis-py, node-redis, ioredis and go-redis. Clients use `CLUSTER SLOTS` and `MOVED`. Use any count from 2 through 16,384 on consecutive ports. The limit gives one owner per Redis slot. [Choose a size](docs/operations.md#choosing-a-map) with client connection and discovery costs in mind. Ranges differ by at most one slot. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts.
+[Client checks](tests/clients/) cover redis-py, node-redis, ioredis and go-redis. Clients use `CLUSTER SLOTS` and `MOVED`. Use any count from 2 through 16,384 on consecutive ports. The limit gives one owner per Redis slot. [Choose a size](docs/operations.md#choosing-a-map) with client connection and discovery costs in mind. Ranges differ by at most one slot. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts. To expand a stopped deployment with local journals, use the [offline split procedure](docs/operations.md#splitting-a-durable-owner).
 
 The [user service guide](deploy/README.md) covers a durable loopback owner, readiness, monitoring and a reversible upgrade. The release archive includes the unit and a standard-library Python probe.
 

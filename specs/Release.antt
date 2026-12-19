@@ -122,8 +122,8 @@ Appended fd end batch replies results before after ok =
 abbrev pub Renewing : (dir src dst prefix end : ℕ) → List ℕ → List ℕ →
     List Exchange → List Exchange → Type 0
 Renewing dir src dst prefix end stage target before log =
-    Doing src dst (prefix + end) log
-    ⊎ ((ready : List Exchange) × Copied src dst before (prefix + end) ready
+    Doing src dst 0 (prefix + end) log
+    ⊎ ((ready : List Exchange) × Copied src dst 0 before (prefix + end) ready
         × (Marking dst end ready log
             ⊎ ((stamped : List Exchange) × Marked dst end ready stamped true
                 × Replacing dir dst stage target stamped log)))
@@ -131,7 +131,7 @@ Renewing dir src dst prefix end stage target before log =
 abbrev pub Renewed : (dir src dst prefix end : ℕ) → List ℕ → List ℕ →
     List Exchange → List Exchange → Type 0
 Renewed dir src dst prefix end stage target before after =
-    (ready stamped : List Exchange) × Copied src dst before (prefix + end) ready
+    (ready stamped : List Exchange) × Copied src dst 0 before (prefix + end) ready
     × Marked dst end ready stamped true × Replaced dir dst stage target stamped after true
 
 -- The bytes go out to three specific voters in a round. Client sends

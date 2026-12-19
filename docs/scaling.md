@@ -42,6 +42,20 @@ owner supplies a slot to any of those three children. This concerns
 slot ownership in two static maps. Live traffic must stay fenced while
 moving data between them.
 
+The [offline splitter](operations.md#splitting-a-durable-owner) computes
+one destination per live entry. Each child takes a subsequence of each
+old bucket. The [projection proof](../specs/Split.antt) preserves exact
+values, absolute deadlines, bucket placement and key uniqueness. An old
+bucket with at most 16 entries gives every child at most 16 entries in
+that bucket, even when all the keys share a tag. This avoids capacity
+failures from combining unrelated source buckets. A nonintegral expansion
+can require such a combination and is outside the command's scope.
+
+The splitter holds one source, its route table, one child image and one
+readback table. Directory identities grow with the actual number of
+destinations. A wider split still takes longer. Each child scans the
+source rows and incurs its own file and directory syncs.
+
 ## Losing part of the cluster
 
 Choose a service interval in which the topology is fixed. Supply each

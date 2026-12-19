@@ -5,9 +5,10 @@ from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-re
 from Rattle.ratdis.specs.Multiplex use Register
 from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag
 from Rattle.ratdis.specs.Partition use disjoint as disjoint_owners
-from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-preserved-goal
+from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-init-goal,
+    net-gather-io-loop-j-preserved-goal
 from Rattle.ratdis.specs.Group use One, GroupPrefix, Visited
-from Rattle.ratdis.specs.Bridge use Recorded, trans
+from Rattle.ratdis.specs.Bridge use Recorded, trans, unchanged as idle_group
 from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-turn-io-flush-ok-always-goal
 from Rattle.ratdis.specs.Group use state
 from native.List use set-get_or
@@ -42,8 +43,16 @@ from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checks
 from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced, word16, sliced16, wide32, wide16, eight32, eight16, read_table, offset as after_bytes, packed as pack_crc
 from Rattle.ratdis.specs.Hash use suffix_at
 
+from Rattle.ratdis.specs.Promote use transmitted, written, replica_stage, replica_name
+from Rattle.ratdis.specs.Release use Marked
+from Rattle.ratdis.specs.Rename use Replaced
+from Rattle.ratdis.crate.needs use promote-request-io-returns-then-not-transmit-goal,
+    promote-request-io-confirm-always-goal, promote-request-io-returns-goal,
+    promote-replace-io-copy-always-goal, promote-replace-io-mark-always-goal,
+    promote-replace-io-swap-always-goal, promote-replace-io-returns-goal
 from Rattle.ratdis.specs.Resume use matched, issued
 from RattleGenerated.Prelude use Some, true
+from std.Bool use false
 from Rattle.ratdis.crate.needs use resume-full-io-returns-goal,
     resume-compare-io-loop-at-preserved-goal,
     resume-forward-io-submit-always-goal,
@@ -157,6 +166,11 @@ from Rattle.ratdis.crate.needs use journal-accept-prove-goal
 from Rattle.ratdis.specs.Mask use first, advanced, every
 from Rattle.ratdis.crate.needs use filter-first-returns-goal, filter-advance-returns-clause-progress-goal
 from Prim.Native.Nat use min
+
+from Rattle.ratdis.crate.needs use split-install-io-swap_with-always-goal, journal-impl-Journal-publish_child-io-install-always-goal
+from Rattle.ratdis.specs.Split use bounds as split_bounds, belongs as split_belongs, choose, sound as split_sound, selected as split_selected,
+    rows_equal, tables_equal
+from Rattle.ratdis.crate.needs use split-project-returns-clause-sound-goal, split-project-returns-clause-live-goal
 
 pub beyond : (n : ℕ) (xs ys : List ℕ) → length xs ≤ n →
     drop n (xs ++ ys) ≡ drop (n - length xs) ys
@@ -465,7 +479,7 @@ net-consume-loop-pos-preserved _ known =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
         f known.borrow-execute-in-Ok.new known.borrow-execute-in-Ok-2.new known.borrow-execute.new cur.invariant.5 parsed
-        (grind only step.topology, step.effect, step.safe, grind, step.protocol, step.output) in
+        (grind only step.topology, step.effect, step.safe, grind, step.protocol, step.output, step.valid) in
     (step.shape, step.valid cur.invariant.1, grind only (step.topology, cur.invariant.2),
         omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
         omega only (cur.invariant.4, known.pos.is, step.budget), grind only (trace, known.pos.is))
@@ -683,7 +697,7 @@ frontier-copy-io-loop-at-preserved known =
         grind only (known.checked_subslice.ensures.picks, length-take n cur.input, inv.1, fit.1) in
     let bound = inv.4 known.loop-at-test.is in
     let block = known.page.ensures.io.1 known.if-not-page.is in
-    let next = more a.src a.dst cur.at n known.io.old cur.io known.page.io inv.3
+    let next = more a.src a.dst a.base cur.at n known.io.old cur.io known.page.io inv.3
         (omega only (bound, inv.3.length_ok)) fit.0 fit.1 (grind only (size, block)) in
     (grind only (fit.2, known.at.is),
         grind only (known.borrow-checked_subslice.length, inv.1),
@@ -1146,6 +1160,76 @@ resume-reuse-io-returns known =
               | inr read ↦ inr (grind only (read.full.ensures.io, read.if-not-full.is, read.tail-is, read.io-is))
             ]) }
 
+pub promote-request-io-returns-then-not-transmit {𝓁} : promote-request-io-returns-then-not-transmit-goal {𝓁}
+promote-request-io-returns-then-not-transmit known =
+    let a = known.args in
+    let allowed = known.eligible.ensures.permitted known.if-not-eligible.is in
+    let issued = transmitted a.socket a.id a.ticket a.next known.command-packet.result known.io.old
+        known.transmit.io known.transmit.result false known.command-packet.ensures.value
+        known.if-not-transmit.is known.transmit.ensures.io in
+    record { plain = _; io = inr (allowed, inl (issued, refl)) }
+
+pub promote-request-io-confirm-always {𝓁} : promote-request-io-confirm-always-goal {𝓁}
+promote-request-io-confirm-always known =
+    let a = known.args in
+    let allowed = known.eligible.ensures.permitted known.if-not-eligible.is in
+    let issued = transmitted a.socket a.id a.ticket a.next known.command-packet.result known.io.old
+        known.transmit.io known.transmit.result true known.command-packet.ensures.value
+        known.if-not-transmit.is known.transmit.ensures.io in
+    own_steps λ _ pull. (allowed, inr (known.transmit.io, issued, pull))
+
+pub promote-request-io-returns {𝓁} : promote-request-io-returns-goal {𝓁}
+promote-request-io-returns known =
+    let a = known.args in
+    let allowed = known.eligible.ensures.permitted known.if-not-eligible.is in
+    let issued = transmitted a.socket a.id a.ticket a.next known.command-packet.result known.io.old
+        known.transmit.io known.transmit.result true known.command-packet.ensures.value
+        known.if-not-transmit.is known.transmit.ensures.io in
+    record { plain = _; io = inr (allowed, inr (known.transmit.io, issued, known.confirm.ensures.io)) }
+
+pub promote-replace-io-copy-always {𝓁} : promote-replace-io-copy-always-goal {𝓁}
+promote-replace-io-copy-always known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    own_steps λ _ page. inr (known.write.io, header.0, header.1, inl page)
+
+pub promote-replace-io-mark-always {𝓁} : promote-replace-io-mark-always-goal {𝓁}
+promote-replace-io-mark-always known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    let copied = known.copy.ensures.io.1 known.if-not-copy.is in
+    own_steps λ _ mark. inr (known.write.io, header.0, header.1, inr (known.copy.io, copied, inl mark))
+
+pub promote-replace-io-swap-always {𝓁} : promote-replace-io-swap-always-goal {𝓁}
+promote-replace-io-swap-always known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    let copied = known.copy.ensures.io.1 known.if-not-copy.is in
+    let marked = subst (λ ok. Marked a.dst a.next.bytes known.copy.io known.mark.io ok)
+        known.if-not-mark.is known.mark.ensures.io in
+    own_steps λ _ swap. inr (known.write.io, header.0, header.1,
+        inr (known.copy.io, copied, inr (known.mark.io, marked, swap)))
+
+pub promote-replace-io-returns {𝓁} : promote-replace-io-returns-goal {𝓁}
+promote-replace-io-returns known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    let copied = known.copy.ensures.io.1 known.if-not-copy.is in
+    let marked = subst (λ ok. Marked a.dst a.next.bytes known.copy.io known.mark.io ok)
+        known.if-not-mark.is known.mark.ensures.io in
+    record { plain = _; io = λ ok. (known.write.io, known.copy.io, known.mark.io,
+        header.0, header.1, copied, marked,
+        subst (λ flag. Replaced a.dir a.dst replica_stage replica_name known.mark.io known.swap.io flag)
+            ok known.swap.ensures.io) }
+
 pub vote-reply-io-returns {𝓁} : vote-reply-io-returns-goal {𝓁}
 vote-reply-io-returns known =
     let a = known.args in
@@ -1344,6 +1428,13 @@ net-gather-io-extend-n-always _ known =
             index called.ensures.io) in
     own_steps λ _ poll. (here, cur.j, cur.invariant.8, known.loop-j-test.is, inr (after, visit, poll))
 
+pub net-gather-io-loop-j-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-gather-io-loop-j-init-goal {𝓁}
+net-gather-io-loop-j-init _ known =
+    let checked = known.requires.plain in
+    (omega, checked.bound, omega, omega, grind (default_tactic, checked.boundary),
+        checked.table.0, checked.table.1, checked.topology, refl, idle_group known.args.store.old)
+
 pub net-gather-io-loop-j-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-gather-io-loop-j-preserved-goal {𝓁}
 net-gather-io-loop-j-preserved _ known =
@@ -1366,8 +1457,7 @@ net-gather-io-loop-j-preserved _ known =
         (here, after, cur.invariant.8, visit, refl, refl, refl, ext.ensures.plain.visits, ext.ensures.io) in
     let saved : Recorded a.store.old after.store = elim called.ensures.plain.records [
         inl unchanged ↦ grind only (unchanged, cur.invariant.9)
-      | inr written ↦ trans a.store.old.cache.buckets cur.store.cache.buckets after.store.cache.buckets
-            a.store.old.journal cur.store.journal after.store.journal cur.invariant.9 written
+      | inr written ↦ trans a.store.old cur.store after.store cur.invariant.9 written
     ] in
     let step : suc cur.j ≡ known.j.result = omega only known.j.is in
     (omega only (cur.invariant.0, ext.ensures.plain.visits.0), ext.ensures.plain.visits.1,
@@ -1399,6 +1489,37 @@ mux-register-io-returns known =
         is_next = got.0.is_next
     } in
     record { plain = _; io = (issued, λ ok. grind only (got.1.0, ok), λ ok. grind only (got.1.0, ok)) }
+
+pub ruleset split-layout-default_tactic = (default_tactic, split_bounds)
+pub ruleset split-route-default_tactic = (default_tactic, split_belongs)
+pub ruleset split-select-default_tactic = (default_tactic, choose, length-append)
+pub ruleset split-same_row-default_tactic = (default_tactic, rows_equal)
+pub ruleset split-same-default_tactic = (default_tactic, tables_equal)
+
+pub split-project-returns-clause-sound {𝓁} : split-project-returns-clause-sound-goal {𝓁}
+split-project-returns-clause-sound known =
+    let a = known.args in
+    split_sound a.source.now.buckets a.ids.now a.child known.loop-b.buckets
+        (grind) known.loop-b.invariant.2 known.requires.input.1
+
+pub split-project-returns-clause-live {𝓁} : split-project-returns-clause-live-goal {𝓁}
+split-project-returns-clause-live known =
+    let a = known.args in
+    split_selected a.p.now a.source.now.buckets a.ids.now a.child known.loop-b.buckets
+        known.requires.valid known.requires.routes.0 known.requires.routes.1 (grind) known.loop-b.invariant.2
+
+pub split-install-io-swap_with-always {𝓁} : split-install-io-swap_with-always-goal {𝓁}
+split-install-io-swap_with-always known =
+    own_steps λ _ swap.
+        inr (known.mark.io, grind, inr (known.open-origin.io,
+            (known.in-Some.field-0, grind, grind, grind), swap))
+
+pub journal-impl-Journal-publish_child-io-install-always {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-publish_child-io-install-always-goal {𝓁}
+journal-impl-Journal-publish_child-io-install-always _ known =
+    own_steps λ _ installing.
+        inr (known.snapshot.io, known.borrow-snapshot.new, grind, installing)
 
 pub journal-replay-io-returns-then-got-truncating_cast {𝓁} : journal-replay-io-returns-then-got-truncating_cast-goal {𝓁}
 journal-replay-io-returns-then-got-truncating_cast known =

@@ -1,0 +1,111 @@
+-- A primary's reply batch must be acceptable by both the incremental
+-- voter and the startup reader. Use the same decoded mutations for all
+-- three views, including every intermediate clock and table.
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.ratdis.specs.Recovery use Mutation, fold, followed_by, size, encoded
+from Rattle.ratdis.specs.Codec use Legal, stream_length
+from Rattle.ratdis.specs.Transition use Image, Run, apply, Enabled, connected, follows, together, readback
+from Rattle.ratdis.specs.Replica use Checks, Assigned, Protects, append_checks
+from Rattle.ratdis.specs.Append use Preserved, Appendable
+from Rattle.ratdis.specs.Replay use Routed, Recoverable
+from Rattle.ratdis.specs.Store use Sound
+from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+
+-- Tracking validity on each prefix matters because only the changed bucket
+-- is examined by the receiver. A valid final table alone is insufficient.
+abbrev pub Certified : ℕ → ℕ → ℕ → Image → List ℕ → Image → Type 0
+Certified n i at s bytes t =
+    (run : Run at s bytes t) × Checks n i s run.changes
+    × (Sound s.table → Sound t.table × Preserved s run.changes)
+
+pub quiet : (n i at : ℕ) (s : Image) → Certified n i at s [] s
+quiet n i at s =
+    (record { changes = []; valid = _; accepted = _; exact = refl; effect = refl },
+        _, λ valid. (valid, _))
+
+pub emit : (n i at : ℕ) (s : Image) (r : Mutation) →
+    Legal at r → Enabled s r → Assigned n i r.cell r.key → Protects s r.cell r.key →
+    (Sound s.table → Sound (apply s r).table) →
+    Certified n i at s (encoded at r) (apply s r)
+emit n i at s r valid enabled assigned protects preserve =
+    (record {
+        changes = [ r ]; valid = (valid, _); accepted = (enabled, _);
+        exact = sym (append-nil (encoded at r)); effect = refl
+    }, (assigned, protects, _), λ sound. (preserve sound, (preserve sound, _)))
+
+preserve_both : (s : Image) (xs ys : List Mutation) →
+    Preserved s xs → Preserved (fold apply s xs) ys → Preserved s (xs ++ ys)
+preserve_both _ [] _ _ more = more
+preserve_both s (x ∷ xs) ys first more =
+    (first.0, preserve_both (apply s x) xs ys first.1 more)
+
+pub join : (n i at : ℕ) (s t u : Image) (xs ys : List ℕ) →
+    Certified n i at s xs t → Certified n i (at + length xs) t ys u →
+    Certified n i at s (xs ++ ys) u
+join n i at s t u xs ys first second =
+    let a = first.0 in
+    let b = second.0 in
+    let len : length xs ≡ size a.changes = grind only (a.exact, stream_length at a.changes) in
+    let run : Run at s (xs ++ ys) u = record {
+        changes = a.changes ++ b.changes;
+        valid = follows at a.changes b.changes a.valid (grind only (len, b.valid));
+        accepted = connected s a.changes b.changes a.accepted (grind only (a.effect, b.accepted));
+        exact = grind only (len, a.exact, b.exact, together at a.changes b.changes);
+        effect = grind only (a.effect, b.effect, followed_by apply s a.changes b.changes)
+    } in
+    (run, append_checks n i s a.changes b.changes first.1 (grind only (a.effect, second.1)),
+        λ sound.
+            let mid = first.2 sound in
+            let end = second.2 mid.0 in
+            (end.0, preserve_both s a.changes b.changes mid.1 (grind only (a.effect, end.1))))
+
+routed : (n i : ℕ) (s : Image) (xs : List Mutation) → Checks n i s xs → Routed n i xs
+routed _ _ _ [] _ = _
+routed n i s (x ∷ xs) checks = (checks.0, routed n i (apply s x) xs checks.2)
+
+pub replayable : (n i at : ℕ) (s : Image) (bytes : List ℕ) (t : Image) →
+    Certified n i at s bytes t → Recoverable n i at s bytes
+replayable n i at s bytes t written =
+    let run = written.0 in
+    (run.changes, run.valid, run.accepted, routed n i s run.changes written.1, run.exact)
+
+pub replicable : (n i at : ℕ) (s : Image) (bytes : List ℕ) (t : Image) →
+    Certified n i at s bytes t → Sound s.table → Appendable n i at s bytes
+replicable n i at s bytes t written sound =
+    let run = written.0 in
+    (run.changes, run.valid, run.accepted, written.1, (written.2 sound).1, run.exact)
+
+-- A pre-existing generation may have come from a snapshot rather than
+-- incremental APPEND. Require only successful replay and correct routing
+-- for that prefix, and incremental validation just for the new suffix.
+routes : (n i : ℕ) (xs ys : List Mutation) →
+    Routed n i xs → Routed n i ys → Routed n i (xs ++ ys)
+routes _ _ [] _ _ second = second
+routes n i (x ∷ xs) ys first second = (first.0, routes n i xs ys first.1 second)
+
+pub extend_image : (n i : ℕ) (s t u : Image) (prefix bytes : List ℕ) →
+    Run 16 s prefix t → Recoverable n i 16 s prefix →
+    Certified n i (16 + length prefix) t bytes u →
+    Recoverable n i 16 s (prefix ++ bytes) × Run 16 s (prefix ++ bytes) u
+extend_image n i s t u prefix bytes prior disk appended =
+    let a = prior.changes in
+    let b = appended.0 in
+    let decoded = readback s t disk.0 disk.1 record {
+        changes = a; valid = prior.valid; accepted = prior.accepted;
+        exact = sym disk.4 ∙ prior.exact; effect = prior.effect
+    } in
+    let correct : Routed n i a = grind only (decoded.0, disk.3) in
+    let len : length prefix ≡ size a = grind only (prior.exact, stream_length 16 a) in
+    let valid = follows 16 a b.changes prior.valid (grind only (len, b.valid)) in
+    let enabled = connected s a b.changes prior.accepted (grind only (prior.effect, b.accepted)) in
+    let owned = routes n i a b.changes correct (routed n i t b.changes appended.1) in
+    let run : Run 16 s (prefix ++ bytes) u = record {
+        changes = a ++ b.changes;
+        valid = valid;
+        accepted = enabled;
+        exact = grind only (len, prior.exact, b.exact, together 16 a b.changes);
+        effect = grind only (prior.effect, b.effect, followed_by apply s a b.changes)
+    } in
+    ((run.changes, valid, enabled, owned, run.exact), run)
