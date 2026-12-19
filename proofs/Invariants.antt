@@ -12,7 +12,10 @@ from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
 from native.Bits use test_bit
+from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
+from Rattle.ratdis.crate.given use filter-refresh-given
+from Rattle.ratdis.specs.Filter use Tracked
 from Rattle.ratdis.specs use Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, xmodem, fnv, crc_state
 from Prim.Native.Nat use ◌^◌, ◌/◌
 from std.List use ◌++◌
@@ -100,6 +103,15 @@ cache-impl-Cache-new = record {
   loop-i-measure = λ now. 4096 - now.i;
 }
 
+abbrev pub filter-refresh {𝓁} : filter-refresh-given {𝓁, _}
+filter-refresh = record {
+  loop-i = λ cur. (cur.i ≤ length cur.cells.now) × (length cur.cells.now ≤ 16)
+    × ((cur.now < cur.next) ⊎ (cur.now ≡ 18446744073709551615))
+    × ((j : ℕ) (e : cache-Entry) → get_elem? cur.cells.now j ≡ Some e →
+        Tracked (get_elem? cur.tags.old j) e (cond (ltb j cur.i) cur.next 0));
+  loop-i-measure = λ cur. length cur.cells - cur.i;
+}
+
 abbrev pub cache-locate {𝓁} : cache-locate-given {𝓁, _}
 cache-locate = record {
   loop-i = λ now. (now.i ≤ length now.key.now) × (now.h ≡ fnv now.key.now now.i);
@@ -147,7 +159,9 @@ journal-intact = record {
     × Verified now.count now.owner now.at (start now.args.cache.old.buckets now.args.floor.old)
         (take now.pos now.bytes.now) (start now.cache.old.buckets now.floor.old)
     × (length now.cache.old.buckets ≡ length now.args.cache.old.buckets)
-    × (Sound now.args.cache.old.buckets → Sound now.cache.old.buckets);
+    × (Sound now.args.cache.old.buckets → Sound now.cache.old.buckets)
+    × CanAppend now.count now.owner now.at (start now.args.cache.old.buckets now.args.floor.old)
+        now.bytes.now now.pos (start now.cache.old.buckets now.floor.old);
   loop-pos-measure = λ now. length now.bytes - now.pos;
 }
 

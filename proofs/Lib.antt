@@ -56,6 +56,10 @@ from Rattle.ratdis.specs.Confirm use Offering, Offered, proposal
 from Rattle.ratdis.specs.Solicit use address
 from std.Path use subst
 from Rattle.ratdis.crate.needs use election-solicit-io-receive-reply-always-goal
+from Rattle.ratdis.specs.Append use first as first_append, advance as advance_append, CanAppend
+from Rattle.ratdis.specs.Recovery use width
+from Rattle.ratdis.specs.Codec use extract
+from Rattle.ratdis.specs.Transition use apply
 from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-intact-loop-pos-preserved-goal,
     journal-intact-returns-clause-applied-goal
 from Rattle.ratdis.specs.Replica use next_checked, begin
@@ -144,6 +148,7 @@ from native.List use set, take, set-eq-take-append-cons-drop, length-take, lengt
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
 from Rattle.ratdis.specs.Filter use skipped, remove_indexed
+from Rattle.ratdis.crate.needs use filter-impl-Bucket-remove-invariant_of-self-goal
 from Rattle.ratdis.specs.Increment use ready as ready_to_replace
 from Rattle.ratdis.crate.needs use journal-accept-prove-goal
 from Rattle.ratdis.specs.Mask use first, advanced, every
@@ -175,7 +180,11 @@ pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, leng
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
 
-pub ruleset filter-impl-Bucket-remove-default_tactic = (default_tactic, remove_indexed)
+pub filter-impl-Bucket-remove-invariant_of-self {𝓁} : filter-impl-Bucket-remove-invariant_of-self-goal {𝓁}
+filter-impl-Bucket-remove-invariant_of-self known =
+    let old = known.fields_of-self in
+    grind (default_tactic, remove_indexed old.cells old.tags known.args.i old.until)
+
 pub ruleset filter-candidate-default_tactic = (default_tactic, skipped)
 pub filter-first-returns {𝓁} : filter-first-returns-goal {𝓁}
 filter-first-returns known =
@@ -816,7 +825,10 @@ replication-impl-Message-transmit-io-returns known =
 
 pub journal-intact-loop-pos-init {𝓁} : journal-intact-loop-pos-init-goal {𝓁}
 journal-intact-loop-pos-init known =
-    (omega, begin known.args.count known.args.owner known.args.at (start known.args.cache.old.buckets known.args.floor.old), refl, λ p. p)
+    let a = known.args in
+    let initial = start a.cache.old.buckets a.floor.old in
+    (omega, begin a.count a.owner a.at initial, refl, (λ p. p),
+        first_append a.count a.owner a.at initial a.bytes.now)
 
 pub journal-intact-loop-pos-preserved {𝓁} : journal-intact-loop-pos-preserved-goal {𝓁}
 journal-intact-loop-pos-preserved known =
@@ -833,10 +845,23 @@ journal-intact-loop-pos-preserved known =
         (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is)) step.0
         (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks))
         authorized step.2 in
+    let initial = start a.cache.old.buckets a.floor.old in
+    let current = start cur.cache.buckets cur.floor in
+    let parsed = extract (drop cur.pos a.bytes.now) in
+    let more = advance_append a.count a.owner a.at initial a.bytes.now cur.pos current cur.invariant.4
+        (omega only (known.loop-pos-test.is, known.len-2.ensures.value)) in
+    let offset : cur.pos + width parsed ≡ known.pos.result =
+        grind only (known.inspect-x.ensures.fields, known.in_ok-x.is,
+            known.checked_subslice.ensures.picks, known.pos.is) in
+    let moved = subst (λ p. CanAppend a.count a.owner a.at initial a.bytes.now p (apply current parsed))
+        offset more in
     (grind only (cur.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
         known.checked_subslice.ensures.picks, length-drop cur.pos a.bytes.now),
         grind only (run, known.pos.is, step.1),
-        grind only (cur.invariant.2, shape.0), λ s. shape.1 (cur.invariant.3 s))
+        grind only (cur.invariant.2, shape.0), (λ s. shape.1 (cur.invariant.3 s)),
+        subst (λ s. CanAppend a.count a.owner a.at initial a.bytes.now known.pos.result s)
+            (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is,
+                known.checked_subslice.ensures.picks, step.1)) moved)
 
 pub journal-intact-returns-clause-applied {𝓁} : journal-intact-returns-clause-applied-goal {𝓁}
 journal-intact-returns-clause-applied known =

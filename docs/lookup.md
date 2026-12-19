@@ -1,15 +1,21 @@
 # Lookup under a fixed journal address
 
-The table has 4,096 buckets of at most 16 entries. Each bucket now carries a 16-byte array of controls. The total control storage is 64 KiB, regardless of occupancy. A query hashes its entire binary key once. It keeps the existing bucket number and takes bits 16 through 23 of that same FNV result for the control byte.
+The table has 4,096 buckets of at most 16 entries. Each bucket carries 16 control bytes and one eight-byte deadline bound. Together these occupy 96 KiB across the table. A query hashes its entire binary key once. Both the bucket and the control byte use FNV-1a with the upper 32 bits folded into the lower half. The low 12 bits select the same home bucket as before. Bits 16 through 23 give the fingerprint, with zero mapped to one.
 
 ## Skipping unrelated entries
 
-[Swiss tables](https://abseil.io/about/design/swisstables) use a group of packed fingerprints to avoid loading most keys. Ratdis uses the same comparison technique within a single journal bucket. Each allocated lane holds its key's fingerprint if its deadline equals the persistent sentinel. All other allocated lanes hold zero.
+[Swiss tables](https://abseil.io/about/design/swisstables) use a group of packed fingerprints to avoid loading most keys. Ratdis uses the same comparison technique within a single journal bucket. A nonzero control stores the exact fingerprint of a key. Zero means that the scalar probe must inspect this position.
 
-* A vector comparison accepts the requested fingerprint and zero. Zero also occurs as an ordinary fingerprint. No special value is forbidden in the key.
-* Finite deadlines and cleared positions always reach the scalar checks. An expired copy of the requested key takes precedence over an unrelated vacant position. Skipping it could leave two copies of a key on replay.
+* The vector compares all 16 controls with the requested fingerprint and with zero. Every byte string remains a valid key, including an empty string.
+* Cleared and expired positions always reach the scalar checks. An expired copy of the requested key takes precedence over an unrelated vacant position. Skipping it could leave two copies of a key on replay.
 * A hit needs full byte equality and a live deadline. If all 16 lanes collide, the normal bounded search still decides the result. At the maximum representable clock, even the persistent sentinel has expired and every lane is eligible.
 * A SET that hits leaves the key bytes in place. Same-size values can be copied directly. Mismatched lengths still replace the entire value.
+
+### Avoiding a scan of live leases
+
+Redis's [field expiration design](https://redis.io/blog/hash-field-expiration-architecture-and-benchmarks/) collects expiration times into intervals. Ratdis has a different constraint. A journal position fixes the home bucket and its 16-entry limit. A single lower bound per bucket is enough to reject unexpired, unrelated keys during lookup.
+
+Installing a key lowers the bound if necessary. A stale bound can trigger a scan too early. It cannot allow a probe to skip an expired key. When the sampled clock reaches the bound, [refresh](../src/filter.rt) checks at most 16 deadlines, marks expired lanes zero and computes the earliest remaining deadline. It changes no logical entry. A validator using the old index at or after the bound falls back to every lane. No timer, background thread or journal edit is required to maintain these hints.
 
 The [bitmask proof](../specs/Mask.antt) covers both a zero mask and a first set bit outside the allocated row. Counting trailing zeros and clamping to the row length yields the next position. Clearing the least significant set bit with `bits & (bits - 1)` preserves every higher bit. The loop proves the index strictly increases on each iteration.
 
@@ -19,11 +25,13 @@ Install and erase update the control with the entry. Compaction moves the remain
 
 ## Checking a replica update
 
-Startup validates the complete reconstructed table. Each positive-deadline entry must have the right home bucket and a unique key, even if the deadline has passed. Checking a key against earlier positions in the same bucket is sufficient. A nonzero control narrows the comparisons to matching or zero controls. A zero control requires checking the whole prefix.
+Startup validates the complete reconstructed table. Each positive-deadline entry must have the right home bucket and a unique key, even if the deadline has passed. Checking a key against earlier positions in the same bucket is sufficient. Before the deadline bound, a nonzero control narrows the comparisons to matching or zero controls. A zero control requires checking the whole prefix.
 
 Once the table is valid, a voter can validate an APPEND one record at a time. The [slot check](../src/journal.rt) verifies that a different key cannot overwrite a live key. Updating an occupied slot with the same key preserves uniqueness. Reusing a vacant or expired slot for a different key requires probing at time zero. This catches any other positive-deadline copy, including one that expired before the persisted clock. Cleared slots have empty key bytes, so an empty key must also pass this check.
 
 Each accepted change preserves the table invariant. Conversely, the [replacement proof](../specs/Increment.antt) shows that an enabled write which protects the existing occupant and produces a valid table satisfies the local checks. A later DELETE cannot mask an invalid intermediate APPEND. A voter rejecting a batch discards its tentative changes by reloading the accepted prefix.
+
+The [batch proof](../specs/Append.antt) starts with a sequence of legal mutations encoded independently of the reader. Given a valid owner and an in-range offset, the validator must accept the whole sequence if every record belongs to the shard, can be applied to its predecessor, protects live keys and leaves a valid table. The loop proves the next record can be decoded and the remainder still meets the same conditions. This covers empty batches too. The contract concerns validation in memory. A storage or network failure can still prevent acknowledgement.
 
 ## Capacity
 
@@ -33,11 +41,11 @@ The [open-addressing bounds without reordering](https://arxiv.org/abs/2501.02305
 
 ## Checking the implementation
 
-The [collision tests](../tests/test_filter.py) put 16 different keys with the same home bucket and control into one row. They also test an occupied zero control, movement during compaction, repeated restart and randomized churn. The [negative controls](../tests/challenge.py) change the extracted bits, alter SIMD lane selection, drop control writes, skip the shift on removal and corrupt equal-length overwrites. These exercise the proof obligations independently of the workload distributions.
+The [collision tests](../tests/test_filter.py) put 16 different keys with the same home bucket and control into one row. They also test raw zero normalization, expired identities amid several holes, minimum changes, movement during compaction, repeated restart and randomized churn. The [negative controls](../tests/challenge.py) change the extracted bits, alter SIMD lane selection, drop control writes, skip the shift on removal and corrupt equal-length overwrites. These exercise the proof obligations independently of the workload distributions.
 
 ## Checked comparison
 
-The [checked build at 7124c1c](https://github.com/mikolalysenko/ratdis/actions/runs/50499856018) used fewer server CPU nanoseconds per command than [a60d261](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714) in all 44 pairs. Wall-clock throughput improved in 32 of them. This compares two integrated builds. The newer build also includes routing and checksum changes.
+The [checked build at 7124c1c](https://github.com/mikolalysenko/ratdis/actions/runs/50499856018) used fewer server CPU nanoseconds per command than [a60d261](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714) in all 44 pairs. Wall-clock throughput improved in 32 of them. This compares two integrated builds. The newer build also includes routing and checksum changes. Both builds predate the folded fingerprint and per-bucket deadline bound.
 
 Each row links to the raw observations with executable digests. The first two columns of numbers give median main-thread CPU nanoseconds per command from Linux schedstat. The last two give median paired ratios and the range of the individual ratios. A ratio above 1 favors the newer build.
 

@@ -40,6 +40,8 @@ pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, adm
 pub mod Load
 pub mod Partition
 pub from Partition use edge, valid, covers
+pub mod Append
+pub from Append use Appendable
 pub mod Increment
 pub from Increment use Ready as ReplacementReady
 pub mod Replica
@@ -74,7 +76,7 @@ pub from Map use Unique, OnlyAt
 pub mod Mask
 pub from Mask use First
 pub mod Filter
-pub from Filter use Indexed, control_tag, fingerprint
+pub from Filter use Indexed, Tracked, control_tag, fingerprint
 pub mod Hash
 pub mod Checksum
 pub from Checksum use word as four_crc, word16, wide16, wide32, SplitWord
