@@ -2,7 +2,9 @@ import ctypes
 from dataclasses import replace
 from pathlib import Path
 import os
+import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -311,6 +313,55 @@ class StorageProtocol(unittest.TestCase):
             recovery = subprocess.run([*self.v.args(), "--recover"], capture_output=True, timeout=4)
             self.assertGreater(recovery.returncode, 0, recovery)
             self.assertEqual(self.replica.read_bytes(), original[:HEAD.size+n])
+
+    def test_losing_ack_keeps_the_durable_accept(self):
+        with self.v.running() as proc:
+            self.install()
+            # Open a real stream and establish that the server accepted it.
+            with socket.create_connection(("127.0.0.1", self.v.port), timeout=3) as s:
+                s.sendall(self.v.packet(INSPECT))
+                header = HEAD.unpack(s.recv(HEAD.size, socket.MSG_WAITALL))
+                self.assertEqual(header[5:10], (OK, 1, *self.base))
+                proc.send_signal(signal.SIGSTOP)
+                _, status = os.waitpid(proc.pid, os.WUNTRACED)
+                self.assertTrue(os.WIFSTOPPED(status))
+                try:
+                    # Queue the entire APPEND in the accepted socket, then
+                    # reset it before the voter can send its response.
+                    s.sendall(self.v.packet(APPEND, 1, self.base, self.value))
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    s.close()
+                finally:
+                    proc.send_signal(signal.SIGCONT)
+            until = time.monotonic() + 3
+            while self.v.ask(INSPECT)[2] != self.full:
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.01)
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], REFUSED)
+            self.assertEqual(self.v.ask(FETCH, 1, self.full)[-1], wal() + self.value)
+        with self.v.running():
+            self.assertEqual(self.v.ask(INSPECT)[2], self.full)
+            self.assertEqual(self.v.ask(FETCH, 1, self.full)[-1], wal() + self.value)
+
+    def test_failed_promise_write_cannot_issue_a_grant(self):
+        try:
+            ctypes.CDLL("libseccomp.so.2")
+        except OSError:
+            self.skipTest("requires libseccomp.so.2")
+        old = self.promise.read_bytes()
+        # Target the 60-byte metadata write, leaving the initial 76-byte
+        # replica copy, socket sends and directory setup untouched.
+        with self.v.running(preexec_fn=lambda: fail_syscall(b"write", equals=[(2, HEAD.size)])) as proc:
+            with self.assertRaises((EOFError, ConnectionError)):
+                self.v.ask(PREPARE, 1)
+            self.assertGreater(proc.wait(timeout=4), 0)
+        self.assertEqual(self.promise.read_bytes(), old)
+        self.check(False)
+        result = subprocess.run([*self.v.args(), "--recover"], capture_output=True, timeout=4)
+        self.assertEqual(result.returncode, 0, result)
+        with self.v.running():
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 0, (0, 0, 16)))
+            self.assertEqual(self.v.ask(PREPARE, 1)[:3], (OK, 1, (0, 0, 16)))
 
     def test_storage_failures_send_no_vote(self):
         try:

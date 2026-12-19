@@ -81,6 +81,8 @@ Moving the same two owners onto separate cores gave **1.73×** the colocated rat
 
 A [repeat on aee4c24](https://github.com/mikolalysenko/ratdis/actions/runs/50428816354) used AMD EPYC 9V74 on the same CPU layout and kernel. The [six trials](../bench/results/scale-batch.jsonl) gave medians of 5,546,278 on one owner, 5,756,492 on two sharing a CPU and 10,360,891 on separate cores. Spreading the pair gave 1.80× the colocated rate and 1.87× the single-owner rate.
 
+The [clean source-built run at a60d261](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714) repeated the same placement experiment on a Xeon Platinum 8573C with two physical cores and SMT. Across [six rotated trials](../bench/results/scale-a60d261.jsonl), the median rates were 5,458,806 commands/s for one Ratdis owner, 5,898,973 for two sharing a core and 11,773,816 for two on separate cores. The separate-core result was **1.996×** the colocated rate. The two clients shared the server cores' SMT siblings. This measures a balanced two-shard workload on one host with pre-routed requests. It provides no estimate for a hot shard or a network round trip to storage voters.
+
 ## Redis comparison environment
 
 * [Server source](https://github.com/mikolalysenko/ratdis/tree/e221e9d1b4d382cf323534ee2289d342e478be9f), [public proof build](https://github.com/mikolalysenko/ratdis/actions/runs/50407347757), [benchmark driver](https://github.com/mikolalysenko/ratdis/blob/fa288973233259fefaa39a4b95ceee3aad391437/bench/compare.py). The Rattle build used the upstream Bazel rules with O3 and whole-program optimization. Binary SHA-256 was `d2c5ffb28d64a17121dbf6c794d1c4508db315fbe94310edf9761205bfe4f04a`.

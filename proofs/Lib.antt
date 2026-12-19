@@ -1,6 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal
+from Rattle.ratdis.specs.Replica use Verified
+from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
+    vote-save-io-returns-then-write-ne60-goal, vote-save-io-swap-always-goal, vote-save-io-returns-goal,
+    voter-impl-Voter-append-io-record-answer-always-goal, voter-impl-Voter-append-io-returns-goal
+from Rattle.ratdis.specs.Vote use receipt, Permitted, Payload
+from Rattle.ratdis.specs.Promise use promise
+from Rattle.ratdis.specs.Transfer use Pushed
+from Rattle.ratdis.specs.Wire use packet
 from Rattle.ratdis.specs.Hash use crc_state, xmodem
 from Rattle.ratdis.specs.Checksum use word as crc_word
 from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checksum-four-returns-goal,
@@ -592,7 +601,7 @@ journal-impl-Journal-pack-loop-i-preserved _ known =
     let step = known.stage.ensures in
     let accepted = known.if-not-stage.is in
     let packed = push args.entries.now args.b cur.i e.value args.self.old cur.self known.borrow-stage.new
-        known.requires.ready e.is cur.invariant.1 step.offset step.clock
+        known.requires.ready e.is cur.invariant.1 step.offset step.clock step.target
         (grind only (step.encoded accepted, known.deref.ensures, known.deref-2.ensures, with_elements))
         (grind only (step.legal accepted, known.deref.ensures, known.deref-2.ensures, with_elements)) in
     let within = at_bound args.entries.now cur.i e.is in
@@ -1011,3 +1020,80 @@ resume-reuse-io-returns known =
                 inl empty ↦ inl (omega only (size, empty.if-end-old.is), grind only empty.io-is)
               | inr read ↦ inr (grind only (read.full.ensures.io, read.if-not-full.is, read.tail-is, read.io-is))
             ]) }
+
+pub vote-reply-io-returns {𝓁} : vote-reply-io-returns-goal {𝓁}
+vote-reply-io-returns known =
+    let a = known.args in
+    let exact_bytes : packet a.id known.new.result ≡ receipt a.id a.promise a.point =
+        grind only known.new.ensures.value in
+    record { plain = _; io = subst (λ bytes. Pushed a.peer bytes known.io.old known.transmit.io known.transmit.result)
+        exact_bytes known.transmit.ensures.io }
+
+pub vote-save-io-returns-then-write-ne60 {𝓁} : vote-save-io-returns-then-write-ne60-goal {𝓁}
+vote-save-io-returns-then-write-ne60 known =
+    let w = known.write.ensures.io in
+    let bytes : known.encode-packet.result ≡ promise known.args.id known.args.term =
+        grind only (known.empty.ensures.value, known.new.ensures.value, known.encode-packet.ensures.value) in
+    record { plain = _; io = inl (record {
+        call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+    }, grind only (w.1.0, known.if-write-ne60.is), refl) }
+
+pub vote-save-io-swap-always {𝓁} : vote-save-io-swap-always-goal {𝓁}
+vote-save-io-swap-always known =
+    let w = known.write.ensures.io in
+    let bytes : known.encode-packet.result ≡ promise known.args.id known.args.term =
+        grind only (known.empty.ensures.value, known.new.ensures.value, known.encode-packet.ensures.value) in
+    own_steps λ _ swap.
+        inr (known.write.io, record {
+            call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+        }, grind only (w.1.0, known.if-write-ne60.is), swap)
+
+pub vote-save-io-returns {𝓁} : vote-save-io-returns-goal {𝓁}
+vote-save-io-returns known =
+    let w = known.write.ensures.io in
+    let bytes : known.encode-packet.result ≡ promise known.args.id known.args.term =
+        grind only (known.empty.ensures.value, known.new.ensures.value, known.encode-packet.ensures.value) in
+    record { plain = _; io = inr (known.write.io, record {
+        call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+    }, grind only (w.1.0, known.if-write-ne60.is), known.swap.ensures.io) }
+
+pub voter-impl-Voter-append-io-record-answer-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    voter-impl-Voter-append-io-record-answer-always-goal {𝓁}
+voter-impl-Voter-append-io-record-answer-always _ known =
+    let a = known.args in
+    let fetched = known.not-then-not-is_empty in
+    let allowed : Permitted a.self.old a.request = grind (default_tactic) in
+    let payload : Payload a.peer a.request fetched.body known.io.old fetched.io = grind (default_tactic) in
+    own_steps λ _ writing. inr (allowed, fetched.body, fetched.io, payload, writing)
+
+pub voter-impl-Voter-append-io-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    voter-impl-Voter-append-io-returns-goal {𝓁}
+voter-impl-Voter-append-io-returns _ known =
+    let a = known.args in
+    let fetched = known.not-then-not-is_empty in
+    let allowed : Permitted a.self.old a.request = grind (default_tactic) in
+    let payload : Payload a.peer a.request fetched.body known.io.old fetched.io = grind (default_tactic) in
+    let checked = known.intact.ensures.applied
+        (grind only (known.is_none.ensures, known.if-is_none.is)) in
+    let final : start known.borrow-intact.new.buckets known.borrow-intact-2.new
+            ≡ start a.self.new.cache.buckets a.self.new.floor = grind only known.end-self in
+    let verified = subst (λ state. Verified a.self.old.id.count a.self.old.id.owner a.self.old.point.bytes
+        (start a.self.old.cache.buckets a.self.old.floor) fetched.body state) final checked.0 in
+    record { plain = grind (default_tactic); io = inr (allowed, fetched.body, fetched.io, payload,
+        verified, known.record-answer.ensures.io) }
+
+pub startup-tag-io-returns {𝓁} : startup-tag-io-returns-goal {𝓁}
+unfolding replicate
+startup-tag-io-returns known =
+    let got = known.pread64.ensures.io in
+    let bytes = known.borrow-pread64.new in
+    let payload = get_or got.0.call.received 0 [] in
+    let count : got.0.call.result ≡ pos 16 = grind only (got.1.0, known.if-pread64-ne16.is) in
+    let enough : 16 ≤ length payload = grind only (count, got.0.is_call.1) in
+    let size : length bytes ≡ 16 = grind only got.1.1.0.0 in
+    let exact : bytes ≡ payload = grind only (got.1.1.0.1, take_of_length-le bytes {i = length payload}
+        (omega only (enough, size))) in
+    record { plain = _; io = (record {
+        call = got.0.call; is_call = grind only got.0.is_call; is_next = got.0.is_next
+    }, λ ok. (count,
+        grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))) }

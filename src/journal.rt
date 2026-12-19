@@ -6,7 +6,8 @@ use crate::policy::{self, Extent};
 use crate::storage::Directory;
 use std::fs::File;
 use std::os::fd::AsRawFd;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
+use crate::startup::{self, Origin};
 use crate::frontier;
 
 pub const LIMIT: usize = 1 << 30;
@@ -17,6 +18,8 @@ ghost { from native.List use take, drop, get_elem? };
 
 pub struct Journal {
     file: File,
+    // Borrowed from file and updated with every generation swap.
+    fd: u32,
     synced: usize,
     pub floor: u64,
     pending: Vec<u8>,
@@ -192,12 +195,17 @@ fn vacuum(cache: &mut Cache, now: u64)
 
 impl Journal {
     #[unconfined]
-    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self>
+    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<(Self, Option<Origin>)>
         requires empty { specs.Empty cache.old.buckets }
         ensures valid {
             elim result [
-                Ok log ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
-                    × (log.pending ≡ []) × (init ≡ true → log.synced ≡ 16)
+                Ok pair ↦ let log = pair.0 in (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+                    × (log.pending ≡ []) × (log.leader ≡ None)
+                    × elim pair.1 [
+                        None ↦ (init ≡ true) × (log.synced ≡ 16) × (log.floor ≡ 0)
+                      | Some origin ↦ (init ≡ false) × (log.synced ≡ origin.end)
+                            × (log.floor ≡ origin.floor) × (16 ≤ origin.end) × (origin.end ≤ 1073741824)
+                    ]
               | Err _ ↦ ⊤
             ]
         }
@@ -211,18 +219,22 @@ impl Journal {
         let tag = signature(count, owner);
         let end;
         let floor;
+        let origin;
         // Creation is explicit and exclusive. A restart must never turn a
         // missing volume or a truncated signature into a new empty cache.
         if init {
             file.write_all(&tag)?;
             end = HEADER;
             floor = 0;
+            origin = None;
             frontier::stamp(&file, end)?;
             file.sync_all()?;
             dir.sync()?;
         } else {
-            end = frontier::read(&file, length)?;
-            floor = validate(&mut file, cache, 0, end, count, owner)?;
+            let verified = recover_file(&file, cache, 0, length, count, owner)?;
+            end = verified.end();
+            floor = verified.floor();
+            origin = Some(verified);
             if end < length {
                 if offline && !recover { return Err(io::Error::new(ErrorKind::InvalidData, "uncommitted journal tail")); }
                 let _ = writeln!(io::stderr(), "ratdis: discarding uncommitted journal tail at byte {end}");
@@ -234,8 +246,8 @@ impl Journal {
             file = frontier::renew(&dir, &mut file, 0, end, "ratdis.wal.next", "ratdis.wal")?;
             if recover { dir.clear_failure()?; }
         }
-        Ok(Self { file, floor, synced: end, pending: Vec::new(), dir, tag,
-            compact, threshold: compact, compactions: 0, leader: None })
+        Ok((Self { fd: file.as_raw_fd() as u32, file, floor, synced: end, pending: Vec::new(), dir, tag,
+            compact, threshold: compact, compactions: 0, leader: None }, origin))
     }
 
     // Offset, physical position, expiry (zero for DEL), two lengths, payload
@@ -251,6 +263,7 @@ impl Journal {
             ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615))
             × (deadline ≡ 0 → length value.now ≡ 0)
         }
+        ensures target { specs.SameTarget self.old self.new }
         ensures clock { self.new.floor ≡ self.old.floor }
         ensures offset { self.new.synced ≡ self.old.synced }
         ensures decision {
@@ -332,6 +345,7 @@ impl Journal {
         }
         ensures advance { result ≡ true → self.old.floor ≤ self.new.floor }
         ensures reached { result ≡ true → now ≤ self.new.floor }
+        ensures target { specs.SameTarget self.old self.new }
         ensures offset { self.old.synced ≡ self.new.synced }
         ensures unchanged {
             result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.floor ≡ self.old.floor)
@@ -356,7 +370,7 @@ impl Journal {
     pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u8, owner: u8, compact: usize, floor: u64) -> Self
         ensures boundary { length result.pending ≡ 0 }
     {
-        Self { file, floor, dir, tag: signature(count, owner), synced: leader.position().bytes,
+        Self { fd: file.as_raw_fd() as u32, file, floor, dir, tag: signature(count, owner), synced: leader.position().bytes,
             pending: Vec::new(), compact, threshold: compact, compactions: 0, leader: Some(leader) }
     }
 
@@ -531,6 +545,7 @@ impl Journal {
         }
         if self.leader.is_none() { frontier::stamp(&next, self.synced)?; }
         self.dir.replace(&next, stage, active)?;
+        self.fd = next.as_raw_fd() as u32;
         self.file = next;
         if let Some(leader) = &mut self.leader {
             leader.compact(&mut self.file, self.synced)?;
@@ -563,38 +578,87 @@ impl Journal {
         Some(self.synced + self.pending.len())
     }
 
+    #[never_panics]
     #[unconfined]
-    pub fn commit(&mut self, replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
-        requires { length replies.now ≤ length results.old }
+    fn copy_batch(fd: u32, batch: &[u8]) -> bool
+        requires space { length batch.now ≤ 772636 }
+        always io { specs.Own (specs.Write fd batch.now io.old) io.log }
+        ensures io { specs.Mirrored fd batch.now io.old io.new result }
+    {
+        if batch.is_empty() { return true; }
+        let n = std::os::linux::write(fd, batch);
+        if n < 0 || n as usize != batch.len() { return false; }
+        true
+    }
+
+    #[never_panics]
+    #[unconfined]
+    pub fn commit(&mut self, replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> bool
+        requires room { length replies.now ≤ length results.old }
         requires space { length self.old.pending ≤ 772636 }
         ensures settled {
-            elim result [
-                Ok _ ↦ (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
-                    × (length self.new.pending ≡ 0)
-                    × (self.new.synced ≡ self.old.synced + length self.old.pending)
-              | Err _ ↦ (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced)
-            ]
+            (result ≡ true → (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
+                × (length self.new.pending ≡ 0)
+                × (self.new.synced ≡ self.old.synced + length self.old.pending))
+            × (result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced))
         }
+        ensures descriptor { self.new.fd ≡ self.old.fd }
+        always io { specs.Own (specs.Deciding self.old replies.now io.old) io.log }
+        ensures io { specs.Decided self.old replies.now results.new io.old io.new result }
     {
-        let end = self.next_offset().ok_or(invalid())?;
+        let Some(end) = self.next_offset() else { return false; };
+        if self.leader.is_some() && !Self::copy_batch(self.fd, &self.pending) { return false; }
         if let Some(leader) = &mut self.leader {
-            // The local mirror is disposable. Every reply depends on a
-            // matching majority, even when the pending batch is empty.
-            self.file.write_all(&self.pending)?;
-            if !leader.barrier(self.synced, &self.pending, replies, results) {
-                return Err(crate::replication::unavailable());
-            }
-            leader.maintain(&mut self.file);
+            if !leader.barrier(self.synced, &self.pending, replies, results) { return false; }
         } else if self.pending.is_empty() {
             crate::delivery::readonly(&self.pending, replies, results);
-        } else {
-            frontier::extend(&self.dir, &self.file, end,
-                &self.pending, replies, results)?;
+        } else if !frontier::append(self.fd, end, &self.pending, replies, results) {
+            return false;
         }
         self.synced = end;
         self.pending.clear();
-        Ok(())
+        true
     }
+
+    // Never return a dependent response on a failed publication. The
+    // owner mirror has no authority. A local WAL requires explicit recovery.
+    #[unconfined]
+    pub fn failed(&self) -> io::Error {
+        if self.leader.is_some() { return crate::replication::unavailable(); }
+        self.dir.quarantine();
+        io::Error::new(ErrorKind::Other, "journal append or sync failed, check storage before --recover")
+    }
+
+    #[unconfined]
+    pub fn maintain(&mut self)
+        ensures boundary { self.new.pending ≡ self.old.pending }
+    {
+        if let Some(leader) = &mut self.leader { leader.maintain(&mut self.file); }
+    }
+}
+
+// A sealed origin binds the recovered clock and length to the same
+// successful boundary read. The table must also pass the global check.
+#[unconfined]
+pub fn recover_file(file: &File, cache: &mut Cache, base: usize, size: usize, count: u8, owner: u8)
+    -> io::Result<Origin>
+    requires empty { specs.Empty cache.old.buckets }
+    ensures valid {
+        elim result [
+            Ok src ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+                × (16 ≤ src.end) × (src.end ≤ size) × (size ≤ 1073741824)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if base > 60 { return Err(invalid()); }
+    let mut scratch = vec![0u8; 65536];
+    let origin = startup::open(file.as_raw_fd() as u32, cache, &mut scratch, base, size, count, owner)
+        .ok_or(invalid())?;
+    if !cache.valid() {
+        return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
+    }
+    Ok(origin)
 }
 
 #[unconfined]
@@ -608,11 +672,8 @@ pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, cou
     }
 {
     if base > 60 || end < HEADER || end > LIMIT { return Err(invalid()); }
-    let mut actual = [0u8; HEADER];
-    file.read_exact(&mut actual)?;
-    if actual != signature(count, owner) { return Err(invalid()); }
     let mut scratch = vec![0u8; 65536];
-    let floor = replay(file.as_raw_fd() as u32, cache, &mut scratch, base, end, count, owner)
+    let floor = startup::scan(file.as_raw_fd() as u32, cache, &mut scratch, base, end, count, owner)
         .ok_or(invalid())?;
     if !cache.valid() {
         return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
@@ -622,7 +683,7 @@ pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, cou
 
 #[never_panics]
 #[unconfined]
-fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
+pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
     end: usize, count: u8, owner: u8) -> Option<u64>
     requires { (base ≤ 60) × (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
     always io { specs.Own (specs.Asked fd base end) io.log }
@@ -838,13 +899,10 @@ fn accept(cache: &mut Cache, floor: &mut u64, x: &Change<'_>) -> bool
 #[total]
 pub fn intact(cache: &mut Cache, floor: &mut u64, at: usize, bytes: &[u8], count: u8, owner: u8) -> Option<()>
     ensures applied {
-        elim result [
-            Some _ ↦ specs.Verified count owner at (specs.start cache.old.buckets floor.old)
-                    bytes.now (specs.start cache.new.buckets floor.new)
-                × (length cache.new.buckets ≡ length cache.old.buckets)
-                × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
-          | None ↦ ⊤
-        ]
+        result ≢ None → specs.Verified count owner at (specs.start cache.old.buckets floor.old)
+                bytes.now (specs.start cache.new.buckets floor.new)
+            × (length cache.new.buckets ≡ length cache.old.buckets)
+            × (specs.Sound cache.old.buckets → specs.Sound cache.new.buckets)
     }
 {
     if at < HEADER || bytes.len() > LIMIT || at > LIMIT - bytes.len() { return None; }
