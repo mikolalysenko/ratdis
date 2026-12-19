@@ -70,6 +70,86 @@ compares the replies and full on-disk journals of persistent operations
 across three owners, including bucket exhaustion, a shuffled execution
 and an omitted owner.
 
+## Moving a fixed owner
+
+Choose enough logical owners up front to distribute future load. Several
+can run on one machine today. Moving an intact owner to a new machine
+keeps every slot, hash tag, advertised IPv4 address and port in place.
+Only that owner's range needs a maintenance window if the others have
+independent resources. Lost connections and unanswered writes still
+require [client recovery](operations.md#choosing-retry-and-recovery-policies).
+A change of owner count requires a different procedure below.
+
+### Sizing a move
+
+[Placement.antt](../specs/Placement.antt) assigns each owner to one
+of M machines or CPUs. The machine demand is the sum of all owner
+demands on it. Total demand stays W. The largest machine demand is
+at least the largest owner demand and at least W / M. Losing one
+machine removes exactly its demand when the others keep serving.
+
+Suppose one queue of cost C moves from machine A to a distinct machine B.
+The theorem `plan` gives an exact test for a common post-move budget L
+using **pre-move** loads.
+
+* A has demand at most L + C.
+* B has demand at most L − C, so C alone must fit in L.
+* Every other machine already fits in L.
+
+These conditions are necessary and sufficient. Moving a queue onto an
+idle machine cannot increase peak demand. For example, with one unit of
+work per slot, moving owners 0, 2, 4 and 6 of seven from one CPU to an
+idle CPU changes the loads from 16,384 and 0 to 7,023 and 9,361. Measure
+actual work per queue when choosing a placement. Shared storage, network
+limits, process overhead and uneven per-key cost can dominate wall time.
+
+### Fencing and restart
+
+Use this procedure only for a standalone journal. The
+[replicated profile](replication.md) requires its own election and
+read barrier. Use a trusted network and a stable service address per
+range. The directory lock protects cooperating processes using the same
+directory. Two copies of an intact journal could serve the same range.
+The header does not grant exclusive ownership.
+
+1. Disable automatic starts at both locations. Drain the affected
+   endpoint, stop its owner with SIGTERM and wait for exit. Fence the
+   old location so it cannot run the service, route the address or
+   write the volume. If you cannot establish exclusive control, keep
+   the endpoint offline.
+2. Transfer exclusive access to the original intact local volume.
+   Preserve the entire private directory and extended attributes,
+   including `user.ratdis.frontier`. Check the mount, clock, free
+   space and [storage assumptions](storage.md). Never use `--init`.
+3. With the endpoint still isolated, run `--check` on the new host
+   with the same `--cluster BASE COUNT`, `--port BASE_PLUS_INDEX`,
+   ordered `--advertise` list and the correct `--dir`. Reopen with the
+   same identity after removing `--check`. Use `--compact-at-mib 0`
+   for a byte-for-byte prefix comparison in this exercise. Budget for
+   growth while compaction is disabled.
+4. Check discovery, values, absolute deadlines and a fresh durable
+   write before enabling routing and supervision at the new location.
+   On failure preserve the latest volume and follow
+   [offline recovery](storage.md#restart-and-operator-actions). Never
+   fall back to an earlier image after writes may have resumed.
+
+[Relocate.antt](../specs/Relocate.antt) separates three claims. `pause`
+drops the stopped owner's queue. For any state left there, every
+surviving queue can keep its exact order and replies with its given
+inputs. `restored` gives the same table including deadlines, clock floor,
+synchronized length and signature across a successful replay. `resumed`
+connects new publications to that same committed prefix under the
+new descriptor until the next journal replacement.
+
+The replay premises include a sound source table, clean standalone
+journals, unchanged topology, a matching commit marker and header,
+the same synchronized record bytes and consistent reads from them.
+A replacement inode and new descriptors are allowed. The proofs assume
+exclusive transfer and successful storage operations. They do not
+establish external fencing, volume freshness, network reachability or
+recovery time. The [local exercise](../bench/README.md#relocating-intact-owners)
+checks both orderly stops and process kills.
+
 ## Changing a static layout
 
 If the new owner count is at least the old count, each new range

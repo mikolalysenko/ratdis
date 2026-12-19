@@ -1,0 +1,129 @@
+-- Relocation retains the logical owner, configuration and committed
+-- standalone volume. The old process must be fenced externally before
+-- another process can acquire the volume. There is no lease protocol here.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use journal-Journal, startup-Origin
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Parallel use World, Access, Step, owner, work, Execution, queues, retained_work, durable
+from Rattle.ratdis.specs.Interleave use keep, queue, retained, put, Serial
+from Rattle.ratdis.specs.Load use Work, serial, handled, demand
+from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Transition use Table, start
+from Rattle.ratdis.specs.Bridge use Stored, end, restart
+from Rattle.ratdis.specs.Continuity use Extension
+from Rattle.ratdis.specs.Read use Consistent
+from Rattle.ratdis.specs.Startup use Opened, Signature, same_signature
+from Rattle.ratdis.specs.Boundary use Marker, recognized
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from RattleGenerated.Prelude use Some, None
+from native.Bool use eqb
+from native.List use drop, take, length, get_or
+from std.Bool use Bool, not
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Path use ◌≡◌, refl, subst, sym
+from std.Logic use inl, inr, ◌≢◌
+
+abbrev pub away : ℕ → ℕ → Bool
+away i j = not (eqb j i)
+
+cost : (xs : List Work) (i : ℕ) →
+    handled xs (away i) + demand xs i ≡ serial xs
+cost [] i = refl
+cost (x ∷ xs) i = grind only (cost xs i)
+
+-- During the stop, even a failed startup may leave an arbitrary state
+-- at i. Its queue is empty and every other local history can proceed.
+pub pause : (n i : ℕ) (s : World) (xs : List Access) (t : World) → Execution n s xs t →
+    let ys = keep owner (away i) xs in
+    (queue owner ys i ≡ [])
+    × ((j : ℕ) → j ≢ i → queue owner ys j ≡ queue owner xs j)
+    × (serial (work ys) + demand (work xs) i ≡ serial (work xs))
+    × ((r : command-Store) → Execution n (put s i r) ys (put t i r))
+pause n i s xs t trace =
+    let ys = keep owner (away i) xs in
+    let prior = (queues n s xs t).0 trace in
+    let kept = retained owner (away i) xs in
+    (grind only (kept i), λ j other. grind only (other, kept j),
+        grind only (retained_work (away i) xs, cost (work xs) i),
+        λ r. (queues n (put s i r) ys (put t i r)).1 (λ j.
+            elim (same_or_not i j) [
+                inl same ↦
+                    let empty : queue owner ys j ≡ [] = grind only (same, kept j) in
+                    let idle : Serial (Step n) (put s i r j) [] (put t i r j) = grind only same in
+                    subst (λ zs. Serial (Step n) (put s i r j) zs (put t i r j)) (sym empty) idle
+              | inr other ↦ grind only (other, kept j, prior j)
+            ]))
+
+-- Reopening may replace the inode and use new descriptors. Bind the
+-- actual replay to the old committed bytes and the observed boundary.
+-- The old journal has no uncommitted bytes. A new journal starts clean.
+pub record Transfer (n i : ℕ) (initial : Table) (stable : List ℕ) (a b : command-Store) : Type 0 where
+    pub count : a.topology.count ≡ n
+    pub index : a.topology.owner ≡ i
+    pub fixed : b.topology ≡ a.topology
+    pub sound : Sound a.cache.buckets
+    pub old_log : journal-Journal
+    pub new_log : journal-Journal
+    pub source : a.journal ≡ Some old_log
+    pub target : b.journal ≡ Some new_log
+    pub standalone : (old_log.leader ≡ None) × (new_log.leader ≡ None)
+    pub clean : (old_log.pending ≡ []) × (new_log.pending ≡ [])
+    pub saved : Stored initial stable a.cache.buckets old_log
+    pub disk : List ℕ
+    pub bound : old_log.synced ≤ length disk
+    pub header : take 16 disk ≡ old_log.tag
+    pub identity : Signature n i old_log.tag × Signature n i new_log.tag
+    pub prefix : drop 16 (take old_log.synced disk) ≡ stable
+    pub fd : ℕ
+    pub before : List Exchange
+    pub after : List Exchange
+    pub origin : startup-Origin
+    pub opened : Opened fd 0 (length disk) n i initial b.cache.buckets before after (Some origin)
+    pub marker : Marker old_log.synced (get_or opened.1.0.call.received 0 [])
+    pub reads : Consistent fd 0 (length opened.2.0) disk after
+    pub offset : new_log.synced ≡ origin.end
+    pub floor : new_log.floor ≡ origin.floor
+
+pub restored : (n i : ℕ) (initial : Table) (stable : List ℕ) (a b : command-Store)
+    (h : Transfer n i initial stable a b) →
+    (b.cache.buckets ≡ a.cache.buckets) × (h.new_log.floor ≡ h.old_log.floor)
+    × (h.new_log.synced ≡ h.old_log.synced) × (h.new_log.tag ≡ take 16 h.disk)
+    × Stored initial stable b.cache.buckets h.new_log × Sound b.cache.buckets
+restored n i initial stable a b h =
+    let j = h.old_log in
+    let k = h.new_log in
+    let inspected = h.opened.1 in
+    let ok = inspected.2 h.origin.end refl in
+    let marker = recognized j.synced (length h.disk) _ h.marker h.bound ok.3 in
+    let same : h.origin.end ≡ j.synced = grind only (inspected.1 ok.0, marker) in
+    let cut : end j ≡ j.synced = grind only h.clean.0 in
+    let scan = h.opened.2 in
+    let image = restart initial stable a.cache.buckets j h.fd 0 (length scan.0) h.disk h.after
+        (start b.cache.buckets h.origin.floor) h.saved
+        (omega only (cut, h.bound)) (grind only (cut, h.prefix, h.clean.0, append-nil stable))
+        h.reads (grind only (cut, same, scan.3)) in
+    let values : b.cache.buckets ≡ a.cache.buckets = grind only image in
+    let time : k.floor ≡ j.floor = grind only (image, h.floor) in
+    let synced : k.synced ≡ j.synced = grind only (same, h.offset) in
+    (values, time, synced,
+        grind only (h.header, same_signature n i j.tag k.tag h.identity.0 h.identity.1),
+        record {
+            offset = grind only (synced, h.saved.offset);
+            witness = grind only (values, time, h.clean, h.saved.witness)
+        }, grind only (values, h.sound))
+
+-- A new descriptor starts its own trace. Every later publication
+-- extends the same durable prefix, retaining this owner's identity.
+pub resumed : (n i : ℕ) (initial : Table) (stable : List ℕ) (old : command-Store)
+    (s : World) (xs : List Access) (t : World)
+    (h : Transfer n i initial stable old (s i)) → Execution n s xs t →
+    (k : journal-Journal) × ((t i).journal ≡ Some k)
+    × (e : Extension (s i).topology (s i).cache.buckets (t i).cache.buckets h.new_log k)
+    × Stored initial (stable ++ e.published) (t i).cache.buckets k × (k.tag ≡ h.old_log.tag)
+resumed n i initial stable old s xs t h trace =
+    let recovered = restored n i initial stable old (s i) h in
+    let next = durable n s xs t i h.new_log initial stable trace
+        (grind only (h.fixed, h.count)) (grind only (h.fixed, h.index))
+        h.target recovered.5 recovered.4 in
+    (next.0, next.1, next.2, next.3, grind only (next.2.target.3, recovered.3, h.header))

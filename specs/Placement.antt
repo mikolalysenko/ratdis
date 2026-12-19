@@ -1,0 +1,90 @@
+-- Keep the Redis ranges fixed while changing which machine executes
+-- each owner's serial queue. A label here denotes one scheduling domain
+-- with a common budget, for example one CPU. Routing still uses owner.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.specs.Load use Work, Routed, sum, serial, demand, peak,
+    charge, budget, empty, below_peak, fits, handled
+from native.Bool use eqb
+from std.Bool use not, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌, refl
+
+abbrev pub Sites : ℕ → ℕ → (ℕ → ℕ) → Type 0
+Sites n m p = (i : ℕ) → i < n → p i < m
+
+-- A relabelled trace is used only for accounting. It does not supply
+-- logical owner indices to the dispatcher or to the storage protocol.
+abbrev pub assigned : (ℕ → ℕ) → List Work → List Work
+assigned _ [] = []
+assigned p (x ∷ xs) =
+    record { key = x.key; slot = x.slot; owner = p x.owner; cost = x.cost } ∷ assigned p xs
+
+pub total : (n m : ℕ) (p : ℕ → ℕ) (xs : List Work) → Sites n m p → Routed n xs →
+    sum (assigned p xs) m ≡ serial xs
+total n m p [] placed _ = empty m
+total n m p (x ∷ xs) placed routed =
+    let y : Work = record { key = x.key; slot = x.slot; owner = p x.owner; cost = x.cost } in
+    grind only (placed x.owner routed.0.1, charge y (assigned p xs) m, total n m p xs placed routed.1)
+
+pub includes : (p : ℕ → ℕ) (xs : List Work) (i : ℕ) →
+    demand xs i ≤ demand (assigned p xs) (p i)
+includes p [] i = omega
+includes p (x ∷ xs) i = grind only (includes p xs i)
+
+pub bounds : (n m : ℕ) (p : ℕ → ℕ) (xs : List Work) → Sites n m p → Routed n xs →
+    (peak xs n ≤ peak (assigned p xs) m) × (serial xs ≤ m * peak (assigned p xs) m)
+bounds n m p xs placed routed =
+    let jobs = assigned p xs in
+    (fits xs n (peak jobs m) (λ i h.
+        omega only (includes p xs i, below_peak jobs m (p i) (placed i h))),
+        omega only (total n m p xs placed routed, budget jobs m (peak jobs m) (below_peak jobs m)))
+
+pub unavailable : (p : ℕ → ℕ) (xs : List Work) (machine : ℕ) →
+    serial xs ≡ handled xs (λ i. not (eqb (p i) machine)) + demand (assigned p xs) machine
+unavailable p [] machine = refl
+unavailable p (x ∷ xs) machine = grind only (unavailable p xs machine)
+
+abbrev pub Move : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → Type 0
+Move p q i = (p i ≢ q i) × ((j : ℕ) → j ≢ i → p j ≡ q j)
+
+-- Add the arriving queue on the left and the departing one on the
+-- right. The equality handles all machines, including empty ones.
+pub shift : (p q : ℕ → ℕ) (i : ℕ) (xs : List Work) (machine : ℕ) → Move p q i →
+    demand (assigned p xs) machine + cond (eqb (q i) machine) (demand xs i) 0
+    ≡ demand (assigned q xs) machine + cond (eqb (p i) machine) (demand xs i) 0
+shift p q i [] machine move = grind
+shift p q i (x ∷ xs) machine move =
+    grind only (move.1 x.owner, shift p q i xs machine move)
+
+abbrev pub Capacity : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → ℕ → List Work → Type 0
+Capacity p q i m limit xs =
+    let jobs = assigned p xs in
+    (demand jobs (p i) ≤ limit + demand xs i)
+    × (demand jobs (q i) + demand xs i ≤ limit)
+    × ((j : ℕ) → j < m → j ≢ p i → j ≢ q i → demand jobs j ≤ limit)
+
+-- Test a proposed move against the old machine loads. No balancing or
+-- equal-cost hypothesis is needed, even for a queue with zero work.
+pub plan : (p q : ℕ → ℕ) (i m limit : ℕ) (xs : List Work) →
+    Move p q i → p i < m → q i < m →
+    (Capacity p q i m limit xs → peak (assigned q xs) m ≤ limit)
+    × (peak (assigned q xs) m ≤ limit → Capacity p q i m limit xs)
+plan p q i m limit xs move source destination =
+    let final = assigned q xs in
+    (λ enough. fits final m limit (λ j bound.
+        grind only (move.0, shift p q i xs j move, enough.0, enough.1, enough.2 j bound)),
+        λ fits_all. (
+            grind only (move.0, shift p q i xs (p i) move, below_peak final m (p i) source, fits_all),
+            grind only (move.0, shift p q i xs (q i) move, below_peak final m (q i) destination, fits_all),
+            λ j bound left right. grind only (left, right, shift p q i xs j move,
+                below_peak final m j bound, fits_all)))
+
+pub to_idle : (p q : ℕ → ℕ) (i m : ℕ) (xs : List Work) →
+    Move p q i → p i < m → q i < m → demand (assigned p xs) (q i) ≡ 0 →
+    peak (assigned q xs) m ≤ peak (assigned p xs) m
+to_idle p q i m xs move source destination idle =
+    let jobs = assigned p xs in
+    let bound = below_peak jobs m (p i) source in
+    (plan p q i m (peak jobs m) xs move source destination).0
+        (omega only bound, omega only (idle, includes p xs i, bound), λ j h _ _. below_peak jobs m j h)

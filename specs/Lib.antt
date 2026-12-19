@@ -62,6 +62,8 @@ pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
 pub mod Load
+pub mod Placement
+pub mod Relocate
 pub mod Partition
 pub from Partition use edge, valid, covers
 pub mod Append

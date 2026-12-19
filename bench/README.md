@@ -125,6 +125,36 @@ guided the choice of cap and do not establish end-to-end speedups.
 The comparison used optimized development builds, depths 1 and 4,
 `--mib 32 --readers 1 4 --probes 192 --peers 0`.
 
+### Relocating intact owners
+
+```sh
+python3 bench/relocate.py bazel-bin/ratdis --owners 7
+```
+
+This Linux exercise starts every owner on the first of two permitted
+CPUs. Use `--cpus` to choose two or more distinct CPUs. All owners
+use private temporary directories on a local filesystem supporting
+[the journal operations](../docs/storage.md). The driver loads one
+binary key per slot plus an expiring key per owner. It redistributes
+owners round-robin, keeping each owner's address, port and journal.
+A directory rename under an exclusive lock models a volume transfer.
+The driver waits for each old process to exit and never creates a
+second copy. A real transfer requires [external fencing](../docs/scaling.md#fencing-and-restart).
+
+The driver alternates SIGTERM and SIGKILL after an incomplete request.
+Every surviving connection checks its ID, a local key and a redirect
+to the affected owner. It commits a change with `KEEPTTL` while the
+volume is locked. The driver checks refusal of competing opens, the
+missing old path and a wrong owner identity. Each restart must recover
+the exact prefix, marker, value and deadline. A fresh write must extend
+that prefix and preserve the deadline. The final pass checks all 16,384
+slots and every advertised range. Automatic compaction is disabled.
+
+`stop_to_ready_ms` includes lock acquisition, negative probes, a survivor
+write round, an offline check and startup. `slots_by_cpu` counts slots
+assigned to each CPU. These observations exercise local restart and
+placement. They cannot predict cross-host transfer time or throughput.
+
 ### Durable expansion and partial outages
 
 To test many live owners with a single driver, use a local volume
