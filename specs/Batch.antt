@@ -1,21 +1,57 @@
 -- Linux epoll returns packed 12-byte records, unpacked by Multiplex.antt. A merge may introduce only
 -- client tokens, never a listener or signal, and never a second visit.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
-from native.List use get_elem?, length
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌, ◌/◌, ◌%◌, ◌^◌, bit_or, bit_and
+from native.List use get_elem?, length, get_or, set, replicate, get_or-replicate, get_or-set_same, get_or-set-ne
 from std.List use List
-from std.Bool use Bool, true
+from std.Bool use Bool, true, false
 from std.Path use ◌≡◌
 from std.Logic use ◌≢◌
 from RattleGenerated.Prelude use Some
+from native.Bits use test_bit, zero-test_bit, test_bit-two-pow, test_bit-bit_or, two-pow-lt-two-pow, two-pow-pos, bit_and-two-pow
 
 abbrev pub Absent : List ℕ → ℕ → ℕ → Type 0
 Absent events n token = (i : ℕ) → i < n → get_elem? events i ≢ Some token
 
-abbrev pub Seen : List ℕ → ℕ → List Bool → Type 0
+-- Each token has one word and one bit. Setting a bit leaves even
+-- the other tokens in that word unchanged.
+unfoldable pub flagged : List ℕ → ℕ → Bool
+flagged words token = test_bit (get_or words (token / 64) 0) (token % 64)
+
+pub fresh_flags : (token : ℕ) → token < 16384 → flagged (replicate 256 0) token ≡ false
+unfolding flagged
+fresh_flags token inside =
+    grind only (get_or-replicate {A = ℕ} 0 0 {i = token / 64} 256 (omega only inside), zero-test_bit (token % 64))
+
+pub set_flag : (words : List ℕ) (token mask : ℕ) →
+    length words ≡ 256 → token < 16384 → mask ≡ (1 * 2 ^ (token % 64)) % (2 ^ 64) →
+    let after = set words (token / 64) (bit_or (get_or words (token / 64) 0) mask) in
+    (flagged after token ≡ true) × ((j : ℕ) → j ≢ token → flagged after j ≡ flagged words j)
+unfolding flagged
+set_flag words token mask len inside shifted =
+    let n = token / 64 in
+    let bit = token % 64 in
+    let value = get_or words n 0 in
+    let exact : mask ≡ 2 ^ bit = omega only (shifted, two-pow-lt-two-pow bit 64 (omega)) in
+    let write = get_or-set_same words n (bit_or value mask) 0 (omega only (len, inside)) in
+    (grind only (write, exact, test_bit-two-pow bit bit, test_bit-bit_or value mask bit),
+        λ j diff. grind only (write, exact, get_or-set-ne, test_bit-two-pow bit (j % 64),
+            test_bit-bit_or value mask (j % 64), diff))
+
+pub test_flag : (words : List ℕ) (token mask : ℕ) →
+    mask ≡ (1 * 2 ^ (token % 64)) % (2 ^ 64) →
+    (bit_and (get_or words (token / 64) 0) mask ≡ 0 → flagged words token ≡ false)
+    × (bit_and (get_or words (token / 64) 0) mask ≢ 0 → flagged words token ≡ true)
+unfolding flagged
+test_flag words token mask shifted =
+    let bit = token % 64 in
+    let exact : mask ≡ 2 ^ bit = omega only (shifted, two-pow-lt-two-pow bit 64 (omega)) in
+    grind only (exact, bit_and-two-pow bit (get_or words (token / 64) 0), two-pow-pos bit)
+
+abbrev pub Seen : List ℕ → ℕ → List ℕ → Type 0
 Seen events n seen =
     ((i token : ℕ) → i < n → token < 16384 →
-        get_elem? events i ≡ Some token → get_elem? seen token ≡ Some true)
-    × ((token : ℕ) → token < 16384 → Absent events n token → get_elem? seen token ≢ Some true)
+        get_elem? events i ≡ Some token → flagged seen token ≡ true)
+    × ((token : ℕ) → token < 16384 → Absent events n token → flagged seen token ≢ true)
 
 abbrev pub Extended : List ℕ → ℕ → List ℕ → ℕ → Type 0
 Extended initial n events k =

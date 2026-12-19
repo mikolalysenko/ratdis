@@ -1,6 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.specs.Batch use fresh_flags, test_flag, set_flag
+from Rattle.ratdis.crate.needs use net-absent-returns-goal, net-mark-returns-goal
 from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
 from Rattle.ratdis.specs.Multiplex use Register
 from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag
@@ -1465,6 +1467,24 @@ net-turn-io-flush-ok-always _ known =
     own_steps λ log flushing. inr (s, done.ensures.io,
         subst (λ mapping. Flushing s.store.journal s.peers mapping s.events s.actions s.n s.log log)
             slots flushing)
+
+pub ruleset net-merge-default_tactic = (default_tactic, fresh_flags)
+
+pub net-mark-returns {𝓁} : net-mark-returns-goal {𝓁}
+net-mark-returns known =
+    let seen = known.args.seen.old in
+    let token = known.args.token in
+    grind only (set_flag seen token known.mask.result known.ranges.seen-length known.requires known.mask.is,
+        get_elem?-eq-get_or seen 0 {n = token / 64} (omega only (known.ranges.seen-length, known.requires)),
+        known.element-seen.is, known.end-seen)
+
+pub net-absent-returns {𝓁} : net-absent-returns-goal {𝓁}
+net-absent-returns known =
+    let seen = known.args.seen.now in
+    let token = known.args.token in
+    grind only (test_flag seen token known.mask.result known.mask.is,
+        get_elem?-eq-get_or seen 0 {n = token / 64} (omega only (known.ranges.seen-length, known.requires)),
+        known.element-seen.is)
 
 pub net-gather-io-extend-n-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-gather-io-extend-n-always-goal {𝓁}
