@@ -1,0 +1,146 @@
+-- The public operation is atomic even at the last byte of the journal.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use journal-Journal, cache-Entry, kv-Action
+from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.ratdis.specs.Recovery use Mutation, encoded, width
+from Rattle.ratdis.specs.Codec use Legal
+from Rattle.ratdis.specs.Map use Unique, OnlyAt
+from Rattle.ratdis.specs.Transition use clear, put, Table
+from Rattle.ratdis.specs.Hash use bucket
+from native.Bool use ltb, leb, eqb
+from native.List use set, length, get_or, get_elem?
+from RattleGenerated.Prelude use Some, None, Option
+from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub stamp : ℕ → Mutation
+stamp now = record { cell = 65536; key = []; value = []; deadline = now }
+
+abbrev pub room : journal-Journal → ℕ → Bool → Mutation → Bool
+room j when write r =
+    let at = j.synced + length j.pending in
+    let clock = cond (ltb j.floor when) 28 0 in
+    let full = clock + cond write (width r) 0 in
+    eqb full 0 || (leb 16 at && leb (at + full) 1073741824)
+
+abbrev pub can_save : Option journal-Journal → ℕ → Bool → Mutation → Bool
+can_save log when write r =
+    elim log [ None ↦ true | Some j ↦ room j when write r ]
+
+-- Exact physical delta and no partial record on refusal.
+abbrev pub Saved : Option journal-Journal → Option journal-Journal → ℕ → Bool → Mutation → Bool → Type 0
+Saved before after when write r ok =
+    (ok ≡ can_save before when write r)
+    × elim before [
+        None ↦ after ≡ None
+      | Some j ↦ elim after [
+            None ↦ ⊥
+          | Some k ↦
+              let at = j.synced + length j.pending in
+              let tick = ok && ltb j.floor when in
+              let staged = cond tick (j.pending ++ encoded at (stamp when)) j.pending in
+              (k.synced ≡ j.synced)
+              × (k.floor ≡ cond tick when j.floor)
+              × (k.pending ≡ cond (ok && write) (staged ++ encoded (j.synced + length staged) r) staged)
+        ]
+    ]
+
+abbrev pub bulk : List ℕ → List ℕ
+bulk payload = [ 36 ] ++ of_natural (length payload) ++ [ 13, 10 ] ++ payload ++ [ 13, 10 ]
+
+abbrev pub same_key : List ℕ → List ℕ → Bool
+same_key = list_eq (λ a b. is_eq (nat_cmp a b))
+
+abbrev pub Choice : List cache-Entry → List ℕ → (now i : ℕ) → Bool → Type 0
+Choice entries key now i hit =
+    (i ≤ length entries) × (i ≤ 16)
+    × (hit ≡ true → i < 16 × (e : cache-Entry) × (get_elem? entries i ≡ Some e)
+        × (e.key ≡ key) × (now < e.deadline))
+    × (hit ≡ false → (j : ℕ) (e : cache-Entry) → j < 16 → get_elem? entries j ≡ Some e →
+        now < e.deadline → e.key ≢ key)
+    × (i ≡ 16 → (j : ℕ) (e : cache-Entry) → j < 16 → get_elem? entries j ≡ Some e → now < e.deadline)
+    × (hit ≡ false → i < 16 → (e : cache-Entry) → get_elem? entries i ≡ Some e → e.deadline ≤ now)
+    × (length entries ≤ 16 → Unique entries 0 → OnlyAt entries key 0 i)
+
+abbrev pub Suitable : kv-Action → ℕ → Type 0
+Suitable q now =
+    (length q.key.now ≤ 512) × (length q.value.now ≤ 4096)
+    × (now ≤ 9223372036854775807)
+    × ((q.deadline ≡ 0) ⊎ (now < q.deadline))
+    × ((q.deadline ≤ 9223372036854775807) ⊎ (q.deadline ≡ 18446744073709551615))
+    × (q.deadline ≡ 0 → q.value.now ≡ [])
+    × (q.delete ≡ true → q.deadline ≡ 0)
+
+abbrev pub at_index : List cache-Entry → ℕ → cache-Entry
+at_index es i = get_or es i record { key = []; value = []; deadline = 0 }
+
+abbrev pub writing : kv-Action → Bool → Bool
+writing q hit = ltb 0 q.deadline || (q.delete && hit)
+
+abbrev pub full : kv-Action → ℕ → Bool
+full q i = ltb 0 q.deadline && eqb i 16
+
+abbrev pub change : kv-Action → ℕ → ℕ → Mutation
+change q b i = record { cell = b * 16 + i; key = q.key.now; value = q.value.now; deadline = q.deadline }
+
+abbrev pub moment : List cache-Entry → ℕ → Bool → kv-Action → ℕ → ℕ → ℕ
+moment es i hit q now floor =
+    let old = at_index es i in
+    let ttl = ltb 0 q.deadline && ltb q.deadline 18446744073709551615 in
+    let stale = not hit && ltb i (length es) && ltb floor old.deadline
+        && (ltb 0 q.deadline || same_key old.key q.key.now) in
+    cond (ttl || stale) now 0
+
+abbrev pub tick : List cache-Entry → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → ℕ
+tick es i hit q now log = elim log [ None ↦ 0 | Some j ↦ moment es i hit q now j.floor ]
+
+abbrev pub allowed : List cache-Entry → ℕ → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → Bool
+allowed es b i hit q now log =
+    can_save log (tick es i hit q now log) (writing q hit) (change q b i)
+
+abbrev pub ActionLog : List cache-Entry → ℕ → ℕ → Bool → kv-Action → ℕ →
+    Option journal-Journal → Option journal-Journal → Type 0
+ActionLog es b i hit q now before after =
+    cond (full q i) (after ≡ before)
+        (Saved before after (tick es i hit q now before) (writing q hit)
+            (change q b i) (allowed es b i hit q now before))
+
+abbrev pub changed : List cache-Entry → ℕ → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → List cache-Entry
+changed es b i hit q now log =
+    cond (full q i) es
+        (cond (allowed es b i hit q now log)
+            (cond (ltb 0 q.deadline) (put es i q.key.now q.value.now q.deadline)
+                (cond (q.delete && hit) (clear es i) es))
+            es)
+
+abbrev pub Answer : List cache-Entry → ℕ → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → List ℕ
+Answer es b i hit q now log =
+    cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+        (cond (allowed es b i hit q now log)
+            (cond (ltb 0 q.deadline) [ 43, 79, 75, 13, 10 ]
+                (cond q.delete (cond hit [ 58, 49, 13, 10 ] [ 58, 48, 13, 10 ])
+                    (cond hit (bulk (at_index es i).value) [ 36, 45, 49, 13, 10 ])))
+            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+
+abbrev pub Empty : Table → Type 0
+Empty table = (length table ≡ 4096) × ((j : ℕ) (es : List cache-Entry) →
+    get_elem? table j ≡ Some es → length es ≡ 0)
+
+abbrev pub Sound : Table → Type 0
+Sound table = (j : ℕ) (es : List cache-Entry) → get_elem? table j ≡ Some es →
+    (length es ≤ 16) × Unique es 0
+
+-- A successful dispatch chooses exactly one bucket. Expose the response
+-- separately from the input buffer so multiple operations can be composed.
+abbrev pub Served : Table → Table → Option journal-Journal → Option journal-Journal →
+    kv-Action → ℕ → List ℕ → List ℕ → ℕ → Bool → Type 0
+Served before after old new q now prefix output i hit =
+    let b = bucket q.key.now in
+    let entries = get_or before b [] in
+    Choice entries q.key.now now i hit
+    × ActionLog entries b i hit q now old new
+    × (after ≡ set before b (changed entries b i hit q now old))
+    × (output ≡ prefix ++ Answer entries b i hit q now old)

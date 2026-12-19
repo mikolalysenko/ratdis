@@ -7,7 +7,8 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
-    ("cache-impl-Cache-new", "while i < BUCKETS {", "while i + 1 < BUCKETS {"),
+    ("cache-impl-Cache-new", "while i < BUCKETS {\n            buckets.push",
+     "while i + 1 < BUCKETS {\n            buckets.push"),
     ("cache-bucket", "h ^ (h >> 32)", "h ^ (h >> 31)"),
     ("cluster-index", "port < base || port > last", "port < base || port >= last"),
     ("cluster-bounds", "(i + 1) * width - 1", "(i + 1) * width - 2"),
@@ -48,6 +49,12 @@ BUGS = [
     ("resp-number", "n = n * 10", "n = n * 11"),
     ("resp-parse", "count, used: pos", "count, used: 0"),
     ("resp-parse", "&bytes[pos..end]", "&bytes[..end]"),
+    ("kv-moment", "if !hit && i < entries.len()", "if hit && i < entries.len()"),
+    ("kv-save", "!write || j.stage(b, i, key, value, deadline)", "true"),
+    ("kv-save", "if !j.space(need)", "if !j.space(need.saturating_sub(28))"),
+    ("kv-access", "policy::install(entries, i, q.key, q.value, q.deadline);", ""),
+    ("kv-access", "resp::bulk(out, &entries[i].value);", "resp::bulk(out, &entries[i].key);"),
+    ("kv-access", "policy::erase(entries, i);", ""),
     ("policy-extent", "if end > available {", "if end > available + 1 {"),
     ("policy-extent", "if !valid || at < HEADER", "if at < HEADER"),
     ("policy-persist-io", "std::os::linux::fdatasync(fd) == 0", "true"),

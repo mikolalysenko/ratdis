@@ -1,3 +1,5 @@
+pub mod Store
+pub from Store use Served, Empty, Sound, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod Request
 pub from Request use Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
 pub mod Recovery
@@ -32,9 +34,6 @@ from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, Some
-
-abbrev pub bulk : List ℕ → List ℕ
-bulk payload = [ 36 ] ++ of_natural (length payload) ++ [ 13, 10 ] ++ payload ++ [ 13, 10 ]
 
 abbrev pub Write : ℕ → List ℕ → List Exchange → List Exchange → Type 0
 Write fd batch = Appends (request "write" [ fd, length batch ] [ batch ])

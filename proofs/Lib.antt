@@ -6,6 +6,7 @@ from Rattle.ratdis.crate.needs use resp-decimal-returns-clause-exact-goal
 from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive
 from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
     resp-parse-returns-in_err-len-clause-complete-goal
+from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from Rattle.ratdis.specs.Read use piece
 from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal
 from Rattle.ratdis.specs.Transition use advance, start
@@ -34,6 +35,10 @@ pub ruleset default_tactic = (
     with_elements, with_exact_clones, at_bound, at_front, at_set_same, at_set_other,
     at_take, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, beyond)
+
+pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
+
+pub ruleset policy-same-default_tactic = (default_tactic, same_bytes)
 
 pub ruleset journal-inspect-default_tactic = (default_tactic, take-append-drop)
 

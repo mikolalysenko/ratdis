@@ -1,0 +1,145 @@
+// Pure command execution. This layer can stage bytes but cannot perform IO.
+#![dialect(Rattle)]
+use crate::cache::{self, Cache, Entry, WAYS};
+use crate::journal::{Journal, RECORD};
+use crate::{policy, resp};
+ghost { from native.List use get_elem? };
+
+// A positive deadline is a SET, including MAX for a persistent string.
+// A zero deadline selects a GET or DEL and has no value.
+#[derive(Clone, Copy)]
+pub struct Action<'a> {
+    pub key: &'a [u8],
+    pub value: &'a [u8],
+    pub deadline: u64,
+    pub delete: bool,
+}
+
+// Reserve a whole operation before appending its optional clock and change.
+// A full journal must leave no trace of a refused command.
+#[total]
+fn save(log: &mut Option<Journal>, when: u64, write: bool, b: usize, i: usize,
+    key: &[u8], value: &[u8], deadline: u64) -> bool
+    requires address { (b < 4096) × (write ≡ true → i < 16) }
+    requires size { (length key.now ≤ 512) × (length value.now ≤ 4096) }
+    requires times {
+        (when ≤ 9223372036854775807)
+        × ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615))
+        × (deadline ≡ 0 → length value.now ≡ 0)
+    }
+    ensures effect {
+        specs.Saved log.old log.new when write
+            record { cell = b * 16 + i; key = key.now; value = value.now; deadline = deadline } result
+    }
+{
+    let Some(j) = log else { return true; };
+    let mut need = if write { RECORD + key.len() + value.len() } else { 0 };
+    if j.floor < when { need += RECORD; }
+    if need == 0 { return true; }
+    if !j.space(need) { return false; }
+    if when > j.floor && !j.observe(when) { return false; }
+    !write || j.stage(b, i, key, value, deadline)
+}
+
+#[total]
+fn moment(entries: &[Entry], i: usize, hit: bool, q: &Action<'_>, now: u64, floor: u64) -> u64
+    ensures { result ≡ specs.moment entries.now i hit q.now now floor }
+    ensures bound { result ≤ now }
+{
+    if q.deadline != 0 && q.deadline != u64::MAX { return now; }
+    if !hit && i < entries.len() && entries[i].deadline > floor
+        && (q.deadline != 0 || policy::same(entries[i].key.as_slice(), q.key)) {
+        return now;
+    }
+    0
+}
+
+// The same proof covers volatile, standalone and quorum execution. Returning
+// the chosen index and hit lets callers use the exact lookup witness.
+#[total]
+pub fn access(entries: &mut Vec<Entry>, log: &mut Option<Journal>, b: usize,
+    q: &Action<'_>, now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    requires address { b < 4096 }
+    requires request { specs.Suitable q.now now }
+    ensures selection { specs.Choice entries.old q.now.key.now now result.0 result.1 }
+    ensures log_delta { specs.ActionLog entries.old b result.0 result.1 q.now now log.old log.new }
+    ensures state { entries.new ≡ specs.changed entries.old b result.0 result.1 q.now now log.old }
+    ensures response { out.new ≡ out.old ++ specs.Answer entries.old b result.0 result.1 q.now now log.old }
+    ensures unrelated {
+        (j : ℕ) (e : types.cache-Entry) → now < e.deadline → e.key ≢ q.now.key.now →
+        (get_elem? entries.old j ≡ Some e → get_elem? entries.new j ≡ Some e)
+        × (get_elem? entries.new j ≡ Some e → get_elem? entries.old j ≡ Some e)
+    }
+    ensures installed {
+        0 < q.now.deadline → result.0 < 16 →
+        specs.allowed entries.old b result.0 result.1 q.now now log.old ≡ true →
+        (e : types.cache-Entry) × (get_elem? entries.new result.0 ≡ Some e)
+            × (e.key ≡ q.now.key.now) × (e.value ≡ q.now.value.now) × (e.deadline ≡ q.now.deadline)
+    }
+    ensures removed {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        q.now.delete ≡ true → specs.allowed entries.old b result.0 result.1 q.now now log.old ≡ true →
+        (j : ℕ) (e : types.cache-Entry) → get_elem? entries.new j ≡ Some e → now < e.deadline →
+            e.key ≢ q.now.key.now
+    }
+    ensures durable_expiry {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        specs.full q.now result.0 ≡ false →
+        specs.allowed entries.old b result.0 result.1 q.now now log.old ≡ true →
+        (before after : types.journal-Journal) → log.old ≡ Some before → log.new ≡ Some after →
+        (before.floor ≤ after.floor)
+        × (0 < q.now.deadline → q.now.deadline < 18446744073709551615 → now ≤ after.floor)
+        × ((j : ℕ) (e : types.cache-Entry) → get_elem? entries.old j ≡ Some e →
+            e.key ≡ q.now.key.now → e.deadline ≤ now → e.deadline ≤ after.floor)
+    }
+    ensures preserves {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        (length entries.new ≤ 16) × specs.Unique entries.new 0
+    }
+{
+    let (i, hit) = policy::probe(entries, q.key, now);
+    let set = q.deadline != 0;
+    if set && i == WAYS {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return (i, hit);
+    }
+    if let Some(j) = log {
+        let when = moment(entries, i, hit, q, now, j.floor);
+        if !save(log, when, set || (q.delete && hit), b, i, q.key, q.value, q.deadline) {
+            out.extend_from_slice(b"-OOM journal full\r\n");
+            return (i, hit);
+        }
+    }
+    if set {
+        policy::install(entries, i, q.key, q.value, q.deadline);
+        out.extend_from_slice(b"+OK\r\n");
+    } else if q.delete {
+        if hit {
+            policy::erase(entries, i);
+            out.extend_from_slice(b":1\r\n");
+        } else {
+            out.extend_from_slice(b":0\r\n");
+        }
+    } else if hit {
+        resp::bulk(out, &entries[i].value);
+    } else {
+        out.extend_from_slice(b"$-1\r\n");
+    }
+    (i, hit)
+}
+
+#[total]
+pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
+    now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    requires shape { length table.old.buckets ≡ 4096 }
+    requires request { specs.Suitable q.now now }
+    ensures shape { length table.new.buckets ≡ 4096 }
+    ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
+    ensures effect {
+        specs.Served table.old.buckets table.new.buckets log.old log.new q.now now
+            out.old out.new result.0 result.1
+    }
+{
+    let b = cache::bucket(q.key);
+    access(&mut table.buckets[b], log, b, q, now, out)
+}

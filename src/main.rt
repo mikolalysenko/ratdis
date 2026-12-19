@@ -8,6 +8,7 @@ mod consensus;
 mod delivery;
 mod frontier;
 mod journal;
+mod kv;
 mod net;
 mod policy;
 mod quorum;

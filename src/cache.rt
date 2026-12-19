@@ -34,6 +34,7 @@ ghost { from native.List use get_elem? };
 impl Cache {
     #[total]
     pub fn new() -> Self
+        ensures unique { specs.Sound result.buckets }
         ensures count { length result.buckets ≡ 4096 }
         ensures empty {
             (i : ℕ) (es : List types.cache-Entry) →
@@ -47,5 +48,20 @@ impl Cache {
             i += 1;
         }
         Self { buckets }
+    }
+
+    // Check every allocated key irrespective of the current clock.
+    #[total]
+    pub fn valid(&self) -> bool
+        ensures valid { result ≡ true → (length self.now.buckets ≡ 4096) × specs.Sound self.now.buckets }
+        ensures complete { length self.now.buckets ≡ 4096 → specs.Sound self.now.buckets → result ≡ true }
+    {
+        if self.buckets.len() != BUCKETS { return false; }
+        let mut i = 0;
+        while i < BUCKETS {
+            if !crate::policy::valid_bucket(&self.buckets[i], 0) { return false; }
+            i += 1;
+        }
+        true
     }
 }

@@ -1,13 +1,11 @@
 #![dialect(Rust)]
-use crate::cache::{self, Cache, MAX_KEY, MAX_VALUE, WAYS};
+use crate::cache::{Cache, MAX_KEY, MAX_VALUE};
 use crate::cluster::Topology;
 use crate::journal::Journal;
 use crate::resp::{self, Frame};
 
 const BAD: &[u8] = b"-ERR syntax error\r\n";
 const SIZE: &[u8] = b"-ERR item too large\r\n";
-const MISS: &[u8] = b"$-1\r\n";
-const OK: &[u8] = b"+OK\r\n";
 const INTEGER: &[u8] = b"-ERR value is not an integer or out of range\r\n";
 const INVALID_TTL: &[u8] = b"-ERR invalid expire time in 'set' command\r\n";
 
@@ -81,7 +79,12 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn execute(&mut self, request: &Frame<'_>, now: u64, out: &mut Vec<u8>) {
+    pub fn execute(&mut self, request: &Frame<'_>, now: u64, out: &mut Vec<u8>)
+        requires time { now ≤ 9223372036854775807 }
+        requires shape { length self.old.cache.buckets ≡ 4096 }
+        ensures shape { length self.new.cache.buckets ≡ 4096 }
+        ensures valid { specs.Sound self.old.cache.buckets → specs.Sound self.new.cache.buckets }
+    {
         let args = &request.args;
         let count = request.count;
         let name = args[0];
@@ -97,8 +100,8 @@ impl Store {
             return;
         }
         let get = name.eq_ignore_ascii_case(b"GET");
-        let set = name.eq_ignore_ascii_case(b"SET");
-        let del = name.eq_ignore_ascii_case(b"DEL");
+        let set = !get && name.eq_ignore_ascii_case(b"SET");
+        let del = !get && !set && name.eq_ignore_ascii_case(b"DEL");
         if !get && !set && !del {
             out.extend_from_slice(b"-ERR unknown command\r\n");
             return;
@@ -115,7 +118,7 @@ impl Store {
             out.extend_from_slice(SIZE);
             return;
         }
-        let mut deadline = u64::MAX;
+        let mut deadline = if set { u64::MAX } else { 0 };
         if count == 5 {
             let seconds = args[3].eq_ignore_ascii_case(b"EX");
             if !seconds && !args[3].eq_ignore_ascii_case(b"PX") {
@@ -132,46 +135,12 @@ impl Store {
         }
 
         if self.topology.redirect(key, out) { return; }
-        let b = cache::bucket(key);
-        let (i, hit) = crate::policy::probe(&self.cache.buckets[b], key, now);
-        if let Some(log) = &mut self.journal {
-            // Expired holes can make a SET possible, even for a different
-            // key. Persist that time before either a miss or reuse is visible.
-            let stale = !hit && i < self.cache.buckets[b].len()
-                && self.cache.buckets[b][i].deadline > log.floor
-                && (set || self.cache.buckets[b][i].key.as_slice() == key);
-            if (deadline != u64::MAX || stale) && !log.observe(now) {
-                out.extend_from_slice(b"-OOM journal full\r\n");
-                return;
-            }
-        }
-        if get {
-            if hit { resp::bulk(out, &self.cache.buckets[b][i].value); }
-            else { out.extend_from_slice(MISS); }
-        } else if del {
-            if hit {
-                if let Some(log) = &mut self.journal {
-                    if !log.stage(b, i, key, b"", 0) {
-                        out.extend_from_slice(b"-OOM journal full\r\n");
-                        return;
-                    }
-                }
-                crate::policy::erase(&mut self.cache.buckets[b], i);
-                out.extend_from_slice(b":1\r\n");
-            } else {
-                out.extend_from_slice(b":0\r\n");
-            }
-        } else if i == WAYS {
-            out.extend_from_slice(b"-OOM bucket full\r\n");
-        } else {
-            if let Some(log) = &mut self.journal {
-                if !log.stage(b, i, key, args[2], deadline) {
-                    out.extend_from_slice(b"-OOM journal full\r\n");
-                    return;
-                }
-            }
-            crate::policy::install(&mut self.cache.buckets[b], i, key, args[2], deadline);
-            out.extend_from_slice(OK);
-        }
+        let action = crate::kv::Action {
+            key,
+            value: if set { args[2] } else { b"" },
+            deadline,
+            delete: del,
+        };
+        crate::kv::apply(&mut self.cache, &mut self.journal, &action, now, out);
     }
 }

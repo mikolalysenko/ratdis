@@ -49,7 +49,9 @@ impl Clock {
     }
 
     #[unconfined]
-    fn now(&self) -> io::Result<u64> {
+    fn now(&self) -> io::Result<u64>
+        ensures bounded { elim result [ Ok t ↦ t ≤ 9223372036854775807 | Err _ ↦ ⊤ ] }
+    {
         let elapsed = Self::boottime()?.checked_sub(self.started).ok_or(ErrorKind::InvalidData)?;
         Ok(self.epoch.saturating_add(elapsed).min(i64::MAX as u64))
     }
@@ -118,7 +120,13 @@ impl Peer {
     }
 
     #[unconfined]
-    fn prepare(&mut self, store: &mut Store, now: u64) -> u8 {
+    fn prepare(&mut self, store: &mut Store, now: u64) -> u8
+        requires { now ≤ 9223372036854775807 }
+        requires shape { length store.old.cache.buckets ≡ 4096 }
+        requires unique { specs.Sound store.old.cache.buckets }
+        ensures shape { length store.new.cache.buckets ≡ 4096 }
+        ensures unique { specs.Sound store.new.cache.buckets }
+    {
         if self.sent < self.output.len() { return FLUSH; }
         if self.interest == READ {
             match self.stream.read(&mut self.input[self.used..]) {
@@ -173,7 +181,9 @@ pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
 }
 
 #[unconfined]
-pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()> {
+pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()>
+    requires valid { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
+{
     let stop = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;
     listener.set_nonblocking(true)?;
     let epoll = linux::epoll_create1(0x80000); // EPOLL_CLOEXEC

@@ -39,6 +39,11 @@ class Capacity(unittest.TestCase):
                         self.assertEqual(c.pipeline([("SET", "k", value)] * batch), [b"OK"] * batch)
                         remaining -= batch
                     self.assertEqual(path.stat().st_size, LIMIT - 4080)
+                    # The data record alone fits. A TTL would also need a 28-byte
+                    # clock. Refuse the entire operation without burning that space.
+                    self.assertEqual(c.command("SET", "k", LAST, "EX", 60), b"OOM journal full")
+                    self.assertEqual(path.stat().st_size, LIMIT - 4080)
+                    self.assertEqual(c.command("GET", "k"), value)
                     self.assertEqual(c.command("SET", "k", LAST), b"OK")
                 self.assertEqual(path.stat().st_size, LIMIT)
                 self.check_full(port)

@@ -156,7 +156,16 @@ pub fn signature(count: u8, owner: u8) -> [u8; HEADER] {
 
 impl Journal {
     #[unconfined]
-    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self> {
+    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self>
+        requires empty { specs.Empty cache.old.buckets }
+        ensures valid {
+            elim result [
+                Ok log ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+                    × (log.pending ≡ []) × (init ≡ true → log.synced ≡ 16)
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
         dir.check_failure(recover)?;
         if init && dir.exists("ratdis.wal.next")? { return Err(invalid()); }
         let mut file = dir.open("ratdis.wal", init)?;
@@ -276,6 +285,15 @@ impl Journal {
     // can be added. Advance the floor before making expiry observable.
     #[total]
     pub fn observe(&mut self, now: u64) -> bool
+        ensures possible {
+            let at = self.old.synced + length self.old.pending in
+            result ≡ (leb now self.old.floor || (leb now 9223372036854775807 && leb 16 at
+                && leb (at + 28) 1073741824))
+        }
+        ensures length_bound {
+            result ≡ true → self.old.floor < now →
+            length self.new.pending ≡ length self.old.pending + 28
+        }
         ensures advance { result ≡ true → self.old.floor ≤ self.new.floor }
         ensures reached { result ≡ true → now ≤ self.new.floor }
         ensures offset { self.old.synced ≡ self.new.synced }
@@ -304,6 +322,17 @@ impl Journal {
             pending: Vec::new(), compact, threshold: compact, compactions: 0, leader: Some(leader) }
     }
 
+    #[total]
+    pub fn space(&self, need: usize) -> bool
+        ensures {
+            let at = self.now.synced + length self.now.pending in
+            result ≡ (leb 16 at && leb (at + need) 1073741824)
+        }
+    {
+        let at = self.synced.saturating_add(self.pending.len());
+        at >= HEADER && need <= LIMIT && at <= LIMIT - need
+    }
+
     pub fn bytes(&self) -> usize { self.synced }
 
     pub fn due(&self) -> bool {
@@ -313,7 +342,14 @@ impl Journal {
     // Only at a group boundary. An error after we begin renumbering cells
     // stops this owner. Reopen will see either the old or the new generation.
     #[unconfined]
-    pub fn compact(&mut self, cache: &mut Cache, now: u64) -> io::Result<()> {
+    pub fn compact(&mut self, cache: &mut Cache, now: u64) -> io::Result<()>
+        ensures valid {
+            elim result [
+                Ok _ ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
         if !self.pending.is_empty() { return Err(invalid()); }
         let before = self.synced;
         let (stage, active) = if self.leader.is_some() {
@@ -346,6 +382,7 @@ impl Journal {
             if self.pending.len() >= 65536 { self.drain_to(&mut next)?; }
         }
         self.drain_to(&mut next)?;
+        if !cache.valid() { return Err(invalid()); }
         if self.leader.is_none() { frontier::stamp(&next, self.synced)?; }
         self.dir.replace(&next, stage, active)?;
         self.file = next;
@@ -399,18 +436,24 @@ impl Journal {
 }
 
 #[unconfined]
-pub fn validate(file: &mut File, cache: &mut Cache, base: usize, length: usize, count: u8, owner: u8) -> io::Result<u64> {
-    if base > 60 || length < HEADER || length > LIMIT { return Err(invalid()); }
+pub fn validate(file: &mut File, cache: &mut Cache, base: usize, end: usize, count: u8, owner: u8) -> io::Result<u64>
+    requires empty { specs.Empty cache.old.buckets }
+    ensures valid {
+        elim result [
+            Ok _ ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if base > 60 || end < HEADER || end > LIMIT { return Err(invalid()); }
     let mut actual = [0u8; HEADER];
     file.read_exact(&mut actual)?;
     if actual != signature(count, owner) { return Err(invalid()); }
     let mut scratch = vec![0u8; 65536];
-    let floor = replay(file.as_raw_fd() as u32, cache, &mut scratch, base, length, count, owner)
+    let floor = replay(file.as_raw_fd() as u32, cache, &mut scratch, base, end, count, owner)
         .ok_or(invalid())?;
-    for bucket in &cache.buckets {
-        if !policy::valid_bucket(bucket, 0) {
-            return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
-        }
+    if !cache.valid() {
+        return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
     }
     Ok(floor)
 }

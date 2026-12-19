@@ -223,3 +223,9 @@ A new regression overwrites bytes on either side of the 64 KiB boundaries and in
 The frame postcondition previously gave facts only when the parser returned success. [Request.antt](../specs/Request.antt) now quantifies over valid ways to finish the input. The parser has to consume exactly the first complete request, or report a partial request if its end has yet to arrive. A concrete PING layout is a checked witness. The TTL proof also runs in both directions. Deliberate refusals of array headers, one-argument commands and EX durations all fail verification. The output contracts require canonical decimal digits and exact bulk framing.
 
 Compared error responses directly with Redis 8.12.2. Both parsers reject EX +1 and EX 01. Redis distinguishes bad integer syntax and range from representable durations that cannot create an expiry. Added differential cases for these errors, signed limits and wrong arity. All 69 development tests and the application proof passed.
+
+## 2026-12-19 · One model for replies, mutations and log bytes
+
+A leased SET used to consume 28 bytes for a clock even when its data record would not fit. [The data path](../src/kv.rt) now reserves the entire command before appending anything. The [checked transition](../specs/Store.antt) includes the selected bucket, the pending log bytes, clock floor and exact reply. It also checks preservation of unrelated live entries in both directions. Deliberate omissions of the journal append or the actual installation fail separate obligations.
+
+The development capacity test passed in 29.94 seconds. With 4,080 bytes left, SET with EX was refused without changing the file or value. The same 4,080-byte record without a lease filled the file exactly and recovered across restart and compaction. A separate check now carries the 4,096-bucket shape and uniqueness invariant through every peer turn.

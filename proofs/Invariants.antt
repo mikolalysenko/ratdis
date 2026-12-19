@@ -4,8 +4,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.ratdis.crate.given use
     cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
+from Rattle.ratdis.crate.given use net-serve-given, net-impl-Peer-prepare-given, cache-impl-Cache-valid-given
+from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Future, Matches, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Rattle.ratdis.specs use Future, Matches, Sound, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor, ◌^◌
 from std.List use ◌++◌
 from Rattle.core.specs.Numbers.Decimal use of_natural
@@ -155,4 +157,31 @@ resp-decimal = record {
     (0 < now.i) × (now.i ≤ 20) × (now.n < 10 ^ now.i)
     × (of_natural now.n ++ drop now.i now.buf ≡ of_natural now.args.n);
   loop-n-measure = λ now. now.i;
+}
+
+abbrev pub cache-impl-Cache-valid {𝓁} : cache-impl-Cache-valid-given {𝓁, _}
+cache-impl-Cache-valid = record {
+  loop-i = λ now.
+    (now.i ≤ 4096) × (length now.self.now.buckets ≡ 4096)
+    × ((j : ℕ) (es : List cache-Entry) → j < now.i → get_elem? now.self.now.buckets j ≡ Some es →
+        (length es ≤ 16) × Unique es 0);
+  loop-i-measure = λ now. 4096 - now.i;
+}
+
+abbrev pub net-impl-Peer-prepare {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → net-impl-Peer-prepare-given {𝓁, _} generics
+net-impl-Peer-prepare generics = record {
+  loop-pos = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
+}
+
+abbrev pub net-serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → net-serve-given {𝓁, _} generics
+net-serve generics = record {
+  loop-peers = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
+  loop-n = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
+  loop-j = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
+  loop-j-2 = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
+  loop-j-3 = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
+  loop-j-4 = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
+  loop-peer = λ now. (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets;
 }

@@ -178,7 +178,15 @@ fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, us
 impl Owner {
     #[unconfined]
     pub fn elect(group: Group, dir: &Directory, count: u8, owner: u8, wait: bool,
-        cache: &mut Cache) -> io::Result<(Self, File, u64)> {
+        cache: &mut Cache) -> io::Result<(Self, File, u64)>
+        requires empty { specs.Empty cache.old.buckets }
+        ensures valid {
+            elim result [
+                Ok _ ↦ (length cache.new.buckets ≡ 4096) × specs.Sound cache.new.buckets
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
             return Err(rpc::invalid());
         }
