@@ -14,6 +14,7 @@ from Rattle.ratdis.crate.given use voter-run-given
 from Rattle.ratdis.specs.VoterStep use Voting
 from Rattle.ratdis.specs.Handles use handles
 from Rattle.ratdis.specs.Pool use Built
+from Rattle.ratdis.specs.Routing use Formatting
 from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
@@ -144,8 +145,8 @@ cache-locate = record {
 abbrev pub cluster-impl-Topology-new {𝓁} : cluster-impl-Topology-new-given {𝓁, _}
 cluster-impl-Topology-new = record {
   loop-i = λ now. (now.i ≤ now.count)
-    × Destinations now.destinations now.hosts.now now.base now.i
-    × (now.slots ≡ rows now.base now.count now.hosts.now now.i);
+    × Formatting now.destinations now.args.hosts now.base now.i
+    × (now.slots ≡ rows now.base now.count now.args.hosts now.i);
   loop-i-measure = λ now. now.count - now.i;
 }
 

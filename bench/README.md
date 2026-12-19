@@ -102,6 +102,21 @@ the prefixed map. Each phase visits the extra clients serially.
 Use `--peers 0` to skip these measurements.
 
 ```sh
+python3 bench/discovery.py bazel-bin/ratdis --baseline /path/to/previous --counts 3 16384 --trials 6 --depths 4 --mib 1 --peers 0 --distinct-hosts --redirect-rounds 3
+```
+
+With `--distinct-hosts` every remote row advertises a different 15-byte
+loopback address. The driver still contacts only owner zero. With
+`--redirect-rounds N` each trial samples its resident memory and Linux
+main-thread CPU time after the first successful PING, including child
+setup and startup. Then, after discovery, the driver requests one binary
+key per remote slot in a fixed permutation, in batches of up to 1,024.
+It verifies each complete MOVED reply including the advertised address
+and port. One warmup pass precedes N timed rounds. The output separates
+driver CPU, owner CPU and elapsed time per command. Paired speedups use
+the median of baseline time divided by candidate time.
+
+```sh
 python3 bench/discovery.py bazel-bin/ratdis --baseline /path/to/previous --counts 16384 --readers 1 4 --probes 512
 ```
 

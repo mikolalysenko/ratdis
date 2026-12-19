@@ -15,7 +15,7 @@ from Rattle.ratdis.specs.Batch use fresh_flags, test_flag, set_flag
 from Rattle.ratdis.crate.needs use net-absent-returns-goal, net-mark-returns-goal
 from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
 from Rattle.ratdis.specs.Multiplex use Register
-from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag
+from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag, host_bound
 from Rattle.ratdis.specs.Partition use disjoint as disjoint_owners
 from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-init-goal,
     net-gather-io-loop-j-preserved-goal
@@ -147,7 +147,7 @@ from Rattle.ratdis.crate.needs use kv-apply-returns-clause-valid-goal, kv-apply-
 from Rattle.ratdis.specs.Store use lookup
 from Rattle.ratdis.specs.Hash use bucket
 from native.List use get_or, get_elem?-eq-get_or
-from Rattle.ratdis.crate.needs use cluster-impl-Topology-new-loop-i-preserved-goal,
+from Rattle.ratdis.crate.needs use advertised-returns-clause-exact-goal, cluster-impl-Topology-new-loop-i-preserved-goal,
     cluster-impl-Topology-redirect-returns-clause-append-goal,
     cluster-padding-returns-clause-exact-goal,
     cluster-append_id-returns-clause-exact-goal, cluster-append_row-returns-clause-exact-goal
@@ -556,18 +556,26 @@ resp-parse-prove known tail x frame =
         (grind only (matches.1, part.0)) (omega only (part.1, fits, frame.2)) in
     grind only (agree, known.in_ok-len.is, known.end.is, part.1, fits, part.3, part.4)
 
+pub advertised-returns-clause-exact {𝓁} : advertised-returns-clause-exact-goal {𝓁}
+advertised-returns-clause-exact known =
+    let ip = known.in_ok-address.field-0 in
+    let ok = (known.address.ensures.value ip).0 known.in_ok-address.is in
+    let text = known.args.text.now in
+    let same : known.new.result ≡ text = grind only (known.as_bytes.ensures.same, known.new.ensures.value) in
+    (same, grind only (same, host_bound text ip ok), (ip, grind only (same, ok)))
+
 pub cluster-impl-Topology-new-loop-i-preserved {𝓁} : cluster-impl-Topology-new-loop-i-preserved-goal {𝓁}
 cluster-impl-Topology-new-loop-i-preserved known =
     let args = known.args in
     let cur = known.loop-i in
     let next : known.i.result ≡ suc cur.i = omega only known.i.is in
-    let fits : cur.i < length args.hosts.now = grind in
-    let host = get_elem?-eq-get_or args.hosts.now [] fits in
-    let exact : known.borrow-append_row.new ≡ rows args.base args.count args.hosts.now (suc cur.i) =
+    let fits : cur.i < length args.hosts = grind in
+    let host = get_elem?-eq-get_or args.hosts [] fits in
+    let exact : known.borrow-append_row.new ≡ rows args.base args.count args.hosts (suc cur.i) =
         grind only (cur.invariant.2, known.bounds-lo.ensures.lo, known.bounds-lo.ensures.hi,
             known.target-2.is, known.append_row.ensures.exact, known.as_slice-ip.ensures.value,
-            known.element-hosts.is, host) in
-    (grind, grind (default_tactic), exact ∙ ap (rows args.base args.count args.hosts.now) (sym next))
+            known.deref.ensures.value, known.element-value.is, cur.invariant.1.2 cur.i (omega), host) in
+    (grind, grind (default_tactic), exact ∙ ap (rows args.base args.count args.hosts) (sym next))
 
 pub cluster-padding-returns-clause-exact {𝓁} : cluster-padding-returns-clause-exact-goal {𝓁}
 unfolding replicate
@@ -577,7 +585,17 @@ pub cluster-append_id-returns-clause-exact {𝓁} : cluster-append_id-returns-cl
 cluster-append_id-returns-clause-exact known = grind (default_tactic, append_assoc)
 
 pub cluster-append_row-returns-clause-exact {𝓁} : cluster-append_row-returns-clause-exact-goal {𝓁}
-cluster-append_row-returns-clause-exact known = grind (default_tactic, append_assoc)
+cluster-append_row-returns-clause-exact known =
+    let prefix = known.borrow-bulk.new in
+    let port = known.args.port in
+    let line : known.borrow-extend_from_slice-5.new ≡
+        ((prefix ++ [ 58 ]) ++ of_natural port) ++ [ 13, 10, 36, 52, 48, 13, 10 ] =
+        grind only (with_exact_clones, known.requires.formatted, known.extend_from_slice-4.ensures.value,
+            known.extend_from_slice-5.ensures.value, append_assoc) in
+    grind only (with_exact_clones, known.extend_from_slice.ensures.value, known.decimal.ensures.exact,
+        known.extend_from_slice-2.ensures.value, known.decimal-2.ensures.exact,
+        known.extend_from_slice-3.ensures.value, known.bulk.ensures.exact, line,
+        known.append_id.ensures.exact, known.extend_from_slice-6.ensures.value, append_assoc)
 
 pub command-impl-Store-execute-returns-clause-effect {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     command-impl-Store-execute-returns-clause-effect-goal {𝓁}

@@ -8,7 +8,7 @@ import unittest
 
 from test_cluster import free_range, slot_keys
 from votes import wal
-from wire import Client, SERVER, frame, reply, server
+from wire import Client, Error, SERVER, frame, reply, server
 
 
 def slot_map(base, hosts):
@@ -152,6 +152,13 @@ class Wide(unittest.TestCase):
                 self.assertEqual(c.file.read(1), b"")
             with server(*options, "--dir", directory, port=port), Client(port) as c:
                 self.assertEqual(c.command("GET", keys[0]), b"last")
+                # Every cached MOVED endpoint must use the same full-width
+                # address and port seen in the corresponding discovery row.
+                for start in range(1, len(keys), 256):
+                    got = c.pipeline([("GET", k) for k in keys[start:start + 256]])
+                    for i, answer in enumerate(got, start):
+                        self.assertIsInstance(answer, Error)
+                        self.assertEqual(answer, f"MOVED {i} {hosts[i]}:{port + i}".encode())
 
     def test_stalled_readers_share_map(self):
         port = free_range(1)

@@ -1,6 +1,7 @@
 -- Wire mode belongs to the connection, even inside one pipeline.
 from Prim.Native.Nat use ℕ, ◌≤◌, ◌%◌
-from Rattle.ratdis.types use resp-Frame, client-Session, cluster-Topology
+from Rattle.ratdis.types use resp-Frame, client-Session
+from Rattle.ratdis.specs.Key use cluster-Topology
 from Rattle.ratdis.specs.Dispatch use name, arg, fold, ExtraWord
 from Rattle.ratdis.specs.Store use bulk
 from Rattle.ratdis.specs.View use number_reply

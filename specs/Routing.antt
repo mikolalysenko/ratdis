@@ -1,17 +1,19 @@
 -- Static discovery and redirects use the same complete partition.
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
-from Rattle.ratdis.types use cluster-Topology
+from Rattle.ratdis.specs.Key use cluster-Topology
 from Rattle.ratdis.specs.Hash use Tag, xmodem
 from Rattle.ratdis.specs.Partition use covers, disjoint, valid, edge, balanced
 from Rattle.ratdis.specs.Store use bulk, same_key
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from Rattle.core.specs.Numbers.Decimal use of_natural, digits_within
 from Rattle.core.specs.Lemmas.Numbers.Decimal use few_digits
+from Rattle.std.specs.System.Net use IsIpv4, ipv4_text
+from Rattle.std.specs.System.NetRanges use is_private, is_loopback
 from RattleGenerated.Prelude use Some
 from native.List use get_or, get_elem?, length, replicate, length-append, length-replicate
 from native.Bool use ltb
-from std.Bool use Bool, true, false, cond
-from std.Logic use ◌⊎◌, ◌≢◌
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.Logic use ◌⊎◌, ◌≢◌, inl
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌
 
@@ -21,8 +23,20 @@ hex n = cond (ltb n 10) (48 + n) (87 + n)
 abbrev pub node : ℕ → List ℕ
 node p = replicate 36 48 ++ [ hex (p / 4096 % 16), hex (p / 256 % 16), hex (p / 16 % 16), hex (p % 16) ]
 
+-- Canonical dotted decimal is both the input and the wire spelling.
+abbrev pub Advertised : List ℕ → ℕ → Type 0
+Advertised text ip = IsIpv4 text ip × ((is_loopback (inl ip) || is_private ip) ≡ true)
+
 abbrev pub endpoint : List ℕ → ℕ → List ℕ
 endpoint host port = [ 32 ] ++ host ++ [ 58 ] ++ of_natural port ++ [ 13, 10 ]
+
+-- Before index n the vector holds complete endpoints. Every remaining
+-- element is still the original host needed to serialize its row.
+abbrev pub Formatting : List (List ℕ) → List (List ℕ) → ℕ → ℕ → Type 0
+Formatting entries hosts base n =
+    (length entries ≡ length hosts)
+    × ((i : ℕ) → i < n → get_elem? entries i ≡ Some (endpoint (get_or hosts i []) (base + i)))
+    × ((i : ℕ) → n ≤ i → get_elem? entries i ≡ get_elem? hosts i)
 
 abbrev pub Destinations : List (List ℕ) → List (List ℕ) → ℕ → ℕ → Type 0
 Destinations entries hosts base n =
@@ -49,6 +63,18 @@ digits_size (suc fuel) n = grind only (digits_size fuel (n / 10), length-append)
 
 five : (n : ℕ) → n < 65536 → length (of_natural n) ≤ 5
 five n small = grind only (few_digits 4 n (omega only small), digits_size 4 n)
+
+octet : (n : ℕ) → n < 256 → length (of_natural n) ≤ 3
+octet n byte = grind only (few_digits 2 n (omega only byte), digits_size 2 n)
+
+pub host_bound : (text : List ℕ) (ip : ℕ) → Advertised text ip → length text ≤ 15
+unfolding ipv4_text
+host_bound text ip valid_ip =
+    let a = octet (ip / 16777216) (omega only valid_ip.0.0) in
+    let b = octet (ip / 65536 % 256) (omega) in
+    let c = octet (ip / 256 % 256) (omega) in
+    let d = octet (ip % 256) (omega) in
+    grind only (a, b, c, d, valid_ip.0.1, length-append)
 
 pub endpoint_bound : (host : List ℕ) (port : ℕ) → length host ≤ 15 → port < 65536 →
     length (endpoint host port) ≤ 24

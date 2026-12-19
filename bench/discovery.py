@@ -14,13 +14,14 @@ import time
 
 from native import main_thread_time, thread_cost
 from fleet import sample
-from test_cluster import free_range
+from test_cluster import free_range, slot_keys
 from test_wide import slot_map
 from wire import frame, running
 
 SLOTS = frame("CLUSTER", "SLOTS")
 PING = frame("PING")
 PONG = b"+PONG\r\n"
+REDIRECT_DEPTH = 1024
 
 
 def connect(stack, port):
@@ -177,25 +178,79 @@ def concurrent_get(port, probe, scratch, expected, readers, samples):
                     maximum_us=round(times[-1] / 1e3, 3))
 
 
+def redirects(proc, sock, scratch, hosts, base, keys, rounds):
+    # Multiplication by an odd number permutes the 14-bit slot space.
+    # Visit every remote slot once per round in a reproducible order.
+    count = len(hosts)
+    first = (16384 + count - 1) // count
+    remote = [slot for i in range(16384) if (slot := i * 4051 % 16384) >= first]
+    requests = []
+    for start in range(0, len(remote), REDIRECT_DEPTH):
+        tx = bytearray()
+        rx = bytearray()
+        for slot in remote[start:start + REDIRECT_DEPTH]:
+            owner = slot * count // 16384
+            tx.extend(frame("GET", keys[slot]))
+            rx.extend(b"-MOVED %d %s:%d\r\n" % (slot, hosts[owner].encode(), base + owner))
+        requests.append((tx, rx))
+
+    def exchange():
+        for query, expected in requests:
+            sock.sendall(query)
+            receive(sock, scratch, expected)
+
+    exchange()
+    before = main_thread_time(proc.pid)
+    cpu = time.process_time_ns()
+    start = time.monotonic_ns()
+    for _ in range(rounds):
+        exchange()
+    elapsed = time.monotonic_ns() - start
+    cpu = time.process_time_ns() - cpu
+    after = main_thread_time(proc.pid)
+    sock.sendall(PING)
+    receive(sock, scratch, PONG)
+    commands = rounds * len(remote)
+    return dict(commands=commands, remote_slots=len(remote), depth=REDIRECT_DEPTH,
+                server_ns_per_command=thread_cost(before, after, commands),
+                driver_ns_per_command=round(cpu / commands, 2), wall_ns_per_command=round(elapsed / commands, 2))
+
+
 def trial(opts, binary, count, include_memory):
     # All ports have five decimal digits so serialized lengths agree.
     base = free_range(1, minimum=10000)
     args = [binary, "--port", str(base), "--cluster", str(base), str(count),
             "--max-clients", str(opts.peers + sum(opts.readers) + 4)]
-    expected = slot_map(base, ["127.0.0.1"] * count)
+    hosts = ["127.0.0.1"] * count
+    if opts.distinct_hosts:
+        for i in range(1, count):
+            hosts[i] = f"127.100.{100 + i // 128}.{100 + i % 128}"
+        for i in range(0, count, 4096):
+            args.extend(["--advertise", ",".join(hosts[i:i + 4096])])
+    expected = slot_map(base, hosts)
     scratch = memoryview(bytearray(131072))
     with ExitStack() as stack:
         proc = stack.enter_context(running(
             args, base, preexec_fn=lambda: os.sched_setaffinity(0, {opts.cpus[0]})))
+        row = {}
+        if opts.redirect_rounds:
+            row["startup"] = dict(thread_ns=main_thread_time(proc.pid), **sample([proc]))
         sock = connect(stack, base)
         costs = [timed(proc, sock, scratch, expected, d, opts.mib) for d in opts.depths]
-        row = dict(costs=costs)
+        row["costs"] = costs
         if include_memory and opts.peers:
             row["retained"] = retained(proc, base, opts.peers, scratch, expected)
         if opts.readers:
             row["get"] = [concurrent_get(base, sock, scratch, expected, readers, opts.probes)
                           for readers in [0, *opts.readers]]
+        if opts.redirect_rounds:
+            row["redirects"] = redirects(proc, sock, scratch, hosts, base, opts.keys, opts.redirect_rounds)
         return row
+
+
+def paired(rows, get):
+    pairs = [(get(r["baseline"]), get(r["candidate"])) for r in rows]
+    return round(median(a / b for a, b in pairs), 4) if all(a and b for a, b in pairs) else None
 
 
 def main():
@@ -210,6 +265,10 @@ def main():
     parser.add_argument("--readers", type=int, nargs="+", default=[],
                         help="also measure small GET latency with this many active discovery clients")
     parser.add_argument("--probes", type=int, default=256, help="GET samples per reader count")
+    parser.add_argument("--distinct-hosts", action="store_true",
+                        help="advertise a unique loopback IPv4 address for each owner")
+    parser.add_argument("--redirect-rounds", type=int, default=0,
+                        help="also measure startup and MOVED for every remote slot this many times")
     parser.add_argument("--cpus", type=int, nargs=2, metavar=("SERVER", "CLIENT"))
     args = parser.parse_args()
     available = sorted(os.sched_getaffinity(0))
@@ -223,7 +282,11 @@ def main():
         parser.error("use distinct reader counts from 1 to 32 and 1 through 65,536 probes")
     if any(n < 2 or n > 16384 for n in args.counts) or any(d < 1 or d > 128 for d in args.depths):
         parser.error("use 2 through 16,384 owners and depths 1 through 128")
+    if args.redirect_rounds < 0:
+        parser.error("redirect rounds must be nonnegative")
     os.sched_setaffinity(0, {args.cpus[1]})
+    if args.redirect_rounds:
+        args.keys = slot_keys()
     bins = {"candidate": args.ratdis.resolve()}
     if args.baseline:
         bins["baseline"] = args.baseline.resolve()
@@ -232,6 +295,7 @@ def main():
     print(json.dumps(dict(cpus=args.cpus, model=model, kernel=platform.release(),
                           python=platform.python_version(), trials=args.trials,
                           peers=args.peers, depths=args.depths, mib=args.mib, readers=args.readers, probes=args.probes,
+                          distinct_hosts=args.distinct_hosts, redirect_rounds=args.redirect_rounds,
                           sha256={k: sha256(v.read_bytes()).hexdigest() for k, v in bins.items()})), flush=True)
     for count in args.counts:
         rows = []
@@ -242,13 +306,14 @@ def main():
             print(json.dumps(dict(owners=count, trial=t + 1, **row)), flush=True)
         if args.baseline:
             for i, depth in enumerate(args.depths):
-                ratios = {}
-                for field in ("server_ns_per_map", "wall_ns_per_map"):
-                    pairs = [(r["baseline"]["costs"][i][field], r["candidate"]["costs"][i][field])
-                             for r in rows]
-                    ratios[field] = round(median(a / b for a, b in pairs), 4) if all(
-                        a and b for a, b in pairs) else None
+                ratios = {field: paired(rows, lambda r, d=i, f=field: r["costs"][d][f])
+                          for field in ("server_ns_per_map", "wall_ns_per_map")}
                 print(json.dumps(dict(owners=count, depth=depth, paired_speedup=ratios)), flush=True)
+            if args.redirect_rounds:
+                ratios = {field: paired(rows, lambda r, f=field: r["redirects"][f])
+                          for field in ("server_ns_per_command", "wall_ns_per_command")}
+                ratios["startup_thread_ns"] = paired(rows, lambda r: r["startup"]["thread_ns"])
+                print(json.dumps(dict(owners=count, redirect_speedup=ratios)), flush=True)
 
 
 if __name__ == "__main__":
