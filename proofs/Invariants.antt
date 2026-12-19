@@ -387,7 +387,7 @@ net-reclaim = record {
 abbrev pub net-serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → net-serve-given {𝓁, _} generics
 net-serve generics = record {
-  loop-store = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
+  loop-n = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
     × Inventory now.peers now.free;
   loop-j = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
     × Inventory now.peers now.free;
