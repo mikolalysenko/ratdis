@@ -148,13 +148,24 @@ The second equation holds for any deterministic state transition. The physical c
 
 The serving loop assembles reply slices and a count. For a standalone write group the [local release procedure](../src/delivery.rt) proves the following at every syscall. Either it is still publishing the batch, or the complete write, fdatasync, boundary xattr update and fsync have succeeded on one descriptor before a prefix of the specified sends. A failed publication returns without sends. On success every selected reply gets one sendto with its supplied bytes in order. Each result slot records that syscall’s return value. The [peer bookkeeping](../src/net.rt) keeps the unsent suffix on short writes and handles EINTR and EAGAIN. The event loop must establish an empty pending buffer before finishing a peer.
 
-Replicated delivery requires a majority result even for a read. Local read-only delivery requires an empty batch. Volatile delivery requires the absence of a journal. These are checked function contracts. There is no whole-program IO trace theorem linking every input to its output. The application still has to choose the correct file and socket descriptors, keep the input and reply slices associated with the right peer and supply each authentic voter response. Negative controls remove the commit, move the send ahead of publication and remove the successful majority check.
+### From an event to a client cursor
+
+[Observation.completed](../specs/Observation.antt) takes the postcondition of a successful `net::turn`, the 64-entry action array and the proved event-count bound. It constructs one report for the whole group.
+
+1. [Phase.separate](../specs/Phase.antt) identifies the end of the release protocol. It witnesses the correctly marked write, an empty local batch, the absence of a journal or the exchange with a matching majority. Only the suffix starting there is the client send phase.
+2. [Tickets.mapping](../specs/Tickets.antt) gives each event either its ticket or the sentinel 64. Every compact slot has a source. Real indices increase strictly in event order, including across skipped events.
+3. [Receipt.exact](../specs/Receipt.antt) proves that the suffix has exactly as many calls as tickets. Entry k is a send of the specified bytes to the specified descriptor with MSG_NOSIGNAL. Result k is the signed return from that very call.
+4. For any token appearing once in the group, [Cursor.isolate](../specs/Cursor.antt) connects its prepared state, actual result, final mask and final state. Resolving another event cannot change them. A skipped event preserves its peer. A positive short return advances the cursor by exactly the number of bytes sent. EINTR and EAGAIN retain the unsent bytes. A failed release leaves every prepared cursor untouched.
+
+An incomplete input with zero consumed bytes preserves the activity timestamp. A successful send or a consumed frame advances it to the current sample. At a sweep, [Peer::expired](../src/net.rt) returns true exactly when the configured interval is nonzero and the sampled time has reached the last activity plus the interval. This arithmetic proof makes no assumption about how frequently the loop runs. A stalled disk, process suspension or insufficient CPU can delay the next sweep.
+
+Replicated delivery requires a majority result even for a read. Local read-only delivery requires an empty batch. Volatile delivery requires the absence of a journal. These are checked function contracts. There is no whole-program IO trace theorem linking every input to its output. The application still has to maintain descriptor identity across turns, choose the correct inode and supply each authentic voter response. Negative controls remove the commit, move the send ahead of publication and remove the successful majority check.
 
 The [storage protocol](storage.md) uses a separate synced end on the inode. Under those assumptions the durable end identifies a complete sequence S. Bytes after that end are ignored even if they form complete records. A group that reached the new boundary before losing its reply can supersede an earlier write.
 
 ## Further proof work
 
-* Bound the time an incomplete frame can hold a connection, including irreparable prefixes that receive no further bytes.
-* Connect the checked dispatcher and pipeline history to socket publication.
+* Prove the sweep visits every expired peer and returns each released slot to the free list exactly once.
+* Extend the single-group result over repeated waits, admissions, descriptor reuse and disconnections.
 * Connect successful replay to file selection, compaction and the full restart path. Exercise real filesystem and device faults separately.
 * The [election model](../specs/Consensus.antt) assumes legal voter traces and state-preserving transfers. Link the network and storage implementation to those premises. Membership remains static until an offline rebuild.
