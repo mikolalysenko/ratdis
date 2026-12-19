@@ -1,0 +1,114 @@
+-- Selection is sparse in event space but dense in send space.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use delivery-Reply
+from Rattle.ratdis.specs.Group use Peers
+from Rattle.ratdis.specs.Emit use TicketOrder, Ticket
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, at_bound, same_or_not
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use length, length-append, get_elem?, get_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, subst
+
+abbrev pub Match : Peers → List ℕ → List ℕ → List ℕ → ℕ → List delivery-Reply → ℕ → Type 0
+Match ps slots events actions i rs k =
+    let selected = Ticket ps slots (get_or events i 0) (get_or actions i 0) in
+    ((k ≡ 64) × selected None)
+    ⊎ ((r : delivery-Reply) × (get_elem? rs k ≡ Some r) × selected (Some r))
+
+-- A later element never overwrites an earlier ticket.
+abbrev Growing : List delivery-Reply → List delivery-Reply → Type 0
+Growing rs more = (i : ℕ) (r : delivery-Reply) → get_elem? rs i ≡ Some r → get_elem? more i ≡ Some r
+
+-- Characterize a single extension independently of the preceding events.
+abbrev Next : Peers → List ℕ → List ℕ → List ℕ → ℕ → List delivery-Reply →
+    List delivery-Reply → ℕ → Type 0
+Next ps slots events actions n rs more k =
+    (length more ≤ suc (length rs))
+    × Growing rs more
+    × Match ps slots events actions n more k
+    × ((k ≡ 64) ⊎ (k ≡ length rs))
+    × ((j : ℕ) → length rs ≤ j → j < length more → k ≡ j)
+
+extend : (ps : Peers) (slots events actions : List ℕ) (n : ℕ)
+    (rs more : List delivery-Reply) (it : Option delivery-Reply) →
+    Ticket ps slots (get_or events n 0) (get_or actions n 0) it →
+    more ≡ elim it [ None ↦ rs | Some r ↦ rs ++ [ r ] ] →
+    Next ps slots events actions n rs more (elim it [ None ↦ 64 | Some _ ↦ length rs ])
+extend ps slots events actions n rs more None choice same =
+    (grind only same, λ i r at. grind only (same, at), inl (refl, choice), inl refl,
+        λ j low high. absurd (grind only (same, low, high)))
+extend ps slots events actions n rs more (Some r) choice appended =
+    let len = length-append rs [ r ] in
+    (grind only (appended, len),
+        λ i x at. grind only (appended, at, at_front rs [ r ] i (at_bound rs i at)),
+        inr (r, grind only (appended, at_end rs r), choice), inr refl,
+        λ j low high. grind only (appended, low, high, len))
+
+-- Each event has its own ticket or the sentinel. Each real result slot
+-- belongs to exactly one event and is ordered by its source event.
+abbrev pub Mapping : Peers → List ℕ → List ℕ → List ℕ → ℕ → List delivery-Reply → List ℕ → Type 0
+Mapping ps slots events actions n rs positions =
+    (length positions ≡ n) × (length rs ≤ n)
+    × ((i : ℕ) → i < n → (k : ℕ) × (get_elem? positions i ≡ Some k)
+        × Match ps slots events actions i rs k)
+    × ((k : ℕ) → k < length rs → (i : ℕ) × (i < n) × (get_elem? positions i ≡ Some k))
+    × ((i j k l : ℕ) → i < j → j < n → k < 64 → l < 64 →
+        get_elem? positions i ≡ Some k → get_elem? positions j ≡ Some l → k < l)
+
+push : (ps : Peers) (slots events actions : List ℕ) (n : ℕ)
+    (rs more : List delivery-Reply) (prior positions : List ℕ) (last : ℕ) →
+    Mapping ps slots events actions n rs prior → Next ps slots events actions n rs more last →
+    positions ≡ prior ++ [ last ] → Mapping ps slots events actions (suc n) more positions
+push ps slots events actions n rs more prior positions last old add wrote =
+    let end : get_elem? positions n ≡ Some last = grind only (old.0, wrote, at_end prior last) in
+    let kept : (i : ℕ) → i < n → get_elem? positions i ≡ get_elem? prior i =
+        λ i h. grind only (wrote, at_front prior [ last ] i (omega only (old.0, h))) in
+    (grind only (old.0, wrote, length-append prior [ last ]), omega only (old.1, add.0),
+        λ i h. elim (same_or_not i n) [
+            inl same ↦ (last, grind only (same, end),
+                subst (λ j. Match ps slots events actions j more last) (grind only same) add.2)
+          | inr other ↦
+                let below : i < n = omega only (h, other) in
+                let item = old.2 i below in
+                (item.0, grind only (kept i below, item.1), elim item.2 [
+                    inl absent ↦ inl absent
+                  | inr present ↦ inr (present.0, add.1 item.0 present.0 present.1, present.2)
+                ])
+        ],
+        λ k h.
+            let split : k < length rs ⊎ length rs ≤ k = omega in
+            elim split [
+                inl before ↦
+                    let source = old.3 k before in
+                    (source.0, omega only source.1, grind only (source.2, kept source.0 source.1))
+              | inr here ↦ (n, omega, grind only (end, add.4 k here h))
+            ],
+        λ i j k l earlier h low high left right.
+            let inside : i < n = omega only (earlier, h) in
+            let at : get_elem? prior i ≡ Some k = grind only (left, kept i inside) in
+            elim (same_or_not j n) [
+                inl same ↦
+                    let item = old.2 i inside in
+                    let bound : k < length rs = elim item.2 [
+                        inl absent ↦ absurd (grind only (item.1, at, low, absent.0))
+                      | inr present ↦ grind only (at_bound rs item.0 present.1, item.1, at)
+                    ] in
+                    grind only (same, right, high, add.3, end, bound)
+              | inr other ↦
+                    let below : j < n = omega only (h, other) in
+                    old.4 i j k l earlier below low high at (grind only (kept j below, right))
+            ])
+
+pub mapping : (ps : Peers) (slots events actions : List ℕ) (n : ℕ)
+    (rs : List delivery-Reply) (positions : List ℕ) →
+    TicketOrder ps slots events actions n rs positions →
+    Mapping ps slots events actions n rs positions
+mapping ps slots events actions zero rs positions empty =
+    (grind only empty.1, grind only empty.0, λ i h. absurd (omega only h),
+        λ k h. absurd (grind only (h, empty.0)), λ i j k l _ h. absurd (omega only h))
+mapping ps slots events actions (suc n) rs positions order =
+    let prior = mapping ps slots events actions n order.0 order.1 order.2 in
+    let more = extend ps slots events actions n order.0 rs order.3 order.4 order.5 in
+    push ps slots events actions n order.0 rs order.1 positions
+        (elim order.3 [ None ↦ 64 | Some _ ↦ length order.0 ]) prior more order.6

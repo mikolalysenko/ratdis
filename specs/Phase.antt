@@ -1,0 +1,71 @@
+-- Separate the authorization step from the suffix of actual client sends.
+-- In particular, replica sends in the prefix cannot count as client receipts.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use journal-Journal, quorum-Owner, delivery-Reply, replicate-Acks
+from Rattle.ratdis.specs.Group use Log
+from Rattle.ratdis.specs.Commit use Plain, Mirrored, Applied
+from Rattle.ratdis.specs.Boundary use Marker
+from Rattle.ratdis.specs.Release use Published, Quorum
+from Rattle.ratdis.specs.Confirm use Exchanged
+from Rattle.ratdis.specs.Emit use Issued
+from RattleIntegers.Integer use ℤ
+from RattleGenerated.Prelude use Option, Some, None
+from native.List use length
+from std.List use List
+from std.Bool use true
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl
+
+abbrev pub PublishedAt : journal-Journal → Option quorum-Owner → Log → Log → Type 0
+PublishedAt j leader before ready = elim leader [
+    None ↦ ((length j.pending ≡ 0) × (before ≡ ready))
+        ⊎ ((0 < length j.pending) × (mark : List ℕ)
+            × Marker (j.synced + length j.pending) mark × Published j.fd j.pending mark before ready true)
+  | Some owner ↦ (copied : Log) × Mirrored j.fd j.pending before copied true
+        × (owner.point.bytes ≡ j.synced) × (0 < owner.point.term)
+        × (votes : replicate-Acks) × Exchanged owner.peers owner.point j.pending copied ready votes
+        × Quorum votes
+]
+
+abbrev pub Authorized : Option journal-Journal → Log → Log → Type 0
+Authorized log before ready = elim log [
+    None ↦ before ≡ ready
+  | Some j ↦ (16 ≤ j.synced) × (j.synced + length j.pending ≤ 1073741824)
+        × PublishedAt j j.leader before ready
+]
+
+after_release : (j : journal-Journal) (leader : Option quorum-Owner) (rs : List delivery-Reply)
+    (results : List ℤ) (before after : Log) → Applied j leader rs results before after true →
+    (ready : Log) × PublishedAt j leader before ready × Plain rs results ready after
+after_release j None rs results before after success =
+    elim success [
+        inl read ↦ (before, inl (read.0, refl), read.2)
+      | inr write ↦ elim write.1.2 [
+            inl bad ↦ absurd (grind only bad.0)
+          | inr ok ↦ (ok.1, inr (write.0, write.1.0, write.1.1, ok.2), (ok.3, ok.4))
+        ]
+    ]
+after_release j (Some owner) rs results before after success =
+    elim success [
+        inl bad ↦ absurd (grind only bad.1)
+      | inr copied ↦ elim copied.2 [
+            inl refused ↦ absurd (grind only refused.1)
+          | inr barrier ↦ elim barrier.7 [
+                inl short ↦ absurd (grind only short.2)
+              | inr ok ↦ (barrier.4, (copied.0, copied.1, barrier.0, barrier.1,
+                    barrier.5, barrier.6, ok.0), (ok.2, ok.3))
+            ]
+        ]
+    ]
+
+pub separate : (log : Option journal-Journal) (rs : List delivery-Reply)
+    (results : List ℤ) (before after : Log) → Issued log rs results before after true →
+    (ready : Log) × Authorized log before ready × Plain rs results ready after
+separate None rs results before after success = (before, refl, success.1)
+separate (Some j) rs results before after success =
+    elim success [
+        inl outside ↦ absurd (grind only outside.2)
+      | inr inside ↦
+            let phase = after_release j j.leader rs results before after inside.2 in
+            (phase.0, (inside.0, inside.1, phase.1), phase.2)
+    ]

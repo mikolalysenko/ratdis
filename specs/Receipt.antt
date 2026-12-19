@@ -1,0 +1,87 @@
+-- Derive the socket and the signed return value from the same entry of
+-- the actual IO log. The prefix can include disk and replica traffic.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use delivery-Reply
+from Rattle.ratdis.specs.Group use Log
+from Rattle.ratdis.specs.Release use Sent, Receipts
+from Rattle.ratdis.specs.Commit use Plain
+from Rattle.std.specs.System.Linux use IsCall, request
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, at_bound, at_take, same_or_not
+from RattleIntegers.Integer use ℤ, pos
+from RattleGenerated.Prelude use Some
+from native.List use length, length-append, get_elem?, get_or, get_elem?-eq-get_or, take, take-take
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, subst
+
+abbrev Entries : (ℕ → Exchange → Type 0) → ℕ → Log → Log → Type 0
+Entries property n before after =
+    (length after ≡ length before + n)
+    × ((i : ℕ) → i < n → (call : Exchange)
+        × (get_elem? after (length before + i) ≡ Some call) × property i call)
+
+start : (property : ℕ → Exchange → Type 0) (before after : Log) →
+    before ≡ after → Entries property 0 before after
+start property before after same =
+    (grind only same, λ i h. absurd (omega only h))
+
+step : (property : ℕ → Exchange → Type 0) (n : ℕ) (before mid after : Log) (x : Exchange) →
+    Entries property n before mid → mid ++ [ x ] ≡ after → property n x →
+    Entries property (suc n) before after
+step property n before mid after x previous appended here =
+    (grind only (previous.0, appended, length-append mid [ x ]),
+    λ i inside. elim (same_or_not i n) [
+        inl same ↦ (x, grind only (same, previous.0, appended, at_end mid x),
+            subst (λ j. property j x) (grind only same) here)
+      | inr earlier ↦
+            let row = previous.1 i (omega only (inside, earlier)) in
+            let kept = at_front mid [ x ] (length before + i)
+                (omega only (previous.0, inside, earlier)) in
+            (row.0, grind only (row.1, kept, appended), row.2)
+    ])
+
+abbrev pub Requested : delivery-Reply → Exchange → Type 0
+Requested r = IsCall (request "sendto" [ r.fd, length r.bytes.now, 16384, 0, 0 ] [ r.bytes.now ])
+
+abbrev Outgoing : List delivery-Reply → ℕ → Exchange → Type 0
+Outgoing rs i call = (r : delivery-Reply) × (get_elem? rs i ≡ Some r) × Requested r call
+
+requests : (rs : List delivery-Reply) (n : ℕ) (before after : Log) →
+    Sent rs n before after → Entries (Outgoing rs) n before after
+requests rs zero before after same = start (Outgoing rs) before after same
+requests rs (suc n) before after sent =
+    step (Outgoing rs) n before sent.0 after sent.4.call
+        (requests rs n before sent.0 sent.1) sent.4.is_next (sent.2, sent.3, sent.4.is_call)
+
+abbrev Returned : List ℤ → ℕ → Exchange → Type 0
+Returned results i call = get_elem? results i ≡ Some call.result
+
+responses : (results : List ℤ) (n : ℕ) (before after : Log) →
+    Receipts n (take n results) before after → Entries (Returned results) n before after
+responses results zero before after same = start (Returned results) before after same
+responses results (suc n) before after sent =
+    let previous : Receipts n (take n results) before sent.0 =
+        grind only (sent.1, take-take n (suc n) results) in
+    step (Returned results) n before sent.0 after sent.2
+        (responses results n before sent.0 previous) sent.3
+        (grind only (sent.4, at_take results (suc n) n (omega)))
+
+-- A completed send phase has exactly one call for each compact slot.
+-- The postcondition uses the very same get_or expression as peer.finish.
+pub exact : (rs : List delivery-Reply) (results : List ℤ) (before after : Log) →
+    Plain rs results before after →
+    (length after ≡ length before + length rs)
+    × ((k : ℕ) (r : delivery-Reply) → get_elem? rs k ≡ Some r →
+        (call : Exchange) × (get_elem? after (length before + k) ≡ Some call)
+        × Requested r call × (get_or results k (pos 0) ≡ call.result))
+exact rs results before after plain =
+    let sent = requests rs (length rs) before after plain.0 in
+    let got = responses results (length rs) before after plain.1 in
+    (sent.0, λ k r at.
+        let fits = at_bound rs k at in
+        let s = sent.1 k fits in
+        let t = got.1 k fits in
+        let same : s.0 ≡ t.0 = grind only (s.1, t.1) in
+        let found = get_elem?-eq-get_or results (pos 0) (at_bound results k t.2) in
+        (s.0, s.1, grind only (at, s.2.1, s.2.2), grind only (t.2, found, same)))

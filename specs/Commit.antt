@@ -1,7 +1,7 @@
 -- The release policy is selected by the journal that owns the outstanding
 -- bytes. Local reads may bypass persistence only when there are no bytes.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.ratdis.types use journal-Journal, delivery-Reply
+from Rattle.ratdis.types use journal-Journal, delivery-Reply, quorum-Owner
 from Rattle.ratdis.specs.Release use Write, Sending, Sent, Receipts, Appending, Appended, Awaiting, Barrier
 from Rattle.std.specs.System.Io use Exchange
 from RattleIntegers.Integer use pos, ℤ
@@ -37,15 +37,21 @@ Deciding j replies before log =
                 × Awaiting owner.peers owner.point j.pending replies copied log)
     ]
 
-abbrev pub Decided : journal-Journal → List delivery-Reply → List ℤ →
+abbrev pub Applied : journal-Journal → Option quorum-Owner → List delivery-Reply → List ℤ →
     List Exchange → List Exchange → Bool → Type 0
-Decided j replies results before after ok =
+Applied j leader replies results before after ok =
     let end = j.synced + length j.pending in
-    (((j.synced < 16) ⊎ (1073741824 < end)) × (before ≡ after) × (ok ≡ false))
-    ⊎ ((16 ≤ j.synced) × (end ≤ 1073741824) × elim j.leader [
+    elim leader [
         None ↦ ((length j.pending ≡ 0) × (ok ≡ true) × Plain replies results before after)
             ⊎ ((0 < length j.pending) × Appended j.fd end j.pending replies results before after ok)
       | Some owner ↦ (Mirrored j.fd j.pending before after false × (ok ≡ false))
             ⊎ ((copied : List Exchange) × Mirrored j.fd j.pending before copied true
                 × Barrier owner.peers owner.point j.synced j.pending replies results copied after ok)
-    ])
+    ]
+
+abbrev pub Decided : journal-Journal → List delivery-Reply → List ℤ →
+    List Exchange → List Exchange → Bool → Type 0
+Decided j replies results before after ok =
+    let end = j.synced + length j.pending in
+    (((j.synced < 16) ⊎ (1073741824 < end)) × (before ≡ after) × (ok ≡ false))
+    ⊎ ((16 ≤ j.synced) × (end ≤ 1073741824) × Applied j j.leader replies results before after ok)
