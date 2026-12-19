@@ -73,3 +73,30 @@ the server's main-thread CPU time divided by timed commands. This helps
 spot contention on a shared machine. It excludes time descheduled or
 blocked on I/O and CPU time on helper threads. Use wall-clock throughput
 and latency for end-to-end comparisons.
+
+## Key-slot queries and WAL recovery
+
+```sh
+python3 -B bench/paths.py ./old/ratdis bazel-bin/ratdis --trials 6
+```
+
+Use a pair of Linux binaries with compatible WAL formats. The script pins the
+server and client to distinct CPUs, alternates the order, and prints JSON lines
+with binary digests and paired observations. `speedup` divides baseline elapsed
+time by candidate elapsed time.
+
+* `--only slots` measures complete pipelined `CLUSTER KEYSLOT` requests with 12,
+  64 and 512-byte binary keys without opening braces. Every reply must match
+  Python's independent XMODEM calculation. The per-operation thread cost uses
+  Linux schedstat around the timed interval where available.
+* `--only wal` builds a temporary journal of 4 KiB overwrites using the baseline.
+  The default is 16,384 records, about 64.5 MiB. It runs both `--check` and real
+  restarts. Every restart must return the last value, and both modes must leave
+  the WAL digest and committed length unchanged. The startup timer includes
+  polling for a successful PING at 10 ms intervals. The CPU totals cover the
+  whole child process. The wall timer excludes verification and teardown.
+
+Choose a local, xattr-capable filesystem with `--scratch`. These are warm-cache
+measurements. A memory-backed volume measures replay and copying under those
+conditions. Physical storage, flush latency and cold page faults can change the
+results substantially.
