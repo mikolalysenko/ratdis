@@ -216,3 +216,4 @@ Served before after old new q now three prefix output i hit =
     × (after ≡ set before b (changed entries b i hit q now old))
     × (output ≡ prefix ++ Answer entries b i hit q now old three)
     × (Sound before → Lookup before q.key.now now i hit)
+    × (b < 4096) × (b < length before) × Suitable q now

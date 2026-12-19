@@ -157,6 +157,20 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for skipping a byte during replay")
         print("rejected one-byte skip between encoded records", flush=True)
+        codec.write_text(original)
+
+        store = package / "specs" / "Store.antt"
+        original = store.read_text()
+        old = "staged ++ encoded (j.synced + length staged) r"
+        if original.count(old) != 1:
+            raise SystemExit("stale live-to-replay control")
+        store.write_text(original.replace(old, old.replace("length staged", "length staged + 1")))
+        result = run(package)
+        if (result.returncode == 0 or "Bridge.antt" not in result.stdout
+                or "trace.1.2, length-append, append-nil" not in result.stdout):
+            print(result.stdout[-3000:])
+            raise SystemExit("missing rejection for wrong offset in live log")
+        print("rejected one-byte shift between live and replay offsets", flush=True)
 
 
 def bazel(package, function=None, *, focused=False):

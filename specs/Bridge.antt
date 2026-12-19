@@ -1,0 +1,227 @@
+-- Relate the records staged by serving a request to the physical
+-- transition system used by the streaming recovery procedure.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use cache-Entry, journal-Journal, kv-Action, command-Store, client-Session, resp-Frame
+from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult
+from Rattle.ratdis.specs.Hash use bucket
+from Rattle.ratdis.specs.Read use Loaded, Consistent
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.ratdis.specs.Store use Choice, Suitable, change, stamp, room, Saved, changed,
+    ActionLog, full, writing, tick, allowed
+from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
+from Rattle.ratdis.specs.Codec use Legal, exact_width
+from Rattle.ratdis.specs.Transition use Image, Table, apply, start, clear, put, Enabled, Run, single, empty, concat, readback
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use length, take, drop, get_elem?, get_or, set, set-get_or, length-append
+from native.Bool use ltb, eqb
+from std.List use List, [], ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym
+from std.Bool use Bool, true, false, cond, ◌&&◌
+
+abbrev pub end : journal-Journal → ℕ
+end j = j.synced + length j.pending
+
+-- The sync offset is unchanged. The exact suffix of pending bytes must
+-- both decode and satisfy all per-record preconditions at their positions.
+abbrev pub Delta : Table → Table → Option journal-Journal → Option journal-Journal → Type 0
+Delta t u old new = elim old [
+    None ↦ new ≡ None
+  | Some j ↦ (k : journal-Journal) × (new ≡ Some k) × (k.synced ≡ j.synced)
+      × (xs : List ℕ) × (k.pending ≡ j.pending ++ xs)
+      × Run (end j) (start t j.floor) xs (start u k.floor)
+]
+
+pub steady : (t : Table) (log : Option journal-Journal) → Delta t t log log
+steady _ None = refl
+steady t (Some j) = (j, refl, refl, [], sym (append-nil j.pending), empty (end j) (start t j.floor))
+
+pub trans : (t u v : Table) (a b c : Option journal-Journal) →
+    Delta t u a b → Delta u v b c → Delta t v a c
+trans _ _ _ None _ _ p q = grind only (p, q)
+trans _ _ _ (Some _) None _ p _ = absurd (grind only p.1)
+trans t u v (Some j) (Some k) c p q =
+    let same : k ≡ p.0 = grind only p.1 in
+    let next = concat (end j) (start t j.floor) (start u k.floor) (start v q.0.floor)
+        p.3 q.3 (grind only (same, p.5)) (grind only (same, p.2, p.4, length-append, q.5)) in
+    (q.0, q.1, grind only (same, p.2, q.2), p.3 ++ q.3,
+        grind only (same, p.4, q.4, append_assoc j.pending p.3 q.3), next)
+
+pub enabled : (t : Table) (floor b i : ℕ) (q : kv-Action) (now : ℕ) (hit : Bool) →
+    b < 4096 → b < length t → Choice (get_or t b []) q.key.now now i hit →
+    writing q hit ≡ true → full q i ≡ false →
+    Enabled (start t floor) (change q b i)
+enabled t floor b i q now hit bound inside choice writes free =
+    let pos : i < 16 = grind only (choice.1, choice.2, writes, free) in
+    let addr : ((b * 16 + i) / 16 ≡ b) × ((b * 16 + i) % 16 ≡ i) = (omega only pos, omega only pos) in
+    inr (omega only (bound, pos), omega only (inside, addr.0), grind only (addr, choice.0),
+        λ delete.
+            let found = choice.2 (grind only (writes, delete)) in
+            let index = at_bound (get_or t b []) i found.2 in
+            (grind only (index, addr), λ old entry. grind only (found.2, found.3, found.4, addr, entry)))
+
+pub clock : (t : Table) (at floor when : ℕ) (advance : Bool) →
+    (advance ≡ true → (16 ≤ at) × (at + 28 ≤ 1073741824)
+        × (floor < when) × (when ≤ 9223372036854775807)) →
+    Run at (start t floor) (cond advance (encoded at (stamp when)) [])
+        (start t (cond advance when floor))
+clock t at floor when false _ = empty at (start t floor)
+clock t at floor when true bounds =
+    let ok = bounds refl in
+    let legal : Legal at (stamp when) =
+        (ok.0, ok.1, omega, omega,
+            (inr (refl, refl, refl, omega only ok.2, ok.3, refl), inl ok.3, λ _. refl)) in
+    single at (start t floor) (stamp when) legal (inl (refl, ok.2))
+
+abbrev pub update : Table → ℕ → ℕ → kv-Action → Table
+update t b i q =
+    let es = get_or t b [] in
+    set t b (cond (eqb q.deadline 0) (clear es i)
+        (put es i q.key.now q.value.now q.deadline))
+
+pub cell : (t : Table) (at floor b i : ℕ) (q : kv-Action) (now : ℕ) (hit write : Bool) →
+    b < 4096 → b < length t → Choice (get_or t b []) q.key.now now i hit →
+    Suitable q now → full q i ≡ false →
+    (write ≡ true → (writing q hit ≡ true) × (16 ≤ at) × (at + width (change q b i) ≤ 1073741824)) →
+    Run at (start t floor) (cond write (encoded at (change q b i)) [])
+        (start (cond write (update t b i q) t) floor)
+cell t at floor _ _ _ _ _ false _ _ _ _ _ _ = empty at (start t floor)
+cell t at floor b i q now hit true bound inside choice suitable free bounds =
+    let ok = bounds refl in
+    let can = enabled t floor b i q now hit bound inside choice ok.0 free in
+    let pos : i < 16 = grind only (choice.1, choice.2, ok.0, free) in
+    let addr : ((b * 16 + i) / 16 ≡ b) × ((b * 16 + i) % 16 ≡ i) × (b * 16 + i < 65536) =
+        (omega only pos, omega only pos, omega only (bound, pos)) in
+    let legal : Legal at (change q b i) =
+        (ok.1, ok.2, suitable.0, suitable.1, (inl addr.2, suitable.4,
+            λ deleted. grind only (suitable.5 deleted))) in
+    grind only (addr, single at (start t floor) (change q b i) legal can)
+
+pub saved : (t : Table) (j k : journal-Journal) (b i : ℕ) (q : kv-Action) (now when : ℕ) (hit ok : Bool) →
+    b < 4096 → b < length t → Choice (get_or t b []) q.key.now now i hit →
+    Suitable q now → full q i ≡ false → when ≤ now →
+    Saved (Some j) (Some k) when (writing q hit) (change q b i) ok →
+    Delta t (cond (ok && writing q hit) (update t b i q) t) (Some j) (Some k)
+saved t j k b i q now when hit ok bound inside choice suitable free time trace =
+    let step = ok && ltb j.floor when in
+    let write = ok && writing q hit in
+    let ts = cond step (encoded (end j) (stamp when)) [] in
+    let xs = cond write (encoded (end j + length ts) (change q b i)) [] in
+    let f = cond step when j.floor in
+    let u = cond write (update t b i q) t in
+    let prior = clock t (end j) j.floor when step (λ yes.
+        grind only (trace.0, yes, time, suitable.2)) in
+    let more = cell t (end j + length ts) f b i q now hit write
+        bound inside choice suitable free (λ yes.
+            grind only (trace.0, yes, exact_width (end j) (stamp when))) in
+    let run = concat (end j) (start t j.floor) (start t f) (start u f) ts xs prior more in
+    let eq : k.pending ≡ j.pending ++ (ts ++ xs) =
+        grind only (trace.1.2, length-append, append-nil, append_assoc) in
+    (k, refl, trace.1.0, ts ++ xs, eq, grind only (trace.1.1, run))
+
+pub cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+cases true = inl refl
+cases false = inr refl
+
+pub action : (t u : Table) (old new : Option journal-Journal) (b i : ℕ) (q : kv-Action) (now : ℕ) (hit : Bool) →
+    b < 4096 → b < length t → Suitable q now → Choice (get_or t b []) q.key.now now i hit →
+    ActionLog (get_or t b []) b i hit q now old new →
+    u ≡ set t b (changed (get_or t b []) b i hit q now old) →
+    Delta t u old new
+action _ _ None _ _ _ _ _ _ _ _ _ _ written _ = grind only written
+action _ _ (Some _) None _ _ _ _ _ _ _ _ _ written _ = absurd (grind only written)
+action t u (Some j) (Some k) b i q now hit bound inside suitable choice written updated =
+    let es = get_or t b [] in
+    let when = tick es i hit q now (Some j) in
+    let ok = allowed es b i hit q now (Some j) in
+    let same = set-get_or t b [] in
+    elim (cases (full q i)) [
+        inl refuse ↦ grind only (same, written, updated, refuse, steady t (Some j))
+      | inr free ↦
+          let table : u ≡ cond (ok && writing q hit) (update t b i q) t =
+              grind only (free, updated, same) in
+          let next = saved t j k b i q now when hit ok bound inside choice suitable free
+              (grind) (grind only (free, written)) in
+          grind only (table, next)
+    ]
+
+abbrev pub Recorded : command-Store → command-Store → Type 0
+Recorded a b = Delta a.cache.buckets b.cache.buckets a.journal b.journal
+
+pub issued : (f : resp-Frame) (now : ℕ) (a b : command-Store) (first last : client-Session)
+    (prefix output : List ℕ) → Effect f now a b first last prefix output → Recorded a b
+issued f now a b first last prefix output effect =
+    let same = steady a.cache.buckets a.journal in
+    elim effect.2 [
+        inl unchanged ↦ grind only (unchanged, same)
+      | inr cmd ↦ elim (effect.1 cmd.0 cmd.1) [
+            inl moved ↦ grind only (moved.0, same)
+          | inr local ↦
+              let done = local.3 in
+              action a.cache.buckets b.cache.buckets a.journal b.journal (bucket cmd.0.key.now) local.1 cmd.0 now
+                  local.2 done.5 done.6 done.7 done.0 done.1 done.2
+        ]
+    ]
+
+pub sequence : (bytes : List ℕ) (now : ℕ) (a : command-Store) (first : client-Session) (prefix : List ℕ)
+    (at : ℕ) (b : command-Store) (last : client-Session) (output : List ℕ) (n : ℕ) →
+    History bytes now a first prefix at b last output n → Recorded a b
+sequence _ _ a _ _ _ _ _ _ zero init = grind only (init.1, steady a.cache.buckets a.journal)
+sequence bytes now a first prefix at b last output (suc n) trace =
+    let mid = trace.1 in
+    let before = sequence bytes now a first prefix trace.0 mid trace.2 trace.3 n trace.5 in
+    let after = issued trace.4 now mid b trace.2 last trace.3 output trace.8 in
+    trans a.cache.buckets mid.cache.buckets b.cache.buckets a.journal mid.journal b.journal before after
+
+-- Includes every complete command preceding a terminal protocol error.
+pub batch : (bytes : List ℕ) (now : ℕ) (a : command-Store) (first : client-Session) (prefix : List ℕ)
+    (at : ℕ) (b : command-Store) (last : client-Session) (out : List ℕ) (reject : Bool) →
+    BatchResult bytes now a first prefix at b last out reject → Recorded a b
+batch bytes now a first prefix at b last out false done =
+    sequence bytes now a first prefix at b last out done.count done.serial
+batch bytes now a first prefix at b last _ true done =
+    sequence bytes now a first prefix at b last done.0 done.1.count done.1.serial
+
+-- stable excludes the 16-byte file header. The on-disk prefix and
+-- outstanding group together describe the exact current physical state.
+pub record Stored (initial : Table) (stable : List ℕ) (t : Table) (j : journal-Journal) : Type 0 where
+    pub offset : j.synced ≡ 16 + length stable
+    pub witness : Run 16 (start initial 0) (stable ++ j.pending) (start t j.floor)
+
+pub extend : (initial : Table) (stable : List ℕ) (t u : Table) (j : journal-Journal)
+    (new : Option journal-Journal) → Stored initial stable t j → Delta t u (Some j) new →
+    (k : journal-Journal) × (new ≡ Some k) × Stored initial stable u k
+extend initial stable t u j new state delta =
+    let k = delta.0 in
+    let prior = stable ++ j.pending in
+    let at : end j ≡ 16 + length prior =
+        grind only (state.offset, length-append stable j.pending) in
+    let joined = concat 16 (start initial 0) (start t j.floor) (start u k.floor) prior delta.3
+        state.witness (grind only (delta.5, at)) in
+    (k, delta.1, record {
+        offset = grind only (state.offset, delta.2);
+        witness = grind only (joined, delta.4, append_assoc stable j.pending delta.3)
+    })
+
+pub publish : (initial : Table) (stable : List ℕ) (t : Table) (j k : journal-Journal) →
+    Stored initial stable t j → k.synced ≡ end j → k.pending ≡ [] → k.floor ≡ j.floor →
+    Stored initial (stable ++ j.pending) t k
+publish initial stable t j k state offset cleared same = record {
+    offset = grind only (offset, state.offset, length-append stable j.pending);
+    witness = grind only (state.witness, cleared, same, append-nil (stable ++ j.pending))
+}
+
+-- No restriction on bytes beyond the published frontier. The hypothesis
+-- about file contents is separate from the kernel's read consistency.
+pub restart : (initial : Table) (stable : List ℕ) (t : Table) (j : journal-Journal)
+    (fd base first : ℕ) (disk : List ℕ) (log : List Exchange) (recovered : Image) →
+    Stored initial stable t j →
+    end j ≤ length disk → drop 16 (take (end j) disk) ≡ stable ++ j.pending →
+    Consistent fd base first disk log → Loaded fd base first (end j) initial recovered log →
+    recovered ≡ start t j.floor
+restart initial stable t j fd base first disk log recovered state size prefix reads loaded =
+    let run = loaded.1 disk size reads in
+    let decoded = readback (start initial 0) recovered state.witness.changes
+        state.witness.valid (grind only (run, prefix, state.witness.exact)) in
+    grind only (decoded.1, state.witness.effect)

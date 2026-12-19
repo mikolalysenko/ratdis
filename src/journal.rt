@@ -435,7 +435,8 @@ impl Journal {
     fn drain_to(&mut self, file: &mut File) -> io::Result<()>
         ensures written {
             elim result [
-                Ok _ ↦ (length self.new.pending ≡ 0)
+                Ok _ ↦ (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
+                    × (length self.new.pending ≡ 0)
                     × (self.new.synced ≡ self.old.synced + length self.old.pending)
               | Err _ ↦ self.new ≡ self.old
             ]
@@ -454,7 +455,8 @@ impl Journal {
         requires space { length self.old.pending ≤ 772636 }
         ensures settled {
             elim result [
-                Ok _ ↦ (length self.new.pending ≡ 0)
+                Ok _ ↦ (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
+                    × (length self.new.pending ≡ 0)
                     × (self.new.synced ≡ self.old.synced + length self.old.pending)
               | Err _ ↦ (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced)
             ]

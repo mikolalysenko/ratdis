@@ -4,7 +4,7 @@ from Rattle.ratdis.types use cache-Entry
 from Rattle.ratdis.specs.Recovery use Mutation, size, width, encoded, fold, followed_by, exact
 from Rattle.ratdis.specs.Codec use Legal, Valid, stream, stream_length, join_fields, cut_stream
 from native.List use set, length, get_or, get_elem?, take, drop, length-take, drop-take
-from RattleGenerated.Prelude use Some
+from RattleGenerated.Prelude use Some, ⊤
 from std.Logic use ◌⊎◌
 from native.Bool use eqb
 from std.Bool use cond
@@ -52,20 +52,34 @@ Enabled image r =
         × (r.deadline ≡ 0 → (i < length entries) × ((old : cache-Entry) →
             get_elem? entries i ≡ Some old → (0 < old.deadline) × (old.key ≡ r.key))))
 
+-- Every step passes the actual physical preconditions at its own
+-- intermediate state. A well-encoded but impossible delete is excluded.
+abbrev pub Accepted : Image → List Mutation → Type 0
+Accepted _ [] = ⊤
+Accepted s (r ∷ rs) = Enabled s r × Accepted (apply s r) rs
+
+pub connected : (s : Image) (xs ys : List Mutation) → Accepted s xs →
+    Accepted (fold apply s xs) ys → Accepted s (xs ++ ys)
+connected _ [] _ _ more = more
+connected s (x ∷ xs) ys first more =
+    (first.0, connected (apply s x) xs ys first.1 more)
+
 -- Unlike a statement about the existence of *some* possible log, the
 -- witness here must re-encode to every byte of the supplied input.
 pub record Run (at : ℕ) (initial : Image) (bytes : List ℕ) (final : Image) : Type 0 where
     pub changes : List Mutation
     pub valid : Valid at changes
+    pub accepted : Accepted initial changes
     pub exact : bytes ≡ stream at changes
     pub effect : final ≡ fold apply initial changes
 
 pub empty : (at : ℕ) (initial : Image) → Run at initial [] initial
-empty at initial = record { changes = []; valid = _; exact = refl; effect = refl }
+empty at initial = record { changes = []; valid = _; accepted = _; exact = refl; effect = refl }
 
 pub single : (at : ℕ) (initial : Image) (r : Mutation) →
-    Legal at r → Run at initial (encoded at r) (apply initial r)
-single at initial r ok = record {
+    Legal at r → Enabled initial r → Run at initial (encoded at r) (apply initial r)
+single at initial r ok enabled = record {
+    accepted = (enabled, _);
     changes = [ r ]; valid = (ok, _); exact = sym (append-nil (encoded at r)); effect = refl
 }
 
@@ -88,19 +102,20 @@ concat at initial mid final xs ys a b =
     record {
         changes = a.changes ++ b.changes;
         valid = follows at a.changes b.changes a.valid (grind only (len, b.valid));
+        accepted = connected initial a.changes b.changes a.accepted (grind only (a.effect, b.accepted));
         exact = grind only (len, a.exact, b.exact, together at a.changes b.changes);
         effect = grind only (a.effect, b.effect, followed_by apply initial a.changes b.changes);
     }
 
 pub advance : (at : ℕ) (bytes : List ℕ) (n m : ℕ) (initial mid : Image) (r : Mutation) →
     n ≤ length bytes → Run at initial (take n bytes) mid →
-    Legal (at + n) r → take m (drop n bytes) ≡ encoded (at + n) r →
+    Legal (at + n) r → Enabled mid r → take m (drop n bytes) ≡ encoded (at + n) r →
     Run at initial (take (n + m) bytes) (apply mid r)
-advance at bytes n m initial mid r inside prefix legal exact =
+advance at bytes n m initial mid r inside prefix legal enabled exact =
     let same : at + length (take n bytes) ≡ at + n = omega only (length-take n bytes, inside) in
     let joined : take (n + m) bytes ≡ take n bytes ++ encoded (at + n) r =
         grind only (join_fields bytes n (n + m) (omega), drop-take n (n + m) bytes, exact) in
-    let more = single (at + n) mid r legal in
+    let more = single (at + n) mid r legal enabled in
     grind only (joined, concat at initial mid (apply mid r) (take n bytes) (encoded (at + n) r)
         prefix (grind only (same, more)))
 

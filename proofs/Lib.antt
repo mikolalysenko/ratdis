@@ -100,6 +100,7 @@ journal-window-returns-then-sub-stop-clause-applied known =
         (start known.args.cache.old.buckets known.args.floor.old) (start current.cache.buckets current.floor)
         c current.invariant.0 current.invariant.1
         (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
+        (known.restore.ensures.decision.0 (grind only known.if-not-restore.is))
         (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
     grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is, known.end-cache, known.end-floor)
 
@@ -112,6 +113,7 @@ journal-window-loop-x-preserved known =
         (start known.args.cache.old.buckets known.args.floor.old) (start current.cache.buckets current.floor)
         c current.invariant.0 current.invariant.1
         (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
+        (known.restore.ensures.decision.0 (grind only known.if-not-restore.is))
         (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
     (grind only (current.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
         known.checked_subslice.ensures.picks, length-drop current.pos known.args.bytes.now),
@@ -297,5 +299,6 @@ kv-apply-returns-clause-effect _ known =
         grind only (known.deref_mut.ensures.before, known.element-value.is, address, get_elem?-eq-get_or table [] bound) in
     (grind only (same, facts.selection), grind only (same, address, facts.log_delta),
      grind only (same, address, known.end-table, known.end-value, known.deref_mut.ensures, facts.state),
-     grind only (same, address, facts.response), λ valid.
-        lookup table key known.args.now result.0 result.1 valid bound (grind only (same, facts.selection)))
+     grind only (same, address, facts.response), (λ valid.
+        lookup table key known.args.now result.0 result.1 valid bound (grind only (same, facts.selection))),
+     grind, bound, grind)
