@@ -1,0 +1,108 @@
+-- Relate concrete voter slots and decoded positions to Consensus.Election.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use consensus-Position, election-Votes, election-Choice
+from Rattle.ratdis.specs.Consensus use Point, at_most, two, Votes, Voter, first, second, third, has,
+    Reports, Cell, Trace, Election, seen, Published, selected_prefix
+from RattleGenerated.Prelude use Option, Some, None, ⊤
+from std.Bool use Bool, true, false
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl
+
+abbrev pub position : consensus-Position → Point
+position p = record { term = p.term; generation = p.generation; bytes = p.bytes }
+
+abbrev pub granted : Option consensus-Position → Bool
+granted choice = elim choice [ None ↦ false | Some _ ↦ true ]
+
+abbrev pub eligible : election-Votes → Bool
+eligible v = two (granted v.a) (granted v.b) (granted v.c)
+
+abbrev pub reports : election-Votes → ℕ → consensus-Position → Type 0
+reports v i p =
+    ((i ≡ 0) × (v.a ≡ Some p)) ⊎ ((i ≡ 1) × (v.b ≡ Some p)) ⊎ ((i ≡ 2) × (v.c ≡ Some p))
+
+abbrev pub below : Option consensus-Position → consensus-Position → Type 0
+below vote parent = elim vote [ None ↦ ⊤ | Some p ↦ at_most (position p) (position parent) ]
+
+abbrev pub Highest : election-Votes → election-Choice → Type 0
+Highest v choice =
+    (eligible v ≡ true) × reports v choice.member choice.parent
+    × below v.a choice.parent × below v.b choice.parent × below v.c choice.parent
+
+abbrev pub SelectedParent : election-Votes → Option election-Choice → Type 0
+SelectedParent v decision =
+    elim decision [ None ↦ eligible v ≡ false | Some choice ↦ Highest v choice ]
+
+abbrev pub earlier : ℕ → Option consensus-Position → Type 0
+earlier term choice = elim choice [ None ↦ ⊤ | Some p ↦ p.term < term ]
+
+abbrev pub Prior : ℕ → election-Votes → Type 0
+Prior term v = earlier term v.a × earlier term v.b × earlier term v.c
+
+abbrev pub tabulate : election-Votes → Votes
+tabulate v = record { a = granted v.a; b = granted v.b; c = granted v.c }
+
+abbrev pub at : election-Votes → Voter → Option consensus-Position
+at v first = v.a
+at v second = v.b
+at v third = v.c
+
+-- A wire report must name a durable state actually seen by that member.
+-- No claim of a majority, choice of source or maximality is assumed here.
+pub record Observed (tr : Trace) (term : ℕ) (v : election-Votes) : Type 0 where
+    pub cells : Voter → Cell
+    pub matched : (member : Voter) (p : consensus-Position) → at v member ≡ Some p →
+        seen (cells member) (tr.history member)
+        × ((cells member).promise ≡ term)
+        × ((cells member).latest ≡ position p)
+
+pub cast : (v : election-Votes) (member : Voter) → has (tabulate v) member →
+    (p : consensus-Position) × (at v member ≡ Some p)
+cast v first has_it = grind
+cast v second has_it = grind
+cast v third has_it = grind
+
+pub top : (v : election-Votes) (w : election-Choice) → Highest v w →
+    (member : Voter) (p : consensus-Position) → at v member ≡ Some p →
+    at_most (position p) (position w.parent)
+top v w ok first p here = grind only (ok.2, here)
+top v w ok second p here = grind only (ok.3, here)
+top v w ok third p here = grind only (ok.4, here)
+
+pub chosen : (v : election-Votes) (w : election-Choice) → Highest v w →
+    (member : Voter) × has (tabulate v) member × (at v member ≡ Some w.parent)
+chosen v w ok = elim ok.1 [
+    inl one ↦ (first, grind only one, one.1)
+  | inr other ↦ elim other [
+        inl two_votes ↦ (second, grind only two_votes, two_votes.1)
+      | inr last ↦ (third, grind only last, last.1)
+    ]
+]
+
+pub elect : (tr : Trace) (term : ℕ) (v : election-Votes) (w : election-Choice) →
+    Prior term v → Highest v w → Observed tr term v →
+    Election tr term (position w.parent)
+elect tr term v w earlier_all best states =
+    let witnesses = λ (member : Voter) (has_it : has (tabulate v) member).
+        let hit = cast v member has_it in states.matched member hit.0 hit.1 in
+    let picked = chosen v w best in
+    let report : Reports tr term = record {
+        set = tabulate v; enough = best.0; cells = states.cells;
+        occurred = λ member has_it. (witnesses member has_it).0;
+        promised = λ member has_it. (witnesses member has_it).1
+    } in
+    record {
+        reports = report; source = picked.0; granted = picked.1;
+        selected = (states.matched picked.0 w.parent picked.2).2;
+        earlier = grind only (earlier_all, best.1);
+        maximum = λ member has_it.
+            let hit = cast v member has_it in
+            grind only (top v w best member hit.0 hit.1, (states.matched member hit.0 hit.1).2)
+    }
+
+pub inherits : (tr : Trace) (term : ℕ) (v : election-Votes) (w : election-Choice) →
+    Prior term v → SelectedParent v (Some w) → Observed tr term v →
+    (old : Point) → Published tr old → old.term < term → at_most old (position w.parent)
+inherits tr term v w before choice observed old committed previous =
+    selected_prefix tr old (position w.parent) term committed previous
+        (elect tr term v w before choice observed)

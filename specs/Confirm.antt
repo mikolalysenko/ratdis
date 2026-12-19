@@ -1,0 +1,109 @@
+-- Match one request, all of its payload, and its own response before
+-- counting a member. The log orders the three offers before any receives.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position,
+    replicate-Sockets, replicate-Acks
+from Rattle.ratdis.specs.Transfer use Push, Pull, Pushed, Incoming
+from Rattle.ratdis.specs.Solicit use address
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.ratdis.specs.Consensus use Votes, quorum, Voter, has, Trace, Cell, seen, Published
+from Rattle.ratdis.specs.Election use position
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use None, Some, Option
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+abbrev pub proposal : consensus-Position → List ℕ → replication-Message
+proposal point batch = record {
+    op = 5; promise = point.term; point = point; size = length batch; checksum = crc32c batch
+}
+
+abbrev pub advanced : consensus-Position → List ℕ → consensus-Position
+advanced p batch = record { term = p.term; generation = p.generation; bytes = p.bytes + length batch }
+
+abbrev pub accepted_at : consensus-Position → Option replication-Message → Bool
+accepted_at p response = elim response [
+    None ↦ false
+  | Some m ↦ eqb m.op 6 && eqb m.promise p.term
+        && (eqb m.point.term p.term && eqb m.point.generation p.generation && eqb m.point.bytes p.bytes)
+        && eqb m.size 0 && eqb m.checksum 0
+]
+
+abbrev pub Offering : Option ℕ → replication-Identity → replication-Message → List ℕ →
+    List Exchange → List Exchange → Type 0
+Offering socket id cmd batch before log =
+    (fd : ℕ) × (socket ≡ Some fd) × let bytes = packet id cmd in
+    (Push fd bytes before log ⊎
+        ((sent : List Exchange) × Pushed fd bytes before sent true × Push fd batch sent log))
+
+abbrev pub Offered : Option ℕ → replication-Identity → replication-Message → List ℕ →
+    List Exchange → List Exchange → Bool → Type 0
+Offered socket id cmd batch before after ok =
+    elim socket [
+        None ↦ (before ≡ after) × (ok ≡ false)
+      | Some fd ↦ let bytes = packet id cmd in
+          (Pushed fd bytes before after false × (ok ≡ false))
+          ⊎ ((sent : List Exchange) × Pushed fd bytes before sent true
+              × (((length batch ≡ 0) × (sent ≡ after) × (ok ≡ true))
+                ⊎ ((0 < length batch) × Pushed fd batch sent after ok)))
+    ]
+
+abbrev pub Waiting : Option ℕ → List Exchange → List Exchange → Type 0
+Waiting socket before log = (fd : ℕ) × (socket ≡ Some fd) × Pull fd 60 before log
+
+abbrev pub Confirmed : Option ℕ → Bool → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → Bool → Type 0
+Confirmed socket issued id p before after ok =
+    elim socket [
+        None ↦ (before ≡ after) × (ok ≡ false)
+      | Some fd ↦ elim issued [
+            false ↦ (before ≡ after) × (ok ≡ false)
+          | true ↦ (r : Option replication-Message) × Incoming fd id before after r × (ok ≡ accepted_at p r)
+        ]
+    ]
+
+abbrev pub Replicating : replicate-Sockets → consensus-Position → List ℕ → List Exchange → Type 0
+Replicating s p batch log = (before : List Exchange) × let cmd = proposal p batch in
+    (Offering s.a (address s.id 0) cmd batch before log
+    ⊎ Offering s.b (address s.id 1) cmd batch before log
+    ⊎ Offering s.c (address s.id 2) cmd batch before log
+    ⊎ Waiting s.a before log ⊎ Waiting s.b before log ⊎ Waiting s.c before log)
+
+abbrev pub Exchanged : replicate-Sockets → consensus-Position → List ℕ →
+    List Exchange → List Exchange → replicate-Acks → Type 0
+Exchanged s p batch before after v =
+    (one two three four five : List Exchange) × (x y z : Bool) ×
+    let cmd = proposal p batch in let next = advanced p batch in
+    Offered s.a (address s.id 0) cmd batch before one x
+    × Offered s.b (address s.id 1) cmd batch one two y
+    × Offered s.c (address s.id 2) cmd batch two three z
+    × Confirmed s.a x (address s.id 0) next three four v.a
+    × Confirmed s.b y (address s.id 1) next four five v.b
+    × Confirmed s.c z (address s.id 2) next five after v.c
+
+abbrev pub tally : replicate-Acks → Votes
+tally v = record { a = v.a; b = v.b; c = v.c }
+
+-- This is the external state premise. It says where each matching OK
+-- came from. The quorum size is a separate obligation of the sender.
+pub record Attested (tr : Trace) (p : consensus-Position) (v : replicate-Acks) : Type 0 where
+    pub cells : Voter → Cell
+    pub matched : (i : Voter) → has (tally v) i →
+        seen (cells i) (tr.history i) × ((cells i).promise ≡ p.term)
+        × ((cells i).latest ≡ position p)
+
+pub publish : (tr : Trace) (p : consensus-Position) (v : replicate-Acks) →
+    quorum (tally v) → Attested tr p v → Published tr (position p)
+publish tr p v enough receipt = record {
+    reports = record {
+        set = tally v; enough = enough; cells = receipt.cells;
+        occurred = λ i h. (receipt.matched i h).0;
+        promised = λ i h. (receipt.matched i h).1
+    };
+    accepted = λ i h. (receipt.matched i h).2
+}

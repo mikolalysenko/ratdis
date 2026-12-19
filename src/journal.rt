@@ -581,8 +581,10 @@ impl Journal {
             // The local mirror is disposable. Every reply depends on a
             // matching majority, even when the pending batch is empty.
             self.file.write_all(&self.pending)?;
-            let votes = leader.barrier(&mut self.file, self.synced, &self.pending)?;
-            crate::delivery::replicated(votes, replies, results);
+            if !leader.barrier(self.synced, &self.pending, replies, results) {
+                return Err(crate::replication::unavailable());
+            }
+            leader.maintain(&mut self.file);
         } else if self.pending.is_empty() {
             crate::delivery::readonly(&self.pending, replies, results);
         } else {

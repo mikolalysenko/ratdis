@@ -1,0 +1,90 @@
+#![dialect(Rattle)]
+// Keep all three reports. A chosen position has to be a real report,
+// and no other grant of this election may name a newer parent.
+use crate::consensus::{self, Position};
+use crate::replication as rpc;
+
+#[derive(Clone, Copy)]
+pub struct Votes {
+    pub a: Option<Position>,
+    pub b: Option<Position>,
+    pub c: Option<Position>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Choice {
+    pub member: u8,
+    pub parent: Position,
+}
+
+#[total]
+pub fn select(votes: Votes) -> Option<Choice>
+    ensures quorum { specs.SelectedParent votes result }
+{
+    if !consensus::majority(votes.a.is_some(), votes.b.is_some(), votes.c.is_some()) {
+        return None;
+    }
+    let mut best = Choice { member: 0, parent: rpc::empty() };
+    if let Some(point) = votes.a { best.parent = point; }
+    if let Some(point) = votes.b {
+        if votes.a.is_none() || consensus::newer(point, best.parent) {
+            best = Choice { member: 1, parent: point };
+        }
+    }
+    if let Some(point) = votes.c {
+        if consensus::newer(point, best.parent) {
+            best = Choice { member: 2, parent: point };
+        }
+    }
+    Some(best)
+}
+
+use crate::replication::{Identity, Message};
+
+#[total]
+fn report(answer: Option<Message>, term: u64) -> Option<Position>
+    ensures decision { result ≡ specs.answer term answer }
+    ensures earlier { specs.earlier term result }
+{
+    let reply = answer?;
+    if reply.op != rpc::OK || reply.promise != term || reply.size != 0 ||
+        reply.checksum != 0 || reply.point.term >= term {
+        return None;
+    }
+    Some(reply.point)
+}
+
+#[never_panics]
+#[unconfined]
+fn solicit(socket: Option<u32>, id: Identity, term: u64) -> Option<Position>
+    ensures earlier { specs.earlier term result }
+    always io { specs.Own (specs.Asking socket id term io.old) io.log }
+    ensures io { specs.AskedFor socket id term io.old io.new result }
+{
+    let fd = socket?;
+    let request = Message::new(rpc::PREPARE, term, rpc::empty());
+    if !request.transmit(fd, id) { return None; }
+    let reply = Message::receive(fd, id);
+    report(reply, term)
+}
+
+#[derive(Clone, Copy)]
+pub struct Outcome {
+    pub votes: Votes,
+    pub choice: Option<Choice>,
+}
+
+#[never_panics]
+#[unconfined]
+pub fn poll(a: Option<u32>, b: Option<u32>, c: Option<u32>, id: Identity, term: u64) -> Outcome
+    ensures selected { specs.SelectedParent result.votes result.choice }
+    ensures earlier { specs.Prior term result.votes }
+    always io { specs.Own (specs.Running a b c id term) io.log }
+    ensures io { specs.Counted a b c id term io.old io.new result.votes }
+{
+    let first = solicit(a, Identity { member: 0, ..id }, term);
+    let second = solicit(b, Identity { member: 1, ..id }, term);
+    let third = solicit(c, Identity { member: 2, ..id }, term);
+    let votes = Votes { a: first, b: second, c: third };
+    Outcome { votes, choice: select(votes) }
+}
