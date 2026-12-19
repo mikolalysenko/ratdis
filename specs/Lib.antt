@@ -101,6 +101,8 @@ pub mod Promise
 pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod Vote
 pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
+pub mod Observation
+pub mod Cursor
 pub mod Phase
 pub mod Tickets
 pub mod Receipt
