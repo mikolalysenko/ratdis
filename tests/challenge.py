@@ -133,9 +133,15 @@ BUGS = [
     ("net-deferred", 'word(f.args[1], b"SLOTS")', 'word(f.args[1], b"STATS")'),
     ("net-impl-Peer-segment", "let at = self.sent - self.output.len();", "let at = self.sent;"),
     ("net-consume", "let mut pos = 0;", "if bytes.len() == 44 { return (0, false, false); } let mut pos = 0;"),
-    ("net-serve", "actions[j] = peer.prepare(store, now);",
-     "peer.prepare(store, now); actions[j] = peer.prepare(store, now);"),
-    ("net-serve", "!flush(&mut store.journal, &peers, &store.topology.slots, &events, &actions, n, &mut results)", "false"),
+    ("net-visit", "    peer.prepare(store, now)\n}", "    peer.prepare(store, now); peer.prepare(store, now)\n}"),
+    ("net-serve", "if !ok {\n            if let Some(log)", "if false {\n            if let Some(log)"),
+    ("net-turn-io", "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, results);",
+     "let mut early = [Reply { fd: 0, bytes: b\"\" }; EVENTS]; "
+     "let len = queue(peers, &store.topology.slots, events, actions, size, &mut early); "
+     "delivery::readonly(b\"\", &early[..len], results); "
+     "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, results);"),
+    ("net-gather-io", "actions[j] = visit(peers, token,", "actions[j] = visit(peers, token ^ 1,"),
+    ("net-collect-io", "&mut extra, EVENTS as u32, 0", "&mut extra, EVENTS as u32, 1"),
     ("net-ticket", "fd: peer.fd, bytes:", "fd: 0, bytes:"),
     ("net-ticket", "bytes: part", "bytes: &peer.output[..]"),
     ("net-flush-io", "delivery::issue(journal, &replies[..count], results)",

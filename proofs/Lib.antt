@@ -1,6 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-turn-io-flush-ok-always-goal
+from Rattle.ratdis.specs.Group use state
+from native.List use set-get_or
 from Rattle.ratdis.crate.needs use net-queue-loop-i-preserved-goal
 from Rattle.ratdis.specs.Emit use Ticket, Queued
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
@@ -1009,3 +1012,20 @@ net-queue-loop-i-preserved known =
         omega only (known.loop-i-test.is, known.i.is),
         subst (λ i. Queued a.peers.now a.slots.now a.events.now a.actions.now i output)
             step more)
+
+pub net-visit-io-returns-else-peers {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-visit-io-returns-else-peers-goal {𝓁}
+net-visit-io-returns-else-peers _ known =
+    let a = known.args in
+    let item = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old item.value (at_bound a.peers.old a.token item.is) in
+    grind only (item.is, found, known.in-None.is, known.end-peers, known.end-store,
+        known.end-value, set-get_or a.peers.old a.token item.value)
+
+pub net-turn-io-flush-ok-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-turn-io-flush-ok-always-goal {𝓁}
+net-turn-io-flush-ok-always _ known =
+    let done = known.gather-size in
+    let s = state known.borrow-gather-2.new done.result known.borrow-gather-3.new
+        known.borrow-gather-4.new known.borrow-gather.new done.io in
+    own_steps λ _ flushing. inr (s, done.ensures.io, flushing)

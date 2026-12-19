@@ -1,0 +1,96 @@
+-- One kernel batch can be extended up to three times. Between the first
+-- request and publication the server can only read a selected client
+-- or poll for additional sockets without blocking.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use net-Peer
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Batch use Extended
+from Rattle.ratdis.specs.Receive use Reading, Prepared
+from Rattle.ratdis.specs.Bridge use Recorded
+from Rattle.ratdis.specs.Emit use Flushing, Flushed
+from Rattle.ratdis.specs.Pipeline use queue
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request
+from RattleIntegers.Integer use ℤ
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use length, get_elem?, get_or, set
+from std.Bool use true, Bool
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub Peers : Type 0
+Peers = List (Option net-Peer)
+abbrev pub Log : Type 0
+Log = List Exchange
+
+abbrev pub Polling : ℕ → Log → Log → Type 0
+Polling ep = Appends (request "epoll_wait" [ ep, 64, 0 ] [])
+
+abbrev pub Visiting : Peers → ℕ → Log → Log → Type 0
+Visiting peers token before trace =
+    (p : net-Peer) × (get_elem? peers token ≡ Some (Some p))
+    × Reading p.fd (length p.input - p.used) before trace
+
+abbrev pub Visited : ℕ → ℕ → command-Store → command-Store → Peers → Peers →
+    Log → Log → ℕ → Type 0
+Visited now token a b ps qs before after action =
+    (((length ps ≤ token) ⊎ (get_elem? ps token ≡ Some None))
+        × (action ≡ 0) × (a ≡ b) × (ps ≡ qs) × (before ≡ after))
+    ⊎ ((p : net-Peer) × (q : net-Peer) × (get_elem? ps token ≡ Some (Some p))
+        × (qs ≡ set ps token (Some q)) × (q.fd ≡ p.fd)
+        × (action ≡ 2 → q.sent < length (queue q.output b.topology.slots q.shared))
+        × Prepared now a b p q before after)
+
+pub record State : Type 0 where
+    pub events : List ℕ
+    pub n : ℕ
+    pub actions : List ℕ
+    pub store : command-Store
+    pub peers : Peers
+    pub log : Log
+
+abbrev pub state : List ℕ → ℕ → List ℕ → command-Store → Peers → Log → State
+state events n actions store peers log = record {
+    events = events; n = n; actions = actions; store = store; peers = peers; log = log
+}
+
+abbrev pub One : ℕ → ℕ → State → State → Type 0
+One now i s t =
+    (i < s.n) × (t.events ≡ s.events) × (t.n ≡ s.n) × (action : ℕ)
+    × (t.actions ≡ set s.actions i action)
+    × Visited now (get_or s.events (i * 12 + 4) 0)
+        s.store t.store s.peers t.peers s.log t.log action
+
+abbrev pub GroupPrefix : ℕ → ℕ → State → ℕ → State → Type 0
+GroupPrefix ep now initial zero current = current ≡ initial
+GroupPrefix ep now initial (suc i) current =
+    (s : State) × (t : State) × GroupPrefix ep now initial i s × One now i s t
+    × (t.store ≡ current.store) × (t.peers ≡ current.peers) × (t.actions ≡ current.actions)
+    × Extended s.events s.n current.events current.n
+    × (((s.n ≡ current.n) × (s.events ≡ current.events) × (t.log ≡ current.log))
+        ⊎ Polling ep t.log current.log)
+
+abbrev pub Gathering : ℕ → ℕ → State → Log → Type 0
+Gathering ep now initial log =
+    (s : State) × (i : ℕ) × GroupPrefix ep now initial i s × (i < s.n)
+    × (Visiting s.peers (get_or s.events (i * 12 + 4) 0) s.log log
+        ⊎ ((t : State) × One now i s t × Polling ep t.log log))
+
+abbrev pub Gathered : ℕ → ℕ → State → State → Type 0
+Gathered ep now initial current =
+    GroupPrefix ep now initial current.n current × Recorded initial.store current.store
+
+abbrev pub Serving : ℕ → ℕ → State → Log → Type 0
+Serving ep now initial log =
+    Gathering ep now initial log
+    ⊎ ((s : State) × Gathered ep now initial s
+        × Flushing s.store.journal s.peers s.store.topology.slots s.events s.actions s.n s.log log)
+
+abbrev pub ServedGroup : ℕ → ℕ → State → List ℕ → ℕ → List ℕ → command-Store →
+    Peers → List ℤ → Log → Bool → Type 0
+ServedGroup ep now initial events n actions final peers results after ok =
+    (before : Log) × (staged : command-Store)
+    × (staged.cache ≡ final.cache) × (staged.topology ≡ final.topology)
+    × Gathered ep now initial (state events n actions staged peers before)
+    × Flushed staged.journal peers staged.topology.slots events actions n results before after ok
