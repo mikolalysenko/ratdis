@@ -268,8 +268,9 @@ first executable is the candidate. The last line includes both the ratio of
 median throughput and the range and median of the per-trial paired ratios.
 Use `--ways N` to fill every bucket with exactly N keys. This changes the key
 sample to measure probing at a specific occupancy, including all 65,536 cells
-at N = 16. Keys are shuffled before distributing them among clients. Omitting
-`--ways` and `--key-size` keeps the original 16,384-key trace and its natural bucket skew.
+at N = 16. Keys are shuffled before distributing them among clients. The
+default 16,384-key trace keeps its natural bucket skew and the shared
+eight-byte prefix of the original labels.
 `--write-percent` sets the share of SET overwrites for `--workload mixed`.
 
 Use `--key-size N` to measure binary keys from 4 through 512 bytes, including
@@ -278,12 +279,21 @@ from misses, the next three encode a unique counter and the rest are seeded
 random bytes. Without `--ways`, the generator takes the first 16,384 such
 keys, skipping a candidate if its bucket already has 16 entries.
 
+Use `--namespaces N` for randomly interleaved eight-byte prefixes, or
+`--client-namespaces` for one prefix per connection. These modes generate
+keys with an eight-byte label such as `app:0000`, a four-byte counter
+and any remaining bytes chosen pseudorandomly. Their minimum and default
+key size is 12 bytes. Compare equal key sizes, client counts and pipeline
+depths to see how much the access order matters.
+
 ```sh
 python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --trials 6
 python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --ways 16 --workload miss --trials 6
 python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --ways 12 --write-percent 50 --size 32 --trials 6
 python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --key-size 30 --trials 6
 python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --key-size 31 --trials 6
+python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --key-size 24 --namespaces 16 --trials 6
+python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --key-size 24 --client-namespaces --trials 6
 ```
 
 When Linux provides `/proc/PID/schedstat`, `main_thread_ns_per_op` reports

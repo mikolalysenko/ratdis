@@ -21,13 +21,19 @@ from test_cluster import free_range
 from votes import INSPECT, OK, Voter, bootstrap
 
 
-def balanced_keys(ways, key_size=None, seed=20261218):
+def balanced_keys(ways, key_size=None, seed=20261218, namespaces=None):
     """Fill each bucket to a chosen occupancy, or cap natural skew at 16."""
     groups = [[] for _ in range(4096)]
-    remaining = len(groups) * ways if ways else KEYS
+    target = len(groups) * ways if ways else KEYS
+    remaining = target
     rng = random.Random(seed)
     for i in count():
-        if key_size is None:
+        if namespaces:
+            # Rotate on acceptance so each client can own an equal share,
+            # even if a full bucket forces us to skip some candidates.
+            prefix = b"app:%04x" % ((target - remaining) % namespaces)
+            key = prefix + i.to_bytes(4, "little") + rng.randbytes((key_size or 12) - 12)
+        elif key_size is None:
             key = b"key:%08x" % i
         else:
             # Misses replace the marker with '!'. The counter stays unique
@@ -39,6 +45,20 @@ def balanced_keys(ways, key_size=None, seed=20261218):
             remaining -= 1
             if not remaining:
                 return list(chain.from_iterable(groups))
+
+
+def assign_keys(keys, seed, client_namespaces):
+    if keys is None:
+        return None
+    shuffled = random.Random(seed).sample(keys, len(keys))
+    if client_namespaces:
+        # generate() gives client i keys[i::clients]. Preserve the random
+        # order within each namespace and interleave one key from each.
+        groups = {}
+        for key in shuffled:
+            groups.setdefault(key[:8], []).append(key)
+        return list(chain.from_iterable(zip(*groups.values(), strict=True)))
+    return shuffled
 
 
 def compile_driver(directory):
@@ -157,6 +177,11 @@ def main():
                         help="preload exactly this many keys per bucket")
     parser.add_argument("--key-size", type=int, metavar="4..512",
                         help="generate binary keys of this width instead of the default 12-byte labels")
+    namespaces = parser.add_mutually_exclusive_group()
+    namespaces.add_argument("--namespaces", type=int, metavar="N",
+                            help="randomly mix N eight-byte namespace prefixes across clients")
+    namespaces.add_argument("--client-namespaces", action="store_true",
+                            help="assign one distinct eight-byte prefix to each client")
     parser.add_argument("--write-percent", type=int, default=10,
                         help="SET percentage for the mixed workload")
     parser.add_argument("--trials", type=int, default=5)
@@ -184,6 +209,9 @@ def main():
         parser.error("--quorum requires two Ratdis builds with --baseline")
     cpus = opts.cpus or sorted(os.sched_getaffinity(0))[:2]
     key_count = 4096 * opts.ways if opts.ways else KEYS
+    prefix_count = opts.clients if opts.client_namespaces else opts.namespaces
+    if prefix_count is not None and (not 1 <= prefix_count <= key_count or (opts.key_size or 12) < 12):
+        parser.error("require 1..keys namespaces and at least 12 bytes per key")
     if (len(set(cpus)) != 2 or opts.trials < 1 or not 1 <= opts.repeats <= 8192
             or not 1 <= opts.clients <= 128 or key_count % opts.clients != 0
             or not 1 <= opts.depth <= 4096 or not 0 <= opts.size <= 4096
@@ -198,10 +226,15 @@ def main():
     os.sched_setaffinity(0, {cpus[1]})
     reference = "baseline" if opts.baseline else "redis"
     bins = {"ratdis": opts.ratdis.resolve(), reference: opts.reference.resolve()}
-    keys = balanced_keys(opts.ways, opts.key_size, opts.seed) if opts.ways or opts.key_size else None
+    keys = (balanced_keys(opts.ways, opts.key_size, opts.seed, prefix_count)
+            if opts.ways or opts.key_size or prefix_count else None)
     settings = {key: value for key, value in vars(opts).items() if key not in ("ratdis", "reference")}
     if opts.key_size is None:
         del settings["key_size"]
+    if opts.namespaces is None:
+        del settings["namespaces"]
+    if not opts.client_namespaces:
+        del settings["client_namespaces"]
     if not opts.quorum:
         del settings["quorum"]
     settings["keys"] = key_count
@@ -215,7 +248,7 @@ def main():
         results = {name: [] for name in bins}
         for i in range(opts.trials):
             # A client's key range must not always have the same probe length.
-            shuffled = None if keys is None else random.Random(opts.seed + i).sample(keys, key_count)
+            shuffled = assign_keys(keys, opts.seed + i, opts.client_namespaces)
             preload, requests = generate(opts.workload, opts.depth, opts.clients, opts.seed + i,
                                          value_size=opts.size, trace=opts.commands,
                                          hot_percent=opts.hot_percent, keys=shuffled,
