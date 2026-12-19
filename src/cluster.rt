@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 // Static primary-only Redis slots. Clients route directly to a shard.
 use crate::{policy, resp};
+use crate::cache::Key as Address;
 
 pub const MAX_OWNERS: u16 = 16384;
 
@@ -52,7 +53,7 @@ fn bounds(i: usize, count: u16) -> (usize, usize)
 }
 
 pub struct Topology {
-    destinations: Vec<Vec<u8>>,
+    destinations: Vec<Address>,
     pub count: u16,
     pub owner: u16,
     pub slots: Vec<u8>,
@@ -60,43 +61,46 @@ pub struct Topology {
 
 impl Topology {
     #[total]
-    pub fn new(port: u16, base: u16, count: u16, hosts: &[Vec<u8>]) -> Option<Self>
+    pub fn new(port: u16, base: u16, count: u16, hosts: Vec<Address>) -> Option<Self>
         ensures configured { elim result [ Some t ↦ specs.Configured t | None ↦ ⊤ ] }
         ensures exact {
             elim result [
                 Some t ↦ (t.count ≡ count) × (base + t.owner ≡ port)
-                    × specs.Destinations t.destinations hosts.now base count
-                    × (t.slots ≡ specs.rows base count hosts.now count)
+                    × specs.Destinations t.destinations hosts base count
+                    × (t.slots ≡ specs.rows base count hosts count)
               | None ↦ ⊤
             ]
         }
         ensures complete {
             specs.valid count ≡ true → 0 < base → base ≤ port → port < base + count →
-            base + count ≤ 65536 → length hosts.now ≡ count → result ≢ None
+            base + count ≤ 65536 → length hosts ≡ count → result ≢ None
         }
     {
         let owner = index(port, base, count)?;
         if hosts.len() != count as usize { return None; }
         // Up to 101 bytes per IPv4 row and 24 per MOVED endpoint.
-        // Reserve these once so setup never has to grow a large map.
-        let mut destinations = Vec::with_capacity(count as usize);
+        // Both the input host and the finished destination fit inline.
+        // Turn each host into its redirect only after emitting its
+        // discovery row. One buffer formats the port for both replies.
+        let mut destinations = hosts;
         let mut slots = Vec::with_capacity(8 + 101 * count as usize);
         slots.push(b'*');
         resp::decimal(&mut slots, count as usize);
         slots.extend_from_slice(b"\r\n");
+        let mut address = Vec::with_capacity(24);
         let mut i = 0;
-        while i < hosts.len() {
-            let ip = hosts[i].as_slice();
+        while i < destinations.len() {
+            let ip = destinations[i].as_slice();
             let target = base as usize + i;
             let (lo, hi) = bounds(i, count);
-            let mut address = Vec::with_capacity(24);
+            address.clear();
             address.push(b' ');
             address.extend_from_slice(ip);
             address.push(b':');
             resp::decimal(&mut address, target);
             address.extend_from_slice(b"\r\n");
-            destinations.push(address);
-            append_row(&mut slots, lo, hi, ip, target);
+            append_row(&mut slots, lo, hi, ip, target, &address[1 + ip.len()..]);
+            destinations[i] = Address::new(&address);
             i += 1;
         }
         Some(Self { destinations, count, owner, slots })
@@ -189,7 +193,8 @@ fn hex(n: usize) -> u8
 
 // Stable node id, 40 lower-case hex digits with the port in the last four.
 #[total]
-fn append_row(data: &mut Vec<u8>, lo: usize, hi: usize, ip: &[u8], port: usize)
+fn append_row(data: &mut Vec<u8>, lo: usize, hi: usize, ip: &[u8], port: usize, line: &[u8])
+    requires formatted { line.now ≡ [ 58 ] ++ specs.of_natural port ++ [ 13, 10 ] }
     ensures exact { data.new ≡ data.old ++ specs.row lo hi ip.now port }
 {
     data.extend_from_slice(b"*3\r\n:");
@@ -198,9 +203,8 @@ fn append_row(data: &mut Vec<u8>, lo: usize, hi: usize, ip: &[u8], port: usize)
     resp::decimal(data, hi);
     data.extend_from_slice(b"\r\n*3\r\n");
     resp::bulk(data, ip);
-    data.push(b':');
-    resp::decimal(data, port);
-    data.extend_from_slice(b"\r\n$40\r\n");
+    data.extend_from_slice(line);
+    data.extend_from_slice(b"$40\r\n");
     append_id(data, port);
     data.extend_from_slice(b"\r\n");
 }

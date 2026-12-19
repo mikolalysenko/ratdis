@@ -3,7 +3,8 @@
 -- reply boundary, including a protocol error following a valid prefix.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌
 from Rattle.ratdis.specs.Key use cache-Entry as Entry
-from Rattle.ratdis.types use kv-Action, resp-Frame, client-Session, cluster-Topology
+from Rattle.ratdis.types use kv-Action, resp-Frame, client-Session
+from Rattle.ratdis.specs.Key use cluster-Topology
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Bindings use Observe, refines
 from Rattle.ratdis.specs.KeyHistory use Decision, project, unique

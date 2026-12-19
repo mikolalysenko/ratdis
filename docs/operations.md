@@ -41,6 +41,8 @@ Choose 2 through 16,384 owners for a static cluster. The [Redis slot space](http
 
 Use the same base port and ordered host list on all owners. Repeat `--advertise` to append comma-separated lists if one list would exceed the operating system's [single argument limit](https://man7.org/linux/man-pages/man2/execve.2.html). For example, `--advertise 127.0.0.1,127.0.0.2 --advertise 127.0.0.3` describes three hosts. The last port must be at most 65535.
 
+Each host must be a loopback or private IPv4 address in dotted decimal with no leading zeros. The [routing proof](../specs/Routing.antt) bounds it at 15 bytes and its formatted MOVED destination at 24 bytes. Both fit inline in one table. [Startup](../src/cluster.rt) writes each discovery row and then reuses the host's storage for the redirect. The two replies use the same port digits.
+
 You can [move an intact standalone owner](scaling.md#moving-a-fixed-owner) to a new CPU or machine while the others continue serving. Keep the same count, index and endpoint, and fence the old writer and volume before reopening.
 
 Up to 255 owners use the original journal and voter bytes. Larger counts require the wide signatures on all owners and voters. Earlier binaries accept only the sizes they supported originally. Changing the owner count requires a fenced offline restart. A whole-number expansion can preserve an existing local journal using the procedure below. The server does not migrate slots between live maps.

@@ -16,9 +16,9 @@ from std.Bool use Bool, false, cond
 from std.List use List, ◌++◌, append_assoc
 from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
 
--- The generated Store takes the model of its bucket as an argument.
+-- The generated Store takes the models of its destination bytes and bucket.
 abbrev pub command-Store : Type 0
-command-Store = Store (List cache-Entry)
+command-Store = Store (List ℕ) (List cache-Entry)
 
 abbrev pub voter-Voter : Type 0
 voter-Voter = Voter (List cache-Entry)

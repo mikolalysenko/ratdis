@@ -2,7 +2,8 @@
 -- journal. Commands extend the logical stream. Successful commits move
 -- bytes from the pending buffer to its published prefix.
 from Prim.Native.Nat use ℕ, ◌+◌
-from Rattle.ratdis.types use journal-Journal, cluster-Topology
+from Rattle.ratdis.types use journal-Journal
+from Rattle.ratdis.specs.Key use cluster-Topology
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Transition use Table, start, concat
 from Rattle.ratdis.specs.Identity use JournalTarget, role

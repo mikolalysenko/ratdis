@@ -2,7 +2,8 @@
 -- to the bytes startup can actually read. Stable storage and a healthy
 -- marker read are explicit hypotheses, separate from process behavior.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
-from Rattle.ratdis.types use journal-Journal, startup-Origin, cluster-Topology
+from Rattle.ratdis.types use journal-Journal, startup-Origin
+from Rattle.ratdis.specs.Key use cluster-Topology
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Store use Sound
 from Rattle.ratdis.specs.Transition use Table, Run, start
