@@ -2,7 +2,8 @@
 -- fragmented requests, buffered work and polls that extend a batch.
 -- The intermediate state of this trace contains no table or journal.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use net-Peer, cache-Entry as Entry, cluster-Topology
+from Rattle.ratdis.types use net-Peer, cluster-Topology
+from Rattle.ratdis.specs.Key use cache-Entry as Entry
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Store use Sound
 from Rattle.ratdis.specs.Bindings use Observe
