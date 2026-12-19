@@ -83,7 +83,7 @@ from Rattle.ratdis.specs.Dispatch use ascii
 from Rattle.ratdis.crate.needs use command-plan-returns-else-extra-clause-complete-goal
 from Rattle.ratdis.specs.Rename use c_name
 from Rattle.ratdis.specs.Copy use exact, more
-from Rattle.ratdis.specs.Snapshot use zero_cells, push, wrote, ready, fresh, packed, flushed, finish
+from Rattle.ratdis.specs.Snapshot use zero_cells, push, wrote, ready, fresh, fresh_size, packed, flushed, finish
 from Rattle.ratdis.crate.needs use journal-impl-Journal-snapshot-pack-requires-clause-ready-goal,
     journal-impl-Journal-snapshot-io-pack-requires-clause-ready-goal,
     journal-impl-Journal-snapshot-io-loop-b-init-goal, journal-impl-Journal-snapshot-io-loop-b-preserved-goal,
@@ -780,7 +780,9 @@ journal-impl-Journal-snapshot-io-loop-b-init _ known =
         record {
             stable = [];
             written = grind only (header, append-nil args.self.old.tag);
-            aligned = fresh known.borrow-reset.new args.cache.now.buckets start.new_image
+            aligned = fresh known.borrow-reset.new args.cache.now.buckets start.new_image;
+            offset = start.new_image.0;
+            count = fresh_size known.borrow-reset.new args.cache.now.buckets start.new_image
         })
 
 pub journal-impl-Journal-snapshot-io-loop-b-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →

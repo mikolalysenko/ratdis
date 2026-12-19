@@ -26,6 +26,7 @@ pub mod Snapshot
 pub from Snapshot use Ready, Packed, Checkpoint, ImageLog, Failed, Drained, Reset, Writing
 pub mod Split
 pub from Split use Expansion, Eligible as SplitEligible, EligibleRow, EligibleTable, Routed, Routes, Planned, pick, Projected, EqualRows, EqualTables
+pub mod Footprint
 pub mod Install
 pub from Install use Installing, Installed, Splitting, SplitOff
 pub mod Projection
