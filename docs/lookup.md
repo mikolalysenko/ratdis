@@ -26,3 +26,29 @@ The [open-addressing bounds without reordering](https://arxiv.org/abs/2501.02305
 ## Checking the implementation
 
 The [collision tests](../tests/test_filter.py) put 16 different keys with the same home bucket and control into one row. They also test an occupied zero control, movement during compaction, repeated restart and randomized churn. The [negative controls](../tests/challenge.py) change the extracted bits, alter SIMD lane selection, drop control writes, skip the shift on removal and corrupt equal-length overwrites. These exercise the proof obligations independently of the workload distributions.
+
+## Checked comparison
+
+The [checked build at 7124c1c](https://github.com/mikolalysenko/ratdis/actions/runs/50499856018) used fewer server CPU nanoseconds per command than [a60d261](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714) in all 44 pairs. Wall-clock throughput improved in 32 of them. This compares two integrated builds. The newer build also includes routing and checksum changes.
+
+Each row links to the raw observations with executable digests. The first two columns of numbers give median main-thread CPU nanoseconds per command from Linux schedstat. The last two give median paired ratios and the range of the individual ratios. A ratio above 1 favors the newer build.
+
+| Workload | a60d261 ns | 7124c1c ns | CPU time, old/new | Throughput, new/old |
+| --- | ---: | ---: | ---: | ---: |
+| [90/10, natural](../bench/results/lookup-7124c1c/mixed.jsonl) | 189.4 | 167.5 | 1.12× (1.06–1.17) | 1.02× (0.98–1.05) |
+| [GET hits, natural](../bench/results/lookup-7124c1c/get.jsonl) | 183.3 | 165.9 | 1.09× (1.05–1.17) | 1.02× (0.35–1.06) |
+| [GET misses, natural](../bench/results/lookup-7124c1c/miss.jsonl) | 127.6 | 88.0 | 1.44× (1.41–1.60) | 1.44× (1.42–4.09) |
+| [SET, natural](../bench/results/lookup-7124c1c/set.jsonl) | 248.1 | 199.4 | 1.22× (1.14–1.29) | 1.18× (0.78–1.40) |
+| [90/10, four per bucket](../bench/results/lookup-7124c1c/four.jsonl) | 188.2 | 168.2 | 1.09× (1.03–1.21) | 1.14× (0.85–1.80) |
+| [90/10, 16 per bucket](../bench/results/lookup-7124c1c/full.jsonl) | 268.7 | 213.4 | 1.28× (1.15–1.30) | 1.01× (0.97–1.52) |
+| [GET misses, 16 per bucket](../bench/results/lookup-7124c1c/full-miss.jsonl) | 205.6 | 98.3 | 2.06× (1.97–2.18) | 2.00× (0.93–8.02) |
+
+External load varied during the run on a shared Core i5-12600H. The server used a median of about 18% of a CPU in the first row for the newer build and about 100% in the third. Some pairs reversed the throughput ranking even when the server used less CPU per command. The data do not establish an isolated speedup for SIMD or a steady-state throughput target.
+
+The [native driver](../bench/native.py) ran on logical CPU 14 and each server on CPU 13, on different physical cores. Sixteen connections each issued pipelines of 128 commands over loopback. Persistence was off. Each run checked 2,621,440 responses after warmup, with 12-byte keys and 64-byte values. Natural occupancy used 16,384 keys with ordinary hash distribution. For the other rows the driver filled every bucket to the stated occupancy. The 90/10 mix uses GET hits and SET overwrites. The server order alternated within each workload.
+
+```sh
+python3 bench/native.py /path/to/7124c1c /path/to/a60d261 --baseline --commands 163840 --repeats 16 --trials 8
+```
+
+For the other six rows use `--trials 6` and select the corresponding `--workload get`, `--workload miss`, `--workload set`, `--ways 4`, `--ways 16`, or `--ways 16 --workload miss`.
