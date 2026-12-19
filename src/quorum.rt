@@ -113,7 +113,12 @@ impl Link {
     fn repair(&mut self, point: Position, file: &mut File) -> io::Result<()> {
         let status = self.connect()?;
         if status.promise > point.term { return Err(rpc::unavailable()); }
-        let old = if status.promise < point.term { self.prepare(point.term)? } else { status.point };
+        let old = if status.promise < point.term {
+            let next = consensus::advance(status.promise, point.term);
+            let prior = self.prepare(next)?;
+            if next != point.term { return Err(rpc::unavailable()); }
+            prior
+        } else { status.point };
         if rpc::same(old, point) { return Ok(()); }
         if !consensus::newer(point, old) { return Err(rpc::unavailable()); }
         self.install(point, file)
@@ -140,25 +145,43 @@ fn enough(votes: [bool; 3]) -> bool
 #[unconfined]
 fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, usize, Position)>> {
     let mut links = Vec::new();
+    let mut promises = [u64::MAX; 3];
     let mut highest = 0u64;
     let mut ready = [false; 3];
     for i in 0..3 {
         let id = Identity::new(group.number, count, owner, i as u8).ok_or_else(rpc::invalid)?;
         let mut member = Link { id, address: group.addresses[i], stream: None };
         if let Ok(status) = member.connect() {
-            highest = highest.max(status.promise);
-            ready[i] = status.size == 0;
+            if status.size == 0 && status.promise != u64::MAX {
+                ready[i] = true;
+                promises[i] = status.promise;
+                highest = highest.max(status.promise);
+            }
         }
         if !ready[i] { member.stream = None; }
         links.push(member);
     }
     if !enough(ready) { return Ok(None); }
-    let next = highest.checked_add(1).ok_or_else(rpc::invalid)?;
+    let next = consensus::ballot(promises[0], promises[1], promises[2]);
+    if next == 0 {
+        // No grantable majority yet. Bring lagging promises toward the
+        // leading one in bounded steps. Never reuse these responses.
+        for i in 0..3 {
+            if promises[i] < highest {
+                let _ = links[i].prepare(consensus::advance(promises[i], highest));
+            }
+        }
+        return Ok(None);
+    }
     let mut source = None;
     let mut selected = rpc::empty();
     let mut granted = [false; 3];
     for i in 0..3 {
         let member = &mut links[i];
+        if !consensus::grant(promises[i], next, false) {
+            member.stream = None;
+            continue;
+        }
         if let Ok(point) = member.prepare(next) {
             granted[i] = true;
             if source.is_none() || consensus::newer(point, selected) {

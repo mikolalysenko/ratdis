@@ -1,0 +1,42 @@
+-- The interval of legal next promises is open on the left. An unavailable
+-- voter is represented by the maximum u64 and has no legal successor.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from Rattle.ratdis.specs.Consensus use two
+
+abbrev pub upper : ℕ → ℕ → ℕ
+upper a b = cond (ltb a b) b a
+
+abbrev pub can : ℕ → ℕ → Bool
+can p t = ltb p t && leb t (p + 1048576) && leb t 18446744073709551615
+
+abbrev pub pair : ℕ → ℕ → ℕ
+pair a b =
+    let t = upper a b + 1 in
+    cond (can a t && can b t) t 0
+
+abbrev pub nominee : ℕ → ℕ → ℕ → ℕ
+nominee a b c = upper (upper (pair a b) (pair a c)) (pair b c)
+
+abbrev pub possible : ℕ → ℕ → ℕ → ℕ → Type 0
+possible a b c t = two (can a t) (can b t) (can c t) ≡ true
+
+pub reaches : (a b : ℕ) → 0 < pair a b →
+    (can a (pair a b) ≡ true) × (can b (pair a b) ≡ true) × (pair a b ≡ upper a b + 1)
+reaches a b ok = grind
+
+pub minimum : (a b t : ℕ) → can a t ≡ true → can b t ≡ true →
+    (0 < pair a b) × (pair a b ≤ t)
+minimum a b t left right = grind
+
+pub viable : (a b c : ℕ) → 0 < nominee a b c → possible a b c (nominee a b c)
+viable a b c ok = grind only (ok, reaches a b, reaches a c, reaches b c)
+
+pub complete : (a b c t : ℕ) → possible a b c t → 0 < nominee a b c
+complete a b c t ok = grind only (ok, minimum a b t, minimum a c t, minimum b c t)
+
+pub absent : (t : ℕ) → can 18446744073709551615 t ≡ false
+absent t = grind

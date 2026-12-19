@@ -35,6 +35,8 @@ pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
 pub mod Partition
 pub from Partition use span, valid, covers
+pub mod Ballot
+pub from Ballot use pair, nominee, possible, can
 pub mod Consensus
 pub from Consensus use two, newer
 pub from Recovery use width, Mutation, fields, sealed, encoded, Word

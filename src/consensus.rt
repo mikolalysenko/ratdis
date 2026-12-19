@@ -67,3 +67,40 @@ pub fn follows(promised: u64, old: Position, start: Position, size: usize) -> bo
         start.generation == old.generation && start.bytes == old.bytes &&
         old.bytes >= 16 && size <= 1048576 && old.bytes <= crate::journal::LIMIT - size
 }
+
+// A voter at u64::MAX is ineligible, including any peer that was absent
+// or busy at inspection. Zero means there is no proposal for this pair.
+#[total]
+fn pair(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.pair a b }
+{
+    let top = a.max(b);
+    if top == u64::MAX || top - a >= 1048576 || top - b >= 1048576 { return 0; }
+    top + 1
+}
+
+// Prefer the greatest of the three pairwise minimum viable proposals.
+// Recheck all votes against actual PREPARE replies before using a term.
+#[total]
+pub fn ballot(a: u64, b: u64, c: u64) -> u64
+    ensures { result ≡ specs.nominee a b c }
+    ensures viable { 0 < result → specs.possible a b c result }
+    ensures complete { (t : ℕ) → specs.possible a b c t → 0 < result }
+{
+    pair(a, b).max(pair(a, c)).max(pair(b, c))
+}
+
+// Never send an unusable proposal to an outlier. When the two available
+// intervals are disjoint, an intermediate promise can close the gap. Such
+// a promise is never counted as an election vote.
+#[total]
+pub fn advance(promise: u64, target: u64) -> u64
+    ensures step {
+        (promise < target → (specs.can promise result ≡ true) × (result ≤ target)
+            × ((result ≡ target) ⊎ (result ≡ promise + 1048576)))
+        × (target ≤ promise → result ≡ promise)
+    }
+{
+    if target <= promise { return promise; }
+    promise + (target - promise).min(1048576)
+}

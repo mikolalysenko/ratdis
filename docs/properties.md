@@ -53,6 +53,8 @@ The loop carries that inequality across commands. A single peer adds at most 12,
 * In durable modes the state transition includes the clock floor, file offset and pending byte buffer. A refused operation leaves all three unchanged. Each successful mutation stages its record after the clock record if one is needed. A successful observation of an expired key raises the floor at least to its expired deadline.
 * This contract ends at the staged buffer. The [separate release proof](#from-a-file-to-a-cache) applies to a supplied batch and reply list. Connection ownership and the exact pairing of replies with sockets are additional obligations.
 
+The [ballot selector](../specs/Ballot.antt) covers all three pairs, including unavailable members and integer exhaustion. For any snapshot of promises, a positive selection admits at least two eligible voters. If any representable term would admit two, the selector produces a positive selection. The Rattle function proves both implications. A catch-up step never overshoots its target and takes a full bounded jump unless it reaches the target. A snapshot predicts eligibility only. A promise change, outage or another contender can still prevent grants.
+
 ## Compaction
 
 The [filter proof](../specs/Projection.antt) covers the in-place walk over every bucket. At each step the untouched prefix is followed by precisely the order-preserving live subsequence of the original suffix. Each retained entry has a distinct index in the original vector. This preserves size bounds, placement and uniqueness. `equivalent` proves both directions of membership for every entry at every later observation time. It includes the entire key, value and absolute deadline. Physical cell numbers may change.

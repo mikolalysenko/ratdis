@@ -8,6 +8,9 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("consensus-pair", "top - b >= 1048576", "top - b > 1048576"),
+    ("consensus-ballot", "pair(a, b).max(pair(a, c))", "pair(a, b).max(pair(b, c))"),
+    ("consensus-advance", "(target - promise).min(1048576)", "(target - promise).min(1048577)"),
     ("main", "    match run() {", "    let _ = std::os::linux::getuid(); match run() {"),
     ("net-impl-Peer-prepare", "if self.sent < self.output.len() { return FLUSH; }",
      'let _ = linux::sendto(self.fd, b"+OK\\r\\n", 0x4000, None, 0); if self.sent < self.output.len() { return FLUSH; }'),

@@ -63,6 +63,8 @@ ratdis --dir owner --port 6380 --quorum "$group" 127.0.0.1:7400 127.0.0.1:7401 1
 ratdis --dir standby --port 6380 --quorum "$group" 127.0.0.1:7400 127.0.0.1:7401 127.0.0.1:7402 --standby
 ```
 
+The proposer uses the promises of reachable idle voters. For each pair, the first possible term is one above its larger promise, provided both jumps fit the per-message limit. It chooses the greatest of the feasible pair proposals. A lone outlier cannot strand an eligible pair. When no pair overlaps, a round can advance lagging promises by at most 1,048,576 toward the highest one. All responses from that round are discarded. A new election needs fresh grants. This permits recovery from arbitrarily large gaps below term exhaustion, potentially over many rounds. A voter at the maximum unsigned 64-bit promise has no successor.
+
 Use the second command only for a waiting contender. It retries an election if fewer than two voters are eligible. A recent confirmation can suppress an election for three seconds. An active owner contacts voters on each group and at least attempts a heartbeat on an idle 400 ms timeout. Losing a majority terminates the owner. A supervisor should restart a stopped contender. If a paused owner still holds the same port, a new process cannot bind it until it is released. For different hosts use a stable client endpoint with external health routing. Ratdis never moves an IP address.
 
 The owner has a disposable `ratdis.mirror` file. Every election recovers from an actual majority. Only their persistent storage provides durability. After a voter returns, the serving owner periodically attempts to bring it up to date. A stalled disk, initial recovery, replacement or repair can delay a whole shard. There is no real-time availability guarantee.
@@ -71,7 +73,7 @@ For a cluster, start one separate group per range, using the same shard index an
 
 ## Permanent voter loss
 
-A blank disk cannot grant under the original group. A voter more than 1,048,576 terms behind cannot catch up in one ballot. In either case use an offline group replacement. Keep the two intact members serving while planning downtime. Stop every owner and standby and fence the old network endpoints. Stop both surviving voters. Record the group ID and member numbers. If a survivor needs suffix repair or has a failure marker, follow the [storage procedure](storage.md) on the original host first.
+A blank disk cannot grant under the original group. Use an offline group replacement after permanent loss, term exhaustion or when bounded catch-up would take too long. Keep the two intact members serving while planning downtime. Stop every owner and standby and fence the old network endpoints. Stop both surviving voters. Record the group ID and member numbers. If a survivor needs suffix repair or has a failure marker, follow the [storage procedure](storage.md) on the original host first.
 
 Move the two surviving directories to the same maintenance host with exclusive custody, file modes and extended attributes intact. In the following example members 0 and 2 of a single-shard deployment survived. Allocate room for three new replicas in empty private directories.
 

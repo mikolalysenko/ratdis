@@ -319,3 +319,9 @@ Repeated the guest ext4 tests against the [e19b5fc artifact](https://github.com/
 Proved the replacement writer reconstructs the filtered table and clock from its exact output bytes. A partial write cannot yield success. The bound is 4,098 calls with up to 139,711 bytes per call, and 303,824,940 bytes total. The full application check passed. The solver rejected four mutations to packing, clock reset, flushing and write order.
 
 Filled all 65,536 cells on ext4 through the client protocol with 512-byte keys and 4,096-byte values on a development build. The snapshot reached the bound exactly. The first restart including compaction took 5.443 s, the next took 2.830 s. Both preserved every value and the absolute deadline. Added both capacity workloads to the extended workflow for repetition on the checked executable.
+
+## 2026-12-19 · Election gaps
+
+Reproduced an election outage with one voter at term 1,048,576 and two at zero. Blindly proposing one above the highest promise left both healthy low voters outside their allowed jump. The new selector proves that it finds an eligible pair whenever one exists. When none exists, an intermediate promise can advance a lagging peer. Election and catch-up responses stay separate.
+
+The regression failed on the preceding executable. Both the immediate election and subsequent transfer to an overlapping majority passed on the fix. A two-voter test also covers a gap of two full jumps. It observes no installation during either intermediate step. All 18 focused voter and quorum tests passed.

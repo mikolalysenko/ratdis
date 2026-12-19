@@ -11,7 +11,7 @@ import unittest
 
 from test_cluster import free_range
 from test_release import BLOCK, churn, cli
-from votes import INSPECT, Voter, bootstrap
+from votes import INSPECT, OK, PREPARE, Voter, bootstrap
 from wire import Client, SERVER, frame, server
 
 
@@ -68,6 +68,47 @@ class Group(unittest.TestCase):
 
         self.addCleanup(stop)
         return proc
+
+    def test_boundary_jump_cannot_strand_an_eligible_majority(self):
+        # One legitimate maximum jump must never cause a proposer to keep
+        # advancing that voter alone, out of reach of both other voters.
+        jump = 1 << 20
+        self.assertEqual(self.voters[0].ask(PREPARE, jump)[:2], (OK, jump))
+        self.kill(0)
+        self.start(0)
+        with self.leader() as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "k", "retained"), b"OK")
+            self.assertEqual(self.position(1), self.position(2))
+            self.assertEqual(self.position(2)[0], 1)
+            self.assertEqual(self.voters[0].ask(INSPECT)[1], jump)
+        self.kill(2)
+        self.kill(1)
+        self.start(1)
+        # The upper and lower positions now admit one common next term.
+        with self.leader(d=self.directory()) as (port, _), Client(port) as c:
+            self.assertEqual(c.command("GET", "k"), b"retained")
+            self.assertEqual(self.position(1)[0], jump + 1)
+
+    def test_disjoint_intervals_need_a_fresh_ballot_after_catchup(self):
+        jump = 1 << 20
+        self.kill(2)
+        for promise in (jump, jump * 2):
+            self.assertEqual(self.voters[1].ask(PREPARE, promise)[:2], (OK, promise))
+            self.kill(1)
+            self.start(1)
+        # The first two rounds may advance the lagging voter but cannot
+        # install a snapshot, even when the promises come to agree.
+        for promise in (jump, jump * 2):
+            failed = cli(*self.config, "--dir", self.owner, "--port", str(self.port))
+            self.assertGreater(failed.returncode, 0)
+            self.assertIn(b"majority", failed.stderr)
+            self.assertEqual(self.voters[0].ask(INSPECT)[1:3], (promise, (0, 0, 16)))
+            self.assertEqual(self.voters[1].ask(INSPECT)[1:3], (jump * 2, (0, 0, 16)))
+            self.kill(0)
+            self.start(0)
+        with self.leader() as (port, _), Client(port) as c:
+            self.assertEqual(self.position(0), (jump * 2 + 1, 0, 16))
+            self.assertEqual(c.command("SET", "k", "v"), b"OK")
 
     def test_single_voter_failure_recovery_and_new_majority(self):
         with self.leader() as (port, _), Client(port) as c:
