@@ -41,6 +41,8 @@ pub mod Transfer
 pub from Transfer use Pull, Push, Pulled, Pushed, Incoming
 pub mod Wire
 pub from Wire use Member, label, packet, Envelope, wire_fields, Representable
+pub mod Confirm
+pub from Confirm use proposal, accepted_at, advanced, Offering, Offered, Waiting, Confirmed, Replicating, Exchanged
 pub mod Solicit
 pub from Solicit use Asking, AskedFor, Running, Counted, answer
 pub mod Election
@@ -67,7 +69,7 @@ pub from Rattle.std.specs.System.Io use Own
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, request
 from RattleIntegers.Integer use pos, ℤ
-from Rattle.ratdis.types use delivery-Reply
+from Rattle.ratdis.types use delivery-Reply, replicate-Sockets, replicate-Acks, consensus-Position
 from RattleOwnership.References use RefValue
 from native.List use length, get_or, get_elem?, take, drop
 from std.Bool use Bool, false, true
@@ -191,3 +193,27 @@ abbrev pub Renewed : (dir src dst prefix end : ℕ) → List ℕ → List ℕ �
 Renewed dir src dst prefix end stage target before after =
     (ready stamped : List Exchange) × Copied src dst before (prefix + end) ready
     × Marked dst end ready stamped true × Replaced dir dst stage target stamped after true
+
+-- The bytes go out to three specific voters in a round. Client sends
+-- may only follow a majority in that very round, including for reads.
+abbrev pub Quorum : replicate-Acks → Type 0
+Quorum votes = two votes.a votes.b votes.c ≡ true
+
+abbrev pub Awaiting : replicate-Sockets → consensus-Position → List ℕ → List delivery-Reply →
+    List Exchange → List Exchange → Type 0
+Awaiting peers point batch replies before log =
+    Replicating peers point batch log
+    ⊎ ((ready : List Exchange) × (votes : replicate-Acks)
+        × Exchanged peers point batch before ready votes × Quorum votes
+        × Sending replies ready log)
+
+abbrev pub Barrier : replicate-Sockets → consensus-Position → ℕ → List ℕ →
+    List delivery-Reply → List ℤ → List Exchange → List Exchange → Bool → Type 0
+Barrier peers point offset batch replies results before after ok =
+    ((before ≡ after) × (ok ≡ false))
+    ⊎ ((point.bytes ≡ offset) × (0 < point.term) × (16 ≤ offset)
+        × (offset + length batch ≤ 1073741824) × (ready : List Exchange) × (votes : replicate-Acks)
+        × Exchanged peers point batch before ready votes
+        × (((two votes.a votes.b votes.c ≡ false) × (ready ≡ after) × (ok ≡ false))
+            ⊎ (Quorum votes × (ok ≡ true) × Sent replies (length replies) ready after
+                × Receipts (length replies) (take (length replies) results) ready after)))

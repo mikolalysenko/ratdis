@@ -35,3 +35,30 @@ fetching the selected file and installing its bytes are separate obligations.
 Run `tests/challenge.py` through the check workflow for negative controls
 covering the comparison direction, source identity, reply status, term,
 poll member and campaign length.
+
+## Counting append acknowledgements
+
+The owner sends one APPEND header per attached voter, followed by
+the pending bytes when the batch is nonempty. It then reads responses
+in member order. The three voters can flush in parallel.
+
+* `Confirm.Offered` checks the complete header send and, when needed,
+  the complete body send. The header includes the previous position,
+  size and CRC32C of this batch.
+* `Confirm.Confirmed` admits a vote only after a successful offer to
+  that member and a complete, matching OK. Term, generation, new end
+  offset, promise, identity and the absence of a response body all matter.
+  `Confirm.Exchanged` connects the six exchanges in order.
+* `Owner::barrier` validates the current offset and term, requires two
+  votes and advances the end by exactly the batch length. The IO contract
+  requires the round to precede every client send. A failed barrier has
+  no client sends. An empty APPEND follows the same rules for reads.
+* `Confirm.publish` constructs `Consensus.Published` when each counted OK
+  corresponds to an actual durable state in the trace. This is the
+  `Attested` premise. The proof of a completed network round alone says
+  nothing about a device's persistence.
+
+`tests/test_confirmation.py` uses a real owner, one real voter and one
+scripted voter. It varies one reply field at a time and recomputes the
+header checksum. A short reply and a failed read barrier are separate
+cases. Every case must terminate the owner without sending a client byte.

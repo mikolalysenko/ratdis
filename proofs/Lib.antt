@@ -1,6 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use replicate-round-io-submit-x-always-goal,
+    replicate-round-io-submit-y-always-goal, replicate-round-io-submit-z-always-goal
+from Rattle.ratdis.specs.Confirm use Offering
+from Rattle.ratdis.specs.Solicit use address
+from std.Path use subst
 from Rattle.ratdis.crate.needs use election-solicit-io-receive-reply-always-goal
 from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-intact-loop-pos-preserved-goal,
     journal-intact-returns-clause-applied-goal
@@ -684,3 +689,27 @@ election-solicit-io-receive-reply-always known =
                 is_call = grind only (sent.0.is_call, known.empty.ensures.value, known.new-request.ensures.value);
                 is_next = sent.0.is_next
             }, inl (refl, grind only (sent.1, known.if-not-transmit.is))), pull))
+
+pub replicate-round-io-submit-x-always {𝓁} : replicate-round-io-submit-x-always-goal {𝓁}
+replicate-round-io-submit-x-always known =
+    let s = known.args.peers in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering s.a (address s.id 0) cmd known.args.batch.now known.io.old log)
+            known.header-command.ensures.value offer in
+        (known.io.old, inl bound)
+
+pub replicate-round-io-submit-y-always {𝓁} : replicate-round-io-submit-y-always-goal {𝓁}
+replicate-round-io-submit-y-always known =
+    let s = known.args.peers in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering s.b (address s.id 1) cmd known.args.batch.now known.submit-x.io log)
+            known.header-command.ensures.value offer in
+        (known.submit-x.io, inr (inl bound))
+
+pub replicate-round-io-submit-z-always {𝓁} : replicate-round-io-submit-z-always-goal {𝓁}
+replicate-round-io-submit-z-always known =
+    let s = known.args.peers in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering s.c (address s.id 2) cmd known.args.batch.now known.submit-y.io log)
+            known.header-command.ensures.value offer in
+        (known.submit-y.io, inr (inr (inl bound)))

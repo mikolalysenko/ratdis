@@ -15,6 +15,7 @@ mod kv;
 mod net;
 mod policy;
 mod quorum;
+mod replicate;
 mod replication;
 mod resp;
 mod storage;

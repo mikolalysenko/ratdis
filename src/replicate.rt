@@ -1,0 +1,84 @@
+#![dialect(Rattle)]
+// One APPEND in flight on each attached voter stream. Issue all the
+// requests before waiting for replies so the disk flushes can overlap.
+use crate::consensus::Position;
+use crate::journal;
+use crate::replication::{self as rpc, Identity, Message};
+
+#[derive(Clone, Copy)]
+pub struct Sockets {
+    pub id: Identity,
+    pub a: Option<u32>,
+    pub b: Option<u32>,
+    pub c: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Acks {
+    pub a: bool,
+    pub b: bool,
+    pub c: bool,
+}
+
+#[total]
+fn header(point: Position, batch: &[u8]) -> Message
+    ensures { result ≡ specs.proposal point batch.now }
+{
+    let mut message = Message::new(rpc::APPEND, point.term, point);
+    message.size = batch.len();
+    message.checksum = journal::crc(batch);
+    message
+}
+
+#[total]
+fn matching(answer: Option<Message>, after: Position) -> bool
+    ensures { result ≡ specs.accepted_at after answer }
+{
+    let Some(m) = answer else { return false; };
+    m.op == rpc::OK && m.promise == after.term && rpc::same(m.point, after)
+        && m.size == 0 && m.checksum == 0
+}
+
+#[never_panics]
+#[unconfined]
+fn submit(socket: Option<u32>, id: Identity, command: Message, batch: &[u8]) -> bool
+    requires space { length batch.now ≤ 1048576 }
+    always io { specs.Own (specs.Offering socket id command batch.now io.old) io.log }
+    ensures io { specs.Offered socket id command batch.now io.old io.new result }
+{
+    let Some(fd) = socket else { return false; };
+    if !command.transmit(fd, id) { return false; }
+    batch.is_empty() || rpc::push(fd, batch)
+}
+
+#[never_panics]
+#[unconfined]
+fn confirm(socket: Option<u32>, issued: bool, id: Identity, after: Position) -> bool
+    always io { specs.Own (specs.Waiting socket io.old) io.log }
+    ensures io { specs.Confirmed socket issued id after io.old io.new result }
+{
+    let Some(fd) = socket else { return false; };
+    if !issued { return false; }
+    matching(Message::receive(fd, id), after)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn round(peers: Sockets, point: Position, batch: &[u8]) -> Acks
+    requires space { (length batch.now ≤ 1048576) × (point.bytes + length batch.now ≤ 1073741824) }
+    always io { specs.Own (specs.Replicating peers point batch.now) io.log }
+    ensures io { specs.Exchanged peers point batch.now io.old io.new result }
+{
+    let first = Identity { member: 0, ..peers.id };
+    let second = Identity { member: 1, ..peers.id };
+    let third = Identity { member: 2, ..peers.id };
+    let command = header(point, batch);
+    let x = submit(peers.a, first, command, batch);
+    let y = submit(peers.b, second, command, batch);
+    let z = submit(peers.c, third, command, batch);
+    let after = Position { bytes: point.bytes + batch.len(), ..point };
+    let a = confirm(peers.a, x, first, after);
+    let b = confirm(peers.b, y, second, after);
+    let c = confirm(peers.c, z, third, after);
+    Acks { a, b, c }
+}

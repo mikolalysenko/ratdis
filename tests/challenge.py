@@ -8,6 +8,17 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("replicate-header", "message.checksum = journal::crc(batch);", "message.checksum = 0;"),
+    ("replicate-matching", "rpc::same(m.point, after)", "true"),
+    ("replicate-matching", "m.promise == after.term", "true"),
+    ("replicate-matching", "m.checksum == 0", "true"),
+    ("replicate-submit-io", "batch.is_empty() || rpc::push(fd, batch)", "true"),
+    ("replicate-confirm-io", "if !issued { return false; }", "if !issued { return true; }"),
+    ("replicate-confirm-io", "matching(Message::receive(fd, id), after)",
+     "matching(Message::receive(fd, id), after) || true"),
+    ("replicate-round-io", "confirm(peers.c, z, third, after)", "confirm(peers.c, z, second, after)"),
+    ("quorum-impl-Owner-barrier-io", "let accepted = [votes.a, votes.b, votes.c];",
+     "let accepted = [votes.a, true, votes.c];"),
     ("election-select", "votes.a.is_none() || consensus::newer(point, best.parent)",
      "votes.a.is_none() || consensus::newer(best.parent, point)"),
     ("election-select", "Choice { member: 2, parent: point }", "Choice { member: 1, parent: point }"),
@@ -75,9 +86,7 @@ BUGS = [
     ("net-serve", "actions[j] = peer.prepare(store, now);",
      "peer.prepare(store, now); actions[j] = peer.prepare(store, now);"),
     ("net-serve", "log.commit(&replies[..count], &mut results)?;", ""),
-    ("quorum-impl-Owner-barrier",
-     "if !enough(accepted) { return Err(rpc::unavailable()); }\n        self.point = after;",
-     "self.point = after;"),
+    ("quorum-impl-Owner-barrier", "if !enough(accepted) { return false; }", ""),
     ("frontier-inspect-io", "linux::fgetxattr(fd, NAME", "linux::fgetxattr(fd ^ 1, NAME"),
     ("frontier-mark-io", "linux::fsetxattr(fd, NAME, Some(&encode(end))",
      "linux::fsetxattr(fd, NAME, Some(&encode(end - 1))"),
