@@ -83,7 +83,7 @@ def main():
     trials, blocks, repeats = settings
     results = measure(opts.output, "paths", "paths.py", opts.baseline, opts.candidate,
                       "--trials", trials, "--blocks", blocks, "--repeats", repeats)
-    for case in [12, 64, 512, "check", "restart"]:
+    for case in [12, 64, 512, "check", "restart", "compact"]:
         rows = [r for r in results[1:] if r["case"] == case]
         print(json.dumps(dict(case=case, paired_wall=median(r["speedup"] for r in rows),
                               paired_cpu=median(r["baseline"]["cpu_seconds"] /
