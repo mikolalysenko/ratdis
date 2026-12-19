@@ -2,7 +2,8 @@
 -- request and publication the server can only read a selected client
 -- or poll for additional sockets without blocking.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.ratdis.types use net-Peer, command-Store
+from Rattle.ratdis.types use net-Peer
+from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Batch use Extended
 from Rattle.ratdis.specs.Receive use Reading, Prepared
 from Rattle.ratdis.specs.Bridge use Recorded
