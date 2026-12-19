@@ -1,5 +1,48 @@
 # Ratdis performance
 
+## Checked slot lookups and journal replay
+
+[Eight paired trials](../bench/results/7124c1c-paths.jsonl) compared the
+[5c3a836 binary](https://github.com/mikolalysenko/ratdis/actions/runs/50496748240)
+with the [7124c1c binary](https://github.com/mikolalysenko/ratdis/actions/runs/50499856018).
+Both executables came from the optimized proof build. The latter adds sliced
+checksums, vector search, filtered buckets and flexible owner counts through
+255. These results predate the RESP specialization and later storage work.
+
+The server and client occupied logical CPUs 13 and 14 in a shared Linux
+7.0.14-8-pve environment on an Intel Core i5-12600H. Each pair alternated
+execution order. The speedups below are medians of the eight individual
+baseline-to-candidate time ratios. The two times in each row are separate
+medians, which can yield a different ratio.
+
+| Operation | Baseline wall | Candidate wall | Wall speedup (range) | CPU speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Check a 129 MiB journal | 1.893 s | 0.161 s | 13.36× (10.09–14.02) | 13.53× |
+| Start through successful PING | 1.962 s | 0.323 s | 6.93× (4.92–7.23) | 7.25× |
+
+The warm journal held 32,768 overwrites of one 4,096-byte value. Every restart
+included the normal replacement and sync path. The harness checked the final
+value and verified the WAL digest and committed frontier after every run.
+Cold media, many distinct keys or physical flush delays may dominate elsewhere.
+
+| KEYSLOT key | Baseline CPU ns/op | Candidate CPU ns/op | CPU speedup | Wall speedup (range) |
+| --- | ---: | ---: | ---: | ---: |
+| 12 bytes | 340 | 215 | 1.61× | 1.01× (0.85–1.91) |
+| 64 bytes | 1,052 | 264 | 3.94× | 1.24× (0.80–4.47) |
+| 512 bytes | 7,151 | 853 | 8.35× | 2.37× (0.79–8.04) |
+
+Each timed trial queried 393,216 binary keys and checked every reply against
+an independent XMODEM calculation. These keys lack opening braces, forcing a
+whole-key scan. Main-thread CPU cost fell in every pair. Large wall-time
+variation on the shared host included regressions in individual trials.
+No ordinary GET throughput claim follows from the slot measurements.
+
+See [CPU paths and proofs](fast-paths.md) and the [benchmark protocol](../bench/README.md#key-slot-queries-and-wal-recovery).
+
+```sh
+python3 -B bench/paths.py ./old/ratdis ./new/ratdis --trials 8 --blocks 1024 --repeats 192
+```
+
 ## Durable groups after readiness coalescing
 
 The [aee4c24 checked executable](https://github.com/mikolalysenko/ratdis/actions/runs/50428816354) can add ready sockets to a group with up to three zero-timeout polls. A second readiness report for the same peer cannot grant it a second turn. Data and metadata still get separate flushes.
