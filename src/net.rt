@@ -152,29 +152,7 @@ impl Peer {
         requires released {
             elim journal.now [ Some log ↦ length log.pending ≡ 0 | None ↦ ⊤ ]
         }
-        ensures preserved {
-            (self.new.fd ≡ self.old.fd) × (self.new.used ≡ self.old.used)
-            × (self.new.input ≡ self.old.input) × (self.new.session ≡ self.old.session)
-            × (self.new.closing ≡ self.old.closing)
-        }
-        ensures partial_write {
-            let pending = specs.queue self.old.output topology.now.slots self.old.shared in
-            (k : ℕ) → n ≡ pos k → 0 < k → self.old.sent + k < length pending →
-            (result ≡ 4) × (self.new.sent ≡ self.old.sent + k)
-            × (self.new.output ≡ self.old.output) × (self.new.shared ≡ self.old.shared) × (self.new.active ≡ now)
-        }
-        ensures transient {
-            let pending = specs.queue self.old.output topology.now.slots self.old.shared in
-            self.old.sent < length pending → ((n ≡ negsuc 3) ⊎ (n ≡ negsuc 10)) →
-            (result ≡ 4) × (self.new.sent ≡ self.old.sent) × (self.new.output ≡ self.old.output) × (self.new.shared ≡ self.old.shared)
-        }
-        ensures complete {
-            let pending = specs.queue self.old.output topology.now.slots self.old.shared in
-            (k : ℕ) → n ≡ pos k → 0 < k → self.old.sent + k ≡ length pending →
-            (self.new.sent ≡ 0) × (length self.new.output ≡ 0) × (self.new.shared ≡ false)
-            × (result ≡ cond self.old.closing 0
-                (cond (leb 65536 (length pending) && ltb 0 self.old.used) 4 1))
-        }
+        ensures completed { specs.Finished now topology.now.slots n self.old self.new result }
     {
         let total = self.queued(topology);
         if self.sent < total {
@@ -544,6 +522,41 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
     n
 }
 
+// A syscall result is meaningful only for the selected event. Invalid
+// metadata closes that peer instead of interpreting an adjacent result.
+#[total]
+fn resolve(peers: &mut [Option<Peer>], token: usize, action: u8, slot: usize, now: u64,
+    results: &[isize; EVENTS], journal: &Option<crate::journal::Journal>, topology: &Topology) -> u8
+    requires boundary { specs.Settled journal.now }
+    ensures outcome {
+        specs.Resolved now topology.now.slots results.now token action slot peers.old peers.new result
+    }
+{
+    if action != FLUSH { return action; }
+    if slot >= EVENTS || token >= peers.len() { return CLOSE; }
+    let Some(peer) = &mut peers[token] else { return CLOSE; };
+    peer.finish(now, results[slot], journal, topology)
+}
+
+#[total]
+fn settle(events: &[usize; EVENTS], n: usize, actions: &mut [u8; EVENTS], peers: &mut [Option<Peer>],
+    now: u64, positions: &[u8; EVENTS], results: &[isize; EVENTS],
+    journal: &Option<crate::journal::Journal>, topology: &Topology)
+    requires bound { n ≤ 64 }
+    requires boundary { specs.Settled journal.now }
+    ensures updated {
+        specs.Resolutions now topology.now.slots events.now positions.now results.now
+            peers.old actions.old n peers.new actions.new
+    }
+{
+    let mut i = 0;
+    while i < n {
+        let action = actions[i];
+        actions[i] = resolve(peers, events[i], action, positions[i] as usize, now, results, journal, topology);
+        i += 1;
+    }
+}
+
 // A turn starts at an empty pending buffer. The only sends in its trace
 // come from flushing the exact state and reply queues produced by gather.
 #[never_panics]
@@ -565,13 +578,15 @@ fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVEN
             (specs.state events.old n actions.old store.old peers.old io.old)) io.log
     }
     ensures io {
-        specs.ServedGroup ep now (specs.state events.old n actions.old store.old peers.old io.old)
+        specs.CompletedGroup ep now (specs.state events.old n actions.old store.old peers.old io.old)
             events.new result.0 actions.new store.new peers.new positions.new results.new io.new result.1
     }
 {
     let size = gather(ep, events, n, actions, store, peers, now);
     let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);
-    (size, ok)
+    if !ok { return (size, false); }
+    settle(events, size, actions, peers, now, positions, results, &store.journal, &store.topology);
+    (size, true)
 }
 
 // Drain a bounded burst. The free stack avoids scanning the whole table
@@ -695,11 +710,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
             let token = events[j];
             if token < peers.len() {
                 if let Some(peer) = &mut peers[token] {
-                    let next = if actions[j] == FLUSH {
-                        let slot = positions[j] as usize;
-                        if slot >= EVENTS { CLOSE }
-                        else { peer.finish(now, results[slot], &store.journal, &store.topology) }
-                    } else { actions[j] };
+                    let next = actions[j];
                     if next == CLOSE || (next != peer.interest &&
                         !interest(ep, peer.fd as i32, token, next, false)) {
                         peers[token] = None;

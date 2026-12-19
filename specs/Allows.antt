@@ -78,6 +78,8 @@ allowances = [
   ("net::staged", allocations),
   ("net::visit", calls_named [ "read" ]),
   ("net::gather", calls_named [ "read", "epoll_wait" ]),
+  ("net::resolve", allocations),
+  ("net::settle", allocations),
   ("net::turn", calls_named [ "read", "epoll_wait", "write", "fdatasync", "fsetxattr", "fsync", "sendto", "recvfrom_no_address" ]),
   ("net::ticket", allocations),
   ("net::slot_for", allocations),

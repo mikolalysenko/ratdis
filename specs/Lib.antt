@@ -93,6 +93,8 @@ pub mod Promise
 pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod Vote
 pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
+pub mod Finish
+pub from Finish use Finished, Resolved, Resolutions, CompletedGroup
 pub mod Group
 pub from Group use Polling, Visiting, Visited, GroupPrefix, state, Gathering, Gathered, Serving, ServedGroup
 pub mod Emit
