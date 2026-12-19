@@ -5,7 +5,7 @@ pub from Service use service
 pub mod Client
 pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
 pub mod Pipeline
-pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult
+pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred
 pub mod Batch
 pub from Batch use Seen, Extended, Admitted, Exhausted
 pub mod Routing

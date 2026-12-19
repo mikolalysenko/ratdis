@@ -50,7 +50,7 @@ Each command runs to completion against the shard's single state owner. A read o
 | Buffered request bytes per client | 8,192 | Never allocate from a declared wire length |
 | Key / value bytes | 512 / 4,096 | Larger items are outside the interface |
 | Buckets × ways | 4,096 × 16 | At most 65,536 records and 288 MiB of logical key/value bytes |
-| Output per client | 64 KiB plus one bounded reply | Pause input until queued output drains |
+| Output per client | 64 KiB plus one bounded reply | Pause input until queued output drains. A large slot map uses one shared immutable suffix |
 | Journal | 1 GiB | Reject mutations that would exceed the limit |
 
 Use fixed-size buckets and full-key equality. Hashes only select candidates. Overwrite an existing key before considering a free or expired position. If every position in that bucket holds another live key, reply `-OOM`, even if other buckets have space. This trades occupancy for bounded work and protects previously acknowledged entries. A slow reader cannot create an unbounded reply queue. Bounds on payload exclude allocator slack, socket buffers, stacks, code and runtime overhead.

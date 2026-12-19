@@ -29,7 +29,7 @@ from Rattle.ratdis.crate.needs use frontier-inspect-io-returns-then-fgetxattr-tr
     frontier-inspect-io-returns-goal
 from std.Path use ap
 from native.List use take_of_length-le
-from Rattle.ratdis.specs.Pipeline use Parsed, dispatch
+from Rattle.ratdis.specs.Pipeline use Parsed, dispatch, queue_length, map_effect
 from Rattle.ratdis.specs.Receive use shifted, buffered, counted, Received, recorded
 from Rattle.ratdis.crate.needs use net-receive-io-returns-goal,
     net-impl-Peer-prepare-io-returns-then-n-eq-goal,
@@ -39,6 +39,7 @@ from RattleIntegers.Integer use pos
 from native.List use take-add, drop-take
 from Rattle.ratdis.crate.needs use net-impl-Peer-process-returns-clause-processed-goal, net-impl-Peer-process-returns-clause-recording-goal
 from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
+    net-consume-returns-then-deferred-clause-serial-goal,
     net-consume-returns-then-sub-lt8192-clause-stopped-goal,
     net-consume-returns-then-not-close-clause-stopped-goal
 from Rattle.ratdis.specs.Store use save_bound
@@ -95,6 +96,12 @@ pub ruleset journal-impl-Journal-pack-default_tactic = (default_tactic, zero_cel
 pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
 pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
+pub ruleset net-impl-Peer-segment-default_tactic = (default_tactic, queue_length, length-append, length-drop)
+pub ruleset net-impl-Peer-queued-default_tactic = (default_tactic, queue_length)
+pub ruleset net-impl-Peer-prepare-default_tactic = (default_tactic, queue_length)
+pub ruleset net-impl-Peer-process-default_tactic = (default_tactic, queue_length)
+pub ruleset net-chunk-default_tactic = (default_tactic, length-take, length-drop)
+pub ruleset net-consume-default_tactic = (default_tactic, length-append)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
@@ -286,6 +293,20 @@ command-impl-Store-execute-returns-clause-effect _ known q valid =
     inr (grind only (local, eq), known.apply.result.0, known.apply.result.1,
          grind only (eq, local, known.end-self, known.apply.ensures.effect))
 
+pub net-consume-returns-then-deferred-clause-serial {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-consume-returns-then-deferred-clause-serial-goal {𝓁}
+net-consume-returns-then-deferred-clause-serial _ known =
+    let cur = known.loop-pos in
+    let args = known.args in
+    let f = known.in-Ok.field-0 in
+    let parsed : Parsed (drop cur.pos args.bytes.now) f =
+        grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
+    let effect = map_effect f args.now cur.store cur.session cur.out
+        (grind only (known.deferred.ensures.valid known.if-deferred.is, known.len-in-Ok.ensures.value)) (grind) in
+    let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
+        f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.5 parsed effect in
+    grind (trace)
+
 pub net-consume-loop-pos-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-consume-loop-pos-preserved-goal {𝓁}
 net-consume-loop-pos-preserved _ known =
@@ -371,7 +392,7 @@ net-impl-Peer-process-returns-clause-processed _ known =
     (call.result.0, call.result.1, grind only (full, known.sub-used.passed),
         grind only (bytes, call.ensures.serial, known.end-self),
         grind only (full, known.end-self), grind only (suffix, known.end-self),
-        grind, grind only (known.end-self, bytes, call.ensures.stopped))
+        grind, grind only (known.end-self, bytes, call.ensures.stopped), known.requires.drained)
 
 pub net-receive-io-returns {𝓁} : net-receive-io-returns-goal {𝓁}
 net-receive-io-returns known =

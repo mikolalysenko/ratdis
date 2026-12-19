@@ -2,7 +2,7 @@
 -- followed by the counted prefix of at most one Linux read.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.types use net-Peer, command-Store
-from Rattle.ratdis.specs.Pipeline use BatchResult, Stopped
+from Rattle.ratdis.specs.Pipeline use BatchResult, Stopped, queue
 from Rattle.ratdis.specs.Bridge use Recorded, batch
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, request, Gave
@@ -20,15 +20,16 @@ buffered p = take p.used p.input
 abbrev pub Processed : List ℕ → ℕ → command-Store → command-Store → net-Peer → net-Peer → Type 0
 Processed bytes now a b p q =
     (used : ℕ) × (reject : Bool) × (used ≤ length bytes)
-    × BatchResult bytes now a p.session p.output used b q.session q.output reject
+    × BatchResult bytes now a p.session p.output used b q.session (queue q.output b.topology.slots q.shared) reject
     × (q.used ≡ length bytes - used) × (buffered q ≡ drop used bytes)
     × (q.closing ≡ (reject || q.session.close))
-    × (q.session.close ≡ false → Stopped bytes used q.output)
+    × (q.session.close ≡ false → Stopped bytes used (queue q.output b.topology.slots q.shared))
+    × (p.shared ≡ false)
 
 pub recorded : (bytes : List ℕ) (now : ℕ) (a b : command-Store) (p q : net-Peer) →
     Processed bytes now a b p q → Recorded a b
 recorded bytes now a b p q done =
-    batch bytes now a p.session p.output done.0 b q.session q.output done.1 done.3
+    batch bytes now a p.session p.output done.0 b q.session (queue q.output b.topology.slots q.shared) done.1 done.3
 
 -- Includes the zero-length remnants at both ends.
 pub shifted : (xs ys : List ℕ) (n i : ℕ) → i ≤ n → n ≤ length xs →
@@ -66,7 +67,7 @@ counted fd n before after r old new count gave =
 abbrev pub Waiting : command-Store → command-Store → net-Peer → net-Peer → Type 0
 Waiting a b p q =
     (a ≡ b) × (p.output ≡ q.output) × (p.session ≡ q.session)
-    × (p.used ≡ q.used) × (buffered p ≡ buffered q)
+    × (p.used ≡ q.used) × (buffered p ≡ buffered q) × (p.shared ≡ q.shared)
 
 abbrev pub Prepared : ℕ → command-Store → command-Store → net-Peer → net-Peer →
     List Exchange → List Exchange → Type 0

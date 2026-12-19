@@ -1,9 +1,10 @@
 #![dialect(Rust)]
 // One level-triggered epoll loop owns all cache state. The only writable
 // interest is a short write or work left in the input buffer after a full batch.
-use crate::command::Store;
+use crate::command::{Store, word};
+use crate::cluster::Topology;
 use crate::client::Session;
-use crate::resp::{self, Fault, INPUT};
+use crate::resp::{self, Frame, Fault, INPUT};
 use std::io::{self, ErrorKind};
 use crate::delivery::{self, Reply};
 ghost { from RattleIntegers.Integer use pos, negsuc };
@@ -86,6 +87,7 @@ struct Peer {
     used: usize,
     output: Vec<u8>,
     sent: usize,
+    shared: bool,
     closing: bool,
     interest: u8,
     active: u64,
@@ -101,15 +103,50 @@ impl Peer {
             used: 0,
             output: Vec::with_capacity(16384),
             sent: 0,
+            shared: false,
             closing: false,
             interest: READ,
             active,
         }
     }
 
+    // The cursor spans private replies followed by at most one immutable
+    // map. Keep the private prefix until both have drained.
+    #[total]
+    fn queued(&self, topology: &Topology) -> usize
+        ensures { result ≡ length (specs.queue self.now.output topology.now.slots self.now.shared) }
+    {
+        let extra = if self.shared { topology.slots.len() } else { 0 };
+        self.output.len() + extra
+    }
+
+    // Send ordinary replies in one piece, including the bounded reply
+    // that may cross the high-water mark. Limit each map send to 64 KiB.
+    #[total]
+    fn segment<'a>(&'a self, slots: &'a [u8]) -> &'a [u8]
+        ensures bound {
+            (self.now.sent < length self.now.output → result.now ≡ drop self.now.sent self.now.output)
+            × (length self.now.output ≤ self.now.sent → length result.now ≤ 65536)
+        }
+        ensures ordered {
+            let bytes = specs.queue self.now.output slots.now self.now.shared in
+            result.now ≡ take (length result.now) (drop self.now.sent bytes)
+        }
+        ensures progress {
+            self.now.sent < length (specs.queue self.now.output slots.now self.now.shared) → 0 < length result.now
+        }
+    {
+        if self.sent < self.output.len() { return &self.output[self.sent..]; }
+        if self.shared {
+            let at = self.sent - self.output.len();
+            if at < slots.len() { return chunk(slots, at); }
+        }
+        b""
+    }
+
     // Advance a peer only once the release procedure has settled its group.
     #[total]
-    fn finish(&mut self, now: u64, n: isize, journal: &Option<crate::journal::Journal>) -> u8
+    fn finish(&mut self, now: u64, n: isize, journal: &Option<crate::journal::Journal>, topology: &Topology) -> u8
         requires released {
             elim journal.now [ Some log ↦ length log.pending ≡ 0 | None ↦ ⊤ ]
         }
@@ -119,31 +156,36 @@ impl Peer {
             × (self.new.closing ≡ self.old.closing)
         }
         ensures partial_write {
-            (k : ℕ) → n ≡ pos k → 0 < k → self.old.sent + k < length self.old.output →
+            let pending = specs.queue self.old.output topology.now.slots self.old.shared in
+            (k : ℕ) → n ≡ pos k → 0 < k → self.old.sent + k < length pending →
             (result ≡ 4) × (self.new.sent ≡ self.old.sent + k)
-            × (self.new.output ≡ self.old.output) × (self.new.active ≡ now)
+            × (self.new.output ≡ self.old.output) × (self.new.shared ≡ self.old.shared) × (self.new.active ≡ now)
         }
         ensures transient {
-            self.old.sent < length self.old.output → ((n ≡ negsuc 3) ⊎ (n ≡ negsuc 10)) →
-            (result ≡ 4) × (self.new.sent ≡ self.old.sent) × (self.new.output ≡ self.old.output)
+            let pending = specs.queue self.old.output topology.now.slots self.old.shared in
+            self.old.sent < length pending → ((n ≡ negsuc 3) ⊎ (n ≡ negsuc 10)) →
+            (result ≡ 4) × (self.new.sent ≡ self.old.sent) × (self.new.output ≡ self.old.output) × (self.new.shared ≡ self.old.shared)
         }
         ensures complete {
-            (k : ℕ) → n ≡ pos k → 0 < k → self.old.sent + k ≡ length self.old.output →
-            (self.new.sent ≡ 0) × (length self.new.output ≡ 0)
+            let pending = specs.queue self.old.output topology.now.slots self.old.shared in
+            (k : ℕ) → n ≡ pos k → 0 < k → self.old.sent + k ≡ length pending →
+            (self.new.sent ≡ 0) × (length self.new.output ≡ 0) × (self.new.shared ≡ false)
             × (result ≡ cond self.old.closing 0
-                (cond (leb 65536 (length self.old.output) && ltb 0 self.old.used) 4 1))
+                (cond (leb 65536 (length pending) && ltb 0 self.old.used) 4 1))
         }
     {
-        if self.sent < self.output.len() {
+        let total = self.queued(topology);
+        if self.sent < total {
             if n == -4 || n == -11 { return WRITE; } // EINTR, EAGAIN
-            if n <= 0 || n as usize > self.output.len() - self.sent { return CLOSE; }
+            if n <= 0 || n as usize > total - self.sent { return CLOSE; }
             self.sent += n as usize;
             self.active = now;
-            if self.sent < self.output.len() { return WRITE; }
+            if self.sent < total { return WRITE; }
         }
-        let full = self.output.len() >= OUTPUT;
+        let full = total >= OUTPUT;
         self.sent = 0;
         self.output.clear();
+        self.shared = false;
         if self.closing { CLOSE }
         else if full && self.used > 0 { WRITE }
         else { READ }
@@ -157,6 +199,7 @@ impl Peer {
         requires unique { specs.Sound store.old.cache.buckets }
         requires configured { specs.Configured store.old.topology }
         ensures topology { specs.Configured store.new.topology }
+        ensures fixed { store.new.topology ≡ store.old.topology }
         ensures budget {
             specs.charge store.new.journal now ≤ specs.charge store.old.journal now + 12072
         }
@@ -165,15 +208,20 @@ impl Peer {
         ensures descriptor { self.new.fd ≡ self.old.fd }
         ensures queued {
             (self.new.sent ≡ self.old.sent)
-            × (result ≡ 2 → self.new.sent < length self.new.output)
-            × (result ≡ 1 → (length self.new.output ≡ 0) × (self.new.sent ≡ 0))
-            × (self.old.sent < length self.old.output → (result ≡ 2) × (self.new ≡ self.old))
+            × (result ≡ 2 → self.new.sent < length (specs.queue self.new.output store.new.topology.slots self.new.shared))
+            × (result ≡ 1 → (length self.new.output ≡ 0) × (self.new.sent ≡ 0) × (self.new.shared ≡ false))
+            × (self.old.sent < length (specs.queue self.old.output store.old.topology.slots self.old.shared) →
+                (result ≡ 2) × (self.new ≡ self.old))
         }
         ensures recording { (store.old ≡ store.new) ⊎ specs.Recorded store.old store.new }
         always io { specs.Own (specs.Reading self.old.fd (length self.old.input - self.old.used) io.old) io.log }
         ensures io { specs.Prepared now store.old store.new self.old self.new io.old io.new }
     {
         if self.sent < self.output.len() { return FLUSH; }
+        if self.shared {
+            if self.sent < self.queued(&store.topology) { return FLUSH; }
+            return CLOSE;
+        }
         if self.sent != 0 { return CLOSE; }
         if self.session.close || self.used > self.input.len() || self.input.len() != INPUT { return CLOSE; }
         if self.interest == READ {
@@ -192,10 +240,12 @@ impl Peer {
         requires shape { length store.old.cache.buckets ≡ 4096 }
         requires unique { specs.Sound store.old.cache.buckets }
         requires configured { specs.Configured store.old.topology }
+        requires drained { self.old.shared ≡ false }
         requires input {
             (self.old.session.close ≡ false) × (self.old.used ≤ 8192) × (self.old.used ≤ length self.old.input)
         }
         ensures topology { specs.Configured store.new.topology }
+        ensures fixed { store.new.topology ≡ store.old.topology }
         ensures budget {
             specs.charge store.new.journal now ≤ specs.charge store.old.journal now + 12072
         }
@@ -206,20 +256,43 @@ impl Peer {
         ensures descriptor { self.new.fd ≡ self.old.fd }
         ensures action {
             (self.new.sent ≡ self.old.sent) × (self.new.active ≡ now)
-            × ((result ≡ 1 × length self.new.output ≡ 0) ⊎ (result ≡ 2 × 0 < length self.new.output))
+            × ((result ≡ 1 × length self.new.output ≡ 0 × self.new.shared ≡ false)
+              ⊎ (result ≡ 2 × 0 < length (specs.queue self.new.output store.new.topology.slots self.new.shared)))
         }
     {
         self.active = now;
-        let (pos, close) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
+        let (pos, close, shared) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
+        self.shared = shared;
         self.closing = close || self.session.close;
         shift(&mut self.input, self.used, pos);
         self.used -= pos;
-        if self.output.is_empty() { READ } else { FLUSH }
+        if !shared && self.output.is_empty() { READ } else { FLUSH }
     }
 }
 
 #[total]
-fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool)
+fn chunk(bytes: &[u8], at: usize) -> &[u8]
+    requires { at < length bytes.now }
+    ensures bound { (0 < length result.now) × (length result.now ≤ 65536) × (at + length result.now ≤ length bytes.now) }
+    ensures exact { result.now ≡ take (length result.now) (drop at bytes.now) }
+{
+    let tail = &bytes[at..];
+    &tail[..tail.len().min(OUTPUT)]
+}
+
+#[total]
+#[inline]
+fn deferred(t: &Topology, f: &Frame<'_>, used: usize) -> bool
+    requires { used < 65536 }
+    ensures valid { result ≡ true → specs.Deferred f.now t.now used }
+    ensures complete { specs.Deferred f.now t.now used → result ≡ true }
+{
+    t.count != 1 && t.slots.len() >= OUTPUT - used && f.count == 2
+        && word(f.args[0], b"CLUSTER") && word(f.args[1], b"SLOTS")
+}
+
+#[total]
+fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool, bool)
     requires time { now ≤ 9223372036854775807 }
     requires open { session.old.close ≡ false }
     requires bound { length bytes.now ≤ 8192 }
@@ -235,25 +308,34 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
             19 * specs.charge store.old.journal now + 28 * result.0
     }
     ensures serial {
-        specs.BatchResult bytes.now now store.old session.old out.old result.0 store.new session.new out.new result.1
+        specs.BatchResult bytes.now now store.old session.old out.old result.0 store.new session.new
+            (specs.queue out.new store.new.topology.slots result.2) result.1
     }
-    ensures stopped { session.new.close ≡ false → specs.Stopped bytes.now result.0 out.new }
+    ensures stopped {
+        session.new.close ≡ false → specs.Stopped bytes.now result.0 (specs.queue out.new store.new.topology.slots result.2)
+    }
+    ensures shared { result.2 ≡ true → (length out.new < 65536) × (65536 ≤ length out.new + length store.new.topology.slots) }
 {
     let mut pos = 0;
     while pos < bytes.len() && out.len() < OUTPUT && !session.close {
         match resp::parse(&bytes[pos..]) {
             Ok(request) => {
+                // A shared map fills this output group. Resume the
+                // remaining pipeline on EPOLLOUT after its last segment.
+                if deferred(&store.topology, &request, out.len()) {
+                    return (pos + request.used, false, true);
+                }
                 store.execute(&request, session, now, out);
                 pos += request.used;
             }
-            Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false),
+            Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false, false),
             Err(_) => {
                 out.extend_from_slice(b"-ERR Protocol error\r\n");
-                return (pos, true);
+                return (pos, true, false);
             }
         }
     }
-    (pos, false)
+    (pos, false, false)
 }
 
 fn transient(e: &io::Error) -> bool {
@@ -402,7 +484,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                     if let Some(peer) = &peers[token] {
                         replies[count] = Reply {
                             fd: peer.fd,
-                            bytes: &peer.output[peer.sent..],
+                            bytes: peer.segment(&store.topology.slots),
                         };
                         count += 1;
                     }
@@ -422,7 +504,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                     let next = if actions[j] == FLUSH {
                         let n = results[result];
                         result += 1;
-                        peer.finish(now, n, &store.journal)
+                        peer.finish(now, n, &store.journal, &store.topology)
                     } else { actions[j] };
                     if next == CLOSE || (next != peer.interest &&
                         !interest(ep, peer.fd as i32, token, next, false)) {
