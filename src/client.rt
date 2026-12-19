@@ -63,7 +63,7 @@ fn bulk(bytes: &[u8]) -> Vec<u8>
 impl Session {
     #[total]
     pub fn new(id: u64) -> Self
-        ensures { (result.id ≡ id) × (result.three ≡ false) × (result.close ≡ false) × (result.name ≡ []) }
+        ensures { (result.id ≡ id) × (result.three ≡ false) × (result.close ≡ false) × (result.name ≡ []) × (result.library ≡ []) × (result.release ≡ []) }
     {
         Self { id, three: false, close: false, name: Vec::new(), library: Vec::new(), release: Vec::new() }
     }

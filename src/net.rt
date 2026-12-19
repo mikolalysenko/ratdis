@@ -95,7 +95,9 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(stream: TcpStream, fd: u32, active: u64, id: u64) -> Self {
+    fn new(stream: TcpStream, fd: u32, active: u64, id: u64) -> Self
+        ensures fresh { specs.Fresh result fd active id }
+    {
         Self {
             stream,
             fd,
@@ -337,7 +339,9 @@ fn transient(e: &io::Error) -> bool {
 // Closing the last socket handle unregisters it. Reject out-of-range
 // identities before packing the epoll event for a client or voter.
 #[unconfined]
-pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
+pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool
+    ensures range { result ≡ true → token ≤ 16385 }
+{
     if fd < 0 || token > STOP { return false; }
     mux::register(ep, fd as u32, token, mask, add)
 }
@@ -601,6 +605,46 @@ fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVEN
     (size, true)
 }
 
+// Initialize each token exactly once. Stack order keeps admission constant time.
+#[total]
+fn pool(cap: usize) -> (Vec<Option<Peer>>, Vec<usize>)
+    requires { cap ≤ 16384 }
+    ensures created { specs.Built cap cap result.0 result.1 }
+{
+    let mut peers: Vec<Option<Peer>> = Vec::with_capacity(cap);
+    let mut free: Vec<usize> = Vec::with_capacity(cap);
+    let mut i = 0;
+    while i < cap {
+        peers.push(None);
+        free.push(cap - 1 - i);
+        i += 1;
+    }
+    (peers, free)
+}
+
+// A failed setup returns the popped token to exactly its original place.
+// Drop an excess stream without allocating a session or consuming an ID.
+#[unconfined]
+fn activate(stream: TcpStream, ep: u32, peers: &mut [Option<Peer>], free: &mut Vec<usize>,
+    now: u64, next_id: &mut u64) -> bool
+    ensures change { specs.Admission now next_id.old next_id.new peers.old free.old peers.new free.new }
+{
+    let Some(i) = free.pop() else { return true; };
+    if i >= peers.len() || peers[i].is_some() || *next_id >= i64::MAX as u64 {
+        free.push(i);
+        return false;
+    }
+    let fd = stream.as_raw_fd();
+    if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
+        && interest(ep, fd, i, READ, true) {
+        peers[i] = Some(Peer::new(stream, fd as u32, now, *next_id));
+        *next_id += 1;
+    } else {
+        free.push(i);
+    }
+    true
+}
+
 // Drain a bounded burst. The free stack avoids scanning the whole table
 // on each connection. Disarm only the listener when the descriptor pool
 // is exhausted, leaving established sessions, signals and heartbeats live.
@@ -621,17 +665,8 @@ fn admit(listener: &TcpListener, ep: u32, peers: &mut [Option<Peer>], free: &mut
                 return Err(e);
             }
             Ok((stream, _)) => {
-                let Some(i) = free.pop() else { continue; };
-                if i >= peers.len() || peers[i].is_some() || *next_id >= i64::MAX as u64 {
+                if !activate(stream, ep, peers, free, now, next_id) {
                     return Err(ErrorKind::Other.into());
-                }
-                let fd = stream.as_raw_fd();
-                if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
-                    && interest(ep, fd, i, READ, true) {
-                    peers[i] = Some(Peer::new(stream, fd as u32, now, *next_id));
-                    *next_id += 1;
-                } else {
-                    free.push(i);
                 }
             }
         }
@@ -683,12 +718,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
     }
     let cap = mux::capacity(clients, crate::journal::read_u64(&limits, 0));
     if cap == 0 { return Err(ErrorKind::Other.into()); }
-    let mut peers: Vec<Option<Peer>> = Vec::with_capacity(cap);
-    let mut free: Vec<usize> = Vec::with_capacity(cap);
-    for i in 0..cap {
-        peers.push(None);
-        free.push(cap - 1 - i);
-    }
+    let (mut peers, mut free) = pool(cap);
     let mut events = [0usize; EVENTS];
     let mut actions = [CLOSE; EVENTS];
     let replicated = store.journal.as_ref().is_some_and(|log| log.leader.is_some());

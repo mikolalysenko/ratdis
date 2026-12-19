@@ -1,0 +1,107 @@
+-- Out-of-order disconnects can change the order of the free stack.
+-- Its contents must still name each and every empty slot exactly once.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use net-Peer
+from Rattle.ratdis.specs.Group use Peers
+from Rattle.ratdis.specs.Sweep use Inventory, insertion
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not, at_front, at_end, at_bound, at_set_same, at_set_other
+from RattleGenerated.Prelude use None, Some
+from native.List use length, length-append, set, get_elem?
+from std.Bool use false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+
+abbrev pub Built : ℕ → ℕ → Peers → List ℕ → Type 0
+Built cap zero ps free = (ps ≡ []) × (free ≡ [])
+Built cap (suc n) ps free =
+    (prior : Peers) × (stack : List ℕ) × Built cap n prior stack
+    × (ps ≡ prior ++ [ None ]) × (free ≡ stack ++ [ cap - 1 - n ])
+
+indices : (cap n : ℕ) (ps : Peers) (free : List ℕ) →
+    Built cap n ps free →
+    (length ps ≡ n) × (length free ≡ n)
+    × ((i : ℕ) → i < n → (get_elem? ps i ≡ Some None)
+        × (get_elem? free i ≡ Some (cap - 1 - i)))
+indices cap zero ps free empty =
+    (grind only empty.0, grind only empty.1, λ i h. absurd (omega only h))
+indices cap (suc n) ps free built =
+    let old = indices cap n built.0 built.1 built.2 in
+    let last = cap - 1 - n in
+    (grind only (built.3, old.0, length-append built.0 [ None ]),
+        grind only (built.4, old.1, length-append built.1 [ last ]),
+        λ i h. elim (same_or_not i n) [
+            inl end ↦ (grind only (end, old.0, built.3, at_end built.0 None),
+                grind only (end, old.1, built.4, at_end built.1 last))
+          | inr before ↦
+                let earlier : i < n = omega only (h, before) in
+                let row = old.2 i earlier in
+                (grind only (row.0, built.3, at_front built.0 [ None ] i (omega only (earlier, old.0))),
+                 grind only (row.1, built.4, at_front built.1 [ last ] i (omega only (earlier, old.1))))
+        ])
+
+pub initial : (cap : ℕ) (ps : Peers) (free : List ℕ) → Built cap cap ps free →
+    (length ps ≡ cap) × Inventory ps free
+initial cap ps free built =
+    let rows = indices cap cap ps free built in
+    let inverse : (j i : ℕ) → get_elem? free j ≡ Some i → (i < cap) × (j ≡ cap - 1 - i) =
+        λ j i at.
+            let bound : j < cap = omega only (rows.1, at_bound free j at) in
+            grind only (bound, (rows.2 j bound).1, at) in
+    (rows.0, (λ i vacant.
+        let inside : i < cap = omega only (rows.0, at_bound ps i vacant) in
+        let j = cap - 1 - i in
+        (j, grind only (inside, (rows.2 j (omega only inside)).1)),
+        λ j i at.
+            let known = inverse j i at in
+            ((rows.2 i known.0).0, λ k hit. (inverse k i hit).1 ∙ sym known.1)))
+
+abbrev pub Fresh : net-Peer → ℕ → ℕ → ℕ → Type 0
+Fresh p fd now id =
+    (p.fd ≡ fd) × (p.active ≡ now) × (p.session.id ≡ id)
+    × (p.session.three ≡ false) × (p.session.close ≡ false)
+    × (p.session.name ≡ []) × (p.session.library ≡ []) × (p.session.release ≡ [])
+    × (p.used ≡ 0) × (length p.input ≡ 8192) × (p.output ≡ []) × (p.sent ≡ 0)
+    × (p.shared ≡ false) × (p.closing ≡ false) × (p.interest ≡ 1)
+
+abbrev pub Admission : ℕ → ℕ → ℕ → Peers → List ℕ → Peers → List ℕ → Type 0
+Admission now id next ps free qs stack =
+    ((next ≡ id) × (qs ≡ ps) × (stack ≡ free))
+    ⊎ ((i fd : ℕ) × (p : net-Peer) × (next ≡ id + 1)
+        × (free ≡ stack ++ [ i ]) × (get_elem? ps i ≡ Some None)
+        × (qs ≡ set ps i (Some p)) × Fresh p fd now id)
+
+-- The popped index cannot still occur in the remaining free stack.
+pub claim : (ps : Peers) (stack : List ℕ) (i : ℕ) (p : net-Peer) →
+    Inventory ps (stack ++ [ i ]) → get_elem? ps i ≡ Some None →
+    Inventory (set ps i (Some p)) stack
+claim ps stack i p old vacant =
+    let extended = stack ++ [ i ] in
+    let bound = at_bound ps i vacant in
+    let saved = at_set_same ps i (Some p) bound in
+    let prior : (j t : ℕ) → get_elem? stack j ≡ Some t → get_elem? extended j ≡ Some t =
+        λ j t hit. at_front stack [ i ] j (at_bound stack j hit) ∙ hit in
+    (λ t empty.
+        let different : t ≢ i = grind only (saved, empty) in
+        let source = old.0 t (grind only (empty, at_set_other ps i t (Some p) different)) in
+        elim (insertion stack i source.0 t source.1) [
+            inl before ↦ (source.0, before)
+          | inr last ↦ absurd (different last.1)
+        ],
+        λ j t hit.
+            let known = old.1 j t (prior j t hit) in
+            let other : t ≢ i = λ same.
+                let collision = known.1 (length stack) (grind only (same, at_end stack i)) in
+                absurd (omega only (collision, at_bound stack j hit)) in
+            (at_set_other ps i t (Some p) other ∙ known.0,
+                λ k found. known.1 k (prior k t found)))
+
+pub admitted : (now id next : ℕ) (ps : Peers) (free : List ℕ) (qs : Peers) (stack : List ℕ) →
+    Admission now id next ps free qs stack → Inventory ps free → Inventory qs stack
+admitted now id next ps free qs stack used old =
+    elim used [
+        inl same ↦ grind only (same.1, same.2, old)
+      | inr new ↦
+            let valid = claim ps stack new.0 new.2 (grind only (old, new.4)) new.5 in
+            grind only (new.6, valid)
+    ]
