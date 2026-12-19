@@ -1,6 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
+from Rattle.ratdis.specs.Multiplex use Register
 from Rattle.ratdis.crate.needs use net-gather-io-extend-n-always-goal, net-gather-io-loop-j-preserved-goal
 from Rattle.ratdis.specs.Group use One, GroupPrefix, Visited
 from Rattle.ratdis.specs.Bridge use Recorded, trans
@@ -1254,3 +1256,27 @@ net-gather-io-loop-j-preserved _ known =
         grind, omega only (known.j.is, cur.invariant.4, called.ensures.plain.budget),
         called.ensures.plain.table.0, called.ensures.plain.table.1, called.ensures.plain.topology,
         subst (λ j. GroupPrefix a.ep a.now initial j ready) step more, saved)
+
+pub mux-register-io-returns-then-add {𝓁} : mux-register-io-returns-then-add-goal {𝓁}
+mux-register-io-returns-then-add known =
+    let a = known.args in
+    let done = known.epoll_ctl_add in
+    let got = done.ensures.io in
+    let issued : Register a.ep a.fd a.token a.mask a.add known.io.old done.io = record {
+        call = got.0.call;
+        is_call = grind only (got.0.is_call, known.event-bytes.ensures.bytes, known.if-add.is);
+        is_next = got.0.is_next
+    } in
+    record { plain = _; io = (issued, λ ok. grind only (got.1.0, ok), λ ok. grind only (got.1.0, ok)) }
+
+pub mux-register-io-returns {𝓁} : mux-register-io-returns-goal {𝓁}
+mux-register-io-returns known =
+    let a = known.args in
+    let done = known.epoll_ctl_mod in
+    let got = done.ensures.io in
+    let issued : Register a.ep a.fd a.token a.mask a.add known.io.old done.io = record {
+        call = got.0.call;
+        is_call = grind only (got.0.is_call, known.event-bytes.ensures.bytes, known.if-add.is);
+        is_next = got.0.is_next
+    } in
+    record { plain = _; io = (issued, λ ok. grind only (got.1.0, ok), λ ok. grind only (got.1.0, ok)) }
