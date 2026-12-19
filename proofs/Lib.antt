@@ -34,8 +34,16 @@ from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checks
 from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced, word16, sliced16, wide32, wide16, eight32, eight16, read_table, offset as after_bytes, packed as pack_crc
 from Rattle.ratdis.specs.Hash use suffix_at
 
+from Rattle.ratdis.specs.Promote use transmitted, written, replica_stage, replica_name
+from Rattle.ratdis.specs.Release use Marked
+from Rattle.ratdis.specs.Rename use Replaced
+from Rattle.ratdis.crate.needs use promote-request-io-returns-then-not-transmit-goal,
+    promote-request-io-confirm-always-goal, promote-request-io-returns-goal,
+    promote-replace-io-copy-always-goal, promote-replace-io-mark-always-goal,
+    promote-replace-io-swap-always-goal, promote-replace-io-returns-goal
 from Rattle.ratdis.specs.Resume use matched, issued
 from RattleGenerated.Prelude use Some, true
+from std.Bool use false
 from Rattle.ratdis.crate.needs use resume-full-io-returns-goal,
     resume-compare-io-loop-at-preserved-goal,
     resume-forward-io-submit-always-goal,
@@ -1087,6 +1095,76 @@ resume-reuse-io-returns known =
                 inl empty ↦ inl (omega only (size, empty.if-end-old.is), grind only empty.io-is)
               | inr read ↦ inr (grind only (read.full.ensures.io, read.if-not-full.is, read.tail-is, read.io-is))
             ]) }
+
+pub promote-request-io-returns-then-not-transmit {𝓁} : promote-request-io-returns-then-not-transmit-goal {𝓁}
+promote-request-io-returns-then-not-transmit known =
+    let a = known.args in
+    let allowed = known.eligible.ensures.permitted known.if-not-eligible.is in
+    let issued = transmitted a.socket a.id a.ticket a.next known.command-packet.result known.io.old
+        known.transmit.io known.transmit.result false known.command-packet.ensures.value
+        known.if-not-transmit.is known.transmit.ensures.io in
+    record { plain = _; io = inr (allowed, inl (issued, refl)) }
+
+pub promote-request-io-confirm-always {𝓁} : promote-request-io-confirm-always-goal {𝓁}
+promote-request-io-confirm-always known =
+    let a = known.args in
+    let allowed = known.eligible.ensures.permitted known.if-not-eligible.is in
+    let issued = transmitted a.socket a.id a.ticket a.next known.command-packet.result known.io.old
+        known.transmit.io known.transmit.result true known.command-packet.ensures.value
+        known.if-not-transmit.is known.transmit.ensures.io in
+    own_steps λ _ pull. (allowed, inr (known.transmit.io, issued, pull))
+
+pub promote-request-io-returns {𝓁} : promote-request-io-returns-goal {𝓁}
+promote-request-io-returns known =
+    let a = known.args in
+    let allowed = known.eligible.ensures.permitted known.if-not-eligible.is in
+    let issued = transmitted a.socket a.id a.ticket a.next known.command-packet.result known.io.old
+        known.transmit.io known.transmit.result true known.command-packet.ensures.value
+        known.if-not-transmit.is known.transmit.ensures.io in
+    record { plain = _; io = inr (allowed, inr (known.transmit.io, issued, known.confirm.ensures.io)) }
+
+pub promote-replace-io-copy-always {𝓁} : promote-replace-io-copy-always-goal {𝓁}
+promote-replace-io-copy-always known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    own_steps λ _ page. inr (known.write.io, header.0, header.1, inl page)
+
+pub promote-replace-io-mark-always {𝓁} : promote-replace-io-mark-always-goal {𝓁}
+promote-replace-io-mark-always known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    let copied = known.copy.ensures.io.1 known.if-not-copy.is in
+    own_steps λ _ mark. inr (known.write.io, header.0, header.1, inr (known.copy.io, copied, inl mark))
+
+pub promote-replace-io-swap-always {𝓁} : promote-replace-io-swap-always-goal {𝓁}
+promote-replace-io-swap-always known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    let copied = known.copy.ensures.io.1 known.if-not-copy.is in
+    let marked = subst (λ ok. Marked a.dst a.next.bytes known.copy.io known.mark.io ok)
+        known.if-not-mark.is known.mark.ensures.io in
+    own_steps λ _ swap. inr (known.write.io, header.0, header.1,
+        inr (known.copy.io, copied, inr (known.mark.io, marked, swap)))
+
+pub promote-replace-io-returns {𝓁} : promote-replace-io-returns-goal {𝓁}
+promote-replace-io-returns known =
+    let a = known.args in
+    let w = known.write.ensures.io in
+    let header = written a.dst a.id a.next known.header-packet.result known.io.old known.write.io
+        known.header-packet.ensures.value w.0 (grind only (w.1.0, known.if-write-ne60.is)) in
+    let copied = known.copy.ensures.io.1 known.if-not-copy.is in
+    let marked = subst (λ ok. Marked a.dst a.next.bytes known.copy.io known.mark.io ok)
+        known.if-not-mark.is known.mark.ensures.io in
+    record { plain = _; io = λ ok. (known.write.io, known.copy.io, known.mark.io,
+        header.0, header.1, copied, marked,
+        subst (λ flag. Replaced a.dir a.dst replica_stage replica_name known.mark.io known.swap.io flag)
+            ok known.swap.ensures.io) }
 
 pub vote-reply-io-returns {𝓁} : vote-reply-io-returns-goal {𝓁}
 vote-reply-io-returns known =

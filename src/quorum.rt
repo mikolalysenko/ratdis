@@ -4,6 +4,7 @@
 use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
+use crate::promote::{self, Ticket};
 use crate::election;
 use crate::replicate::{self, Sockets};
 use crate::replication::{self as rpc, Identity, Message};
@@ -65,9 +66,24 @@ impl Link {
     }
 
     #[unconfined]
-    fn fetch(&mut self, term: u64, point: Position, file: &mut File) -> io::Result<()> {
+    fn fetch(&mut self, term: u64, point: Position, file: &mut File) -> io::Result<Option<Ticket>>
+        ensures bound {
+            elim result [
+                Ok choice ↦ elim choice [
+                    Some ticket ↦ (ticket.member ≡ self.old.id.member) × (ticket.parent ≡ point)
+                        × (ticket.offer ≡ specs.invitation term point) × (point.term < term)
+                  | None ↦ ⊤
+                ]
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
+        let member = self.id.member;
         let reply = self.request(Message::new(rpc::FETCH, term, point))?;
         if reply.promise != term || !rpc::same(point, reply.point) { return Err(rpc::unavailable()); }
+        let ticket = if promote::offered(reply, point, term) {
+            Some(Ticket { member, parent: point, offer: reply })
+        } else { None };
         let stream = self.socket()?;
         rpc::timeout(stream, true)?;
         let mut buffer = vec![0u8; rpc::CHUNK];
@@ -79,6 +95,18 @@ impl Link {
             }
             file.write_all(&buffer[..size])?;
             left -= size;
+        }
+        rpc::timeout(stream, false)?;
+        Ok(ticket)
+    }
+
+    #[unconfined]
+    fn promote(&mut self, point: Position, ticket: Ticket) -> io::Result<()> {
+        let id = self.id;
+        let stream = self.socket()?;
+        rpc::timeout(stream, true)?;
+        if !promote::request(stream.as_raw_fd() as u32, id, ticket, point) {
+            return Err(rpc::unavailable());
         }
         rpc::timeout(stream, false)
     }
@@ -266,21 +294,26 @@ impl Owner {
         let source = choice.member as usize;
         let parent = choice.parent;
         let term = active.point.term;
-        active.links[source].fetch(term, parent, &mut file)?;
+        let ticket = active.links[source].fetch(term, parent, &mut file)?;
         file.seek(SeekFrom::Start(0))?;
         let floor = journal::validate(&mut file, cache, 0, parent.bytes, count, owner)?;
         dir.replace(&file, NEXT, MIRROR)?;
-        active.broadcast(&mut file)?;
+        active.broadcast(&mut file, ticket)?;
         let _ = writeln!(io::stderr(), "ratdis: installed term {term} from voter {source}");
         Ok((active, file, floor))
     }
 
     #[unconfined]
-    fn broadcast(&mut self, file: &mut File) -> io::Result<()> {
+    fn broadcast(&mut self, file: &mut File, ticket: Option<Ticket>) -> io::Result<()> {
         let mut accepted = [false; 3];
         for i in 0..3 {
             let link = &mut self.links[i];
-            if link.stream.is_some() && link.install(self.point, file).is_ok() {
+            if link.stream.is_none() { continue; }
+            let sent = match ticket {
+                Some(t) if t.member as usize == i => link.promote(self.point, t),
+                _ => link.install(self.point, file),
+            };
+            if sent.is_ok() {
                 accepted[i] = true;
             } else {
                 link.stream = None;
@@ -295,7 +328,7 @@ impl Owner {
     pub fn compact(&mut self, file: &mut File, bytes: usize) -> io::Result<()> {
         self.point.generation = self.point.generation.checked_add(1).ok_or_else(rpc::invalid)?;
         self.point.bytes = bytes;
-        self.broadcast(file)
+        self.broadcast(file, None)
     }
 
     // Refresh only after installing or repairing streams, never in the
