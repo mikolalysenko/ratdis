@@ -6,7 +6,7 @@ from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult
 from Rattle.ratdis.specs.Hash use bucket
 from Rattle.ratdis.specs.Read use Loaded, Consistent
 from Rattle.std.specs.System.Io use Exchange
-from Rattle.ratdis.specs.Store use Choice, Suitable, change, stamp, room, Saved, changed,
+from Rattle.ratdis.specs.Store use SameTarget, Choice, Suitable, change, stamp, room, Saved, changed,
     ActionLog, full, writing, tick, allowed
 from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
 from Rattle.ratdis.specs.Codec use Legal, exact_width
@@ -30,12 +30,12 @@ Delta t u old new = elim old [
     None ↦ new ≡ None
   | Some j ↦ (k : journal-Journal) × (new ≡ Some k) × (k.synced ≡ j.synced)
       × (xs : List ℕ) × (k.pending ≡ j.pending ++ xs)
-      × Run (end j) (start t j.floor) xs (start u k.floor)
+      × Run (end j) (start t j.floor) xs (start u k.floor) × SameTarget j k
 ]
 
 pub steady : (t : Table) (log : Option journal-Journal) → Delta t t log log
 steady _ None = refl
-steady t (Some j) = (j, refl, refl, [], sym (append-nil j.pending), empty (end j) (start t j.floor))
+steady t (Some j) = (j, refl, refl, [], sym (append-nil j.pending), empty (end j) (start t j.floor), (refl, refl, refl, refl, refl))
 
 pub trans : (t u v : Table) (a b c : Option journal-Journal) →
     Delta t u a b → Delta u v b c → Delta t v a c
@@ -46,7 +46,8 @@ trans t u v (Some j) (Some k) c p q =
     let next = concat (end j) (start t j.floor) (start u k.floor) (start v q.0.floor)
         p.3 q.3 (grind only (same, p.5)) (grind only (same, p.2, p.4, length-append, q.5)) in
     (q.0, q.1, grind only (same, p.2, q.2), p.3 ++ q.3,
-        grind only (same, p.4, q.4, append_assoc j.pending p.3 q.3), next)
+        grind only (same, p.4, q.4, append_assoc j.pending p.3 q.3), next,
+        grind only (same, p.6, q.6))
 
 pub enabled : (t : Table) (floor b i : ℕ) (q : kv-Action) (now : ℕ) (hit : Bool) →
     b < 4096 → b < length t → Choice (get_or t b []) q.key.now now i hit →
@@ -118,7 +119,7 @@ saved t j k b i q now when hit ok bound inside choice suitable free time trace =
     let run = concat (end j) (start t j.floor) (start t f) (start u f) ts xs prior more in
     let eq : k.pending ≡ j.pending ++ (ts ++ xs) =
         grind only (trace.1.2, length-append, append-nil, append_assoc) in
-    (k, refl, trace.1.0, ts ++ xs, eq, grind only (trace.1.1, run))
+    (k, refl, trace.1.0, ts ++ xs, eq, grind only (trace.1.1, run), trace.1.3)
 
 pub cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 cases true = inl refl

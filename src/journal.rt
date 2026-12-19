@@ -258,6 +258,7 @@ impl Journal {
             ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615))
             × (deadline ≡ 0 → length value.now ≡ 0)
         }
+        ensures target { specs.SameTarget self.old self.new }
         ensures clock { self.new.floor ≡ self.old.floor }
         ensures offset { self.new.synced ≡ self.old.synced }
         ensures decision {
@@ -339,6 +340,7 @@ impl Journal {
         }
         ensures advance { result ≡ true → self.old.floor ≤ self.new.floor }
         ensures reached { result ≡ true → now ≤ self.new.floor }
+        ensures target { specs.SameTarget self.old self.new }
         ensures offset { self.old.synced ≡ self.new.synced }
         ensures unchanged {
             result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.floor ≡ self.old.floor)

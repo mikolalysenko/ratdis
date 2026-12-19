@@ -8,6 +8,8 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("journal-impl-Journal-stage", "seal(&mut data[at..]);", "seal(&mut data[at..]); self.fd ^= 1;"),
+    ("journal-impl-Journal-observe", "self.floor = now;\n        true", "self.floor = now; self.fd ^= 1;\n        true"),
     ("journal-impl-Journal-open", "end = verified.end();", "end = length;"),
     ("journal-impl-Journal-open", "floor = verified.floor();", "floor = 0;"),
     ("startup-open-io", "let end = frontier::inspect(fd, size)?;",

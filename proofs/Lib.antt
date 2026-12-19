@@ -543,7 +543,7 @@ journal-impl-Journal-pack-loop-i-preserved _ known =
     let step = known.stage.ensures in
     let accepted = known.if-not-stage.is in
     let packed = push args.entries.now args.b cur.i e.value args.self.old cur.self known.borrow-stage.new
-        known.requires.ready e.is cur.invariant.1 step.offset step.clock
+        known.requires.ready e.is cur.invariant.1 step.offset step.clock step.target
         (grind only (step.encoded accepted, known.deref.ensures, known.deref-2.ensures, with_elements))
         (grind only (step.legal accepted, known.deref.ensures, known.deref-2.ensures, with_elements)) in
     let within = at_bound args.entries.now cur.i e.is in

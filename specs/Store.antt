@@ -32,6 +32,13 @@ can_save log when write r =
     elim log [ None ↦ true | Some j ↦ room j when write r ]
 
 -- Exact physical delta and no partial record on refusal.
+-- No command can change where its result will be made durable. The
+-- handle, borrowed descriptor, shard identity and voter state stay fixed
+-- while the pending byte string and time floor evolve.
+abbrev pub SameTarget : journal-Journal → journal-Journal → Type 0
+SameTarget j k = (k.fd ≡ j.fd) × (k.file ≡ j.file) × (k.dir ≡ j.dir)
+    × (k.tag ≡ j.tag) × (k.leader ≡ j.leader)
+
 abbrev pub Saved : Option journal-Journal → Option journal-Journal → ℕ → Bool → Mutation → Bool → Type 0
 Saved before after when write r ok =
     (ok ≡ can_save before when write r)
@@ -46,6 +53,7 @@ Saved before after when write r ok =
               (k.synced ≡ j.synced)
               × (k.floor ≡ cond tick when j.floor)
               × (k.pending ≡ cond (ok && write) (staged ++ encoded (j.synced + length staged) r) staged)
+              × SameTarget j k
         ]
     ]
 

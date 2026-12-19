@@ -8,7 +8,7 @@ from Rattle.ratdis.specs.Copy use Put
 from RattleIntegers.Integer use pos
 from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
 from Rattle.ratdis.specs.Codec use Legal, exact_width
-from Rattle.ratdis.specs.Store use Resident, Sound, stamp, Empty
+from Rattle.ratdis.specs.Store use SameTarget, Resident, Sound, stamp, Empty
 from Rattle.ratdis.specs.Projection use Selected
 from Rattle.ratdis.specs.Bridge use end, Stored, publish, Delta, extend, clock
 from Rattle.ratdis.specs.Transition use Table, start, Run, apply, Enabled, single, empty, concat
@@ -31,6 +31,7 @@ Ready b es = (b < 4096) × (length es ≤ 16)
     × ((i : ℕ) (e : cache-Entry) → get_elem? es i ≡ Some e → Resident b e × (0 < e.deadline))
 
 pub record Packed (b : ℕ) (es : List cache-Entry) (j k : journal-Journal) : Type 0 where
+    pub target : SameTarget j k
     pub offset : k.synced ≡ j.synced
     pub clock : k.floor ≡ j.floor
     pub bytes : List ℕ
@@ -41,6 +42,7 @@ pub record Packed (b : ℕ) (es : List cache-Entry) (j k : journal-Journal) : Ty
 
 pub zero_cells : (b : ℕ) (j : journal-Journal) → Packed b [] j j
 zero_cells b j = record {
+    target = (refl, refl, refl, refl, refl);
     offset = refl; clock = refl; bytes = []; exact = sym (append-nil j.pending); bound = omega;
     run = λ t inside found. grind only (found, get_elem?-eq-get_or t [] inside,
         set-get_or t b [], empty (end j) (start t j.floor))
@@ -67,10 +69,10 @@ install t floor at b i es e inside bucket cell index live legal =
 
 pub push : (es : List cache-Entry) (b i : ℕ) (e : cache-Entry) (j k m : journal-Journal) →
     Ready b es → get_elem? es i ≡ Some e → Packed b (take i es) j k →
-    m.synced ≡ k.synced → m.floor ≡ k.floor →
+    m.synced ≡ k.synced → m.floor ≡ k.floor → SameTarget k m →
     m.pending ≡ k.pending ++ encoded (end k) (record_at b i e) →
     Legal (end k) (record_at b i e) → Packed b (take (i + 1) es) j m
-push es b i e j k m ready found prev offset clock exact legal =
+push es b i e j k m ready found prev offset clock target exact legal =
     let r = record_at b i e in
     let fit = at_bound es i found in
     let old = take i es in
@@ -80,6 +82,7 @@ push es b i e j k m ready found prev offset clock exact legal =
     let at : end k ≡ end j + length prev.bytes =
         grind only (prev.offset, prev.exact, length-append) in
     record {
+        target = grind only (target, prev.target);
         offset = grind only (offset, prev.offset); clock = grind only (clock, prev.clock);
         bytes = prev.bytes ++ change;
         exact = grind only (exact, prev.exact, append_assoc);
@@ -132,7 +135,7 @@ aligned_next t b es stable j k shape found aligned packed initial empty =
     let after = set current b es in
     let vacant = vacancy initial t b empty shape (at_bound t b found) in
     let d : Delta current after (Some j) (Some k) =
-        (k, refl, packed.offset, packed.bytes, packed.exact, packed.run current vacant.0 vacant.1) in
+        (k, refl, packed.offset, packed.bytes, packed.exact, packed.run current vacant.0 vacant.1, packed.target) in
     let pushed = extend initial stable current after j (Some k) (aligned initial empty) d in
     grind only (pushed.1, pushed.2, filled initial t b es empty shape found)
 
