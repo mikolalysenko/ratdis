@@ -1,0 +1,36 @@
+-- A reader must accept a valid prefix even when the final record of a
+-- 64 KiB page straddles a read. A shorter page reaches the commit boundary.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.specs.Partition use valid
+from Rattle.ratdis.specs.Codec use passes, extract
+from Rattle.ratdis.specs.Replica use Assigned
+from Rattle.ratdis.specs.Transition use Image, Run, Enabled, empty
+from native.List use length, take, drop
+from std.Bool use true
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub NextRecord : ℕ → ℕ → ℕ → List ℕ → Image → Type 0
+NextRecord count owner at bytes current =
+    let r = extract bytes in
+    (passes at bytes ≡ true) × Assigned count owner r.cell r.key × Enabled current r
+
+-- Only require a complete record at a boundary the window may visit.
+-- In particular the final 4,635 bytes of a full page need not decode.
+abbrev pub ReadyWindow : ℕ → ℕ → ℕ → List ℕ → Image → Type 0
+ReadyWindow count owner at bytes initial =
+    (valid count ≡ true) × (owner < count) × (0 < length bytes)
+    × ((pos : ℕ) (current : Image) → pos < length bytes →
+        (length bytes ≡ 65536 → pos + 4636 ≤ length bytes) →
+        Run at initial (take pos bytes) current →
+        NextRecord count owner (at + pos) (drop pos bytes) current)
+
+abbrev pub CanRead : ℕ → ℕ → ℕ → List ℕ → Image → ℕ → Image → Type 0
+CanRead count owner at bytes initial pos current =
+    ReadyWindow count owner at bytes initial →
+    NextRecord count owner (at + pos) (drop pos bytes) current
+
+pub first : (count owner at : ℕ) (bytes : List ℕ) (initial : Image) →
+    CanRead count owner at bytes initial 0 initial
+first count owner at bytes initial ready =
+    ready.3 0 initial ready.2 (λ size. omega only size) (empty at initial)

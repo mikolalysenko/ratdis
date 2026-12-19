@@ -843,6 +843,10 @@ fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u1
           | None ↦ ⊤
         ]
     }
+    ensures complete {
+        specs.ReadyWindow count owner at bytes.now (specs.start cache.old.buckets floor.old)
+        → result ≢ None
+    }
     ensures applied {
         elim result [
             Some n ↦ specs.Run at (specs.start cache.old.buckets floor.old) (take n bytes.now)

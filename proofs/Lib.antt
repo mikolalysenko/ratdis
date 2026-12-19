@@ -119,9 +119,10 @@ from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from Rattle.ratdis.specs.Read use piece
 from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal
-from Rattle.ratdis.specs.Transition use advance, start
+from Rattle.ratdis.specs.Transition use advance, start, empty as empty_run
+from Rattle.ratdis.specs.Replay use first as first_record
 from Rattle.ratdis.crate.needs use journal-window-returns-then-sub-stop-clause-applied-goal,
-    journal-window-loop-x-preserved-goal
+    journal-window-loop-x-init-goal, journal-window-loop-x-preserved-goal
 from Rattle.ratdis.specs.Codec use reconstruct, join_fields
 from Rattle.ratdis.crate.needs use journal-inspect-returns-clause-inverse-goal
 from RattleStatements.Proofs.OwnCalls use own_steps
@@ -235,6 +236,12 @@ journal-window-returns-then-sub-stop-clause-applied known =
         (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
     grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is, known.end-cache, known.end-floor)
 
+pub journal-window-loop-x-init {𝓁} : journal-window-loop-x-init-goal {𝓁}
+journal-window-loop-x-init known =
+    let a = known.args in
+    let initial = start a.cache.old.buckets a.floor.old in
+    (omega, empty_run a.at initial, first_record a.count a.owner a.at a.bytes.now initial)
+
 pub journal-window-loop-x-preserved {𝓁} : journal-window-loop-x-preserved-goal {𝓁}
 journal-window-loop-x-preserved known =
     let x = known.in_ok-x.field-0 in
@@ -248,7 +255,9 @@ journal-window-loop-x-preserved known =
         (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
     (grind only (current.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
         known.checked_subslice.ensures.picks, length-drop current.pos known.args.bytes.now),
-        grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is))
+        grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is),
+        λ ready. ready.3 known.pos.result (start known.borrow-restore.new.buckets known.borrow-restore-2.new)
+            (grind) (grind) (grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is)))
 
 pub journal-replay-io-loop-at-preserved {𝓁} : journal-replay-io-loop-at-preserved-goal {𝓁}
 journal-replay-io-loop-at-preserved known =

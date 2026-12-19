@@ -191,6 +191,8 @@ BUGS = [
     ("journal-decode", "let k = read_u16(head, 16)", "let k = read_u16(head, 18)"),
     ("journal-restore", "*floor = deadline;", "*floor = deadline - 1;"),
     ("journal-replay-io", "    Some(floor)\n}", "    Some(0)\n}"),
+    ("journal-window", "let mut pos = 0;\n    loop {\n        let x = inspect(",
+     "let mut pos = 0;\n    if bytes.len() == 65536 { return None; }\n    loop {\n        let x = inspect("),
     ("journal-inspect", "if size > bytes.len()", "if size >= bytes.len()"),
     ("journal-crc", "extend32(state, bytes[i])", "extend32(state, bytes[i] ^ 1)"),
     ("checksum-castagnoli", "0x82f63b78", "0x82f63b79", "c0 = eq_of_all_below 256"),
