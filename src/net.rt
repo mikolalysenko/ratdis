@@ -367,6 +367,34 @@ fn collect(ep: u32, events: &mut [usize; EVENTS], n: usize) -> usize
     merge(events, n, &extra, m as usize)
 }
 
+// One bit per client. Only merge initializes this 2 KiB scratch space.
+// A duplicate can share a word with a new client without hiding it.
+#[total]
+#[inline(always)]
+fn absent(seen: &[u64; CLIENTS / 64], token: usize) -> bool
+    requires { token < 16384 }
+    ensures {
+        (result ≡ true → specs.flagged seen.now token ≡ false)
+        × (result ≡ false → specs.flagged seen.now token ≡ true)
+    }
+{
+    let mask = 1u64 << (token % 64);
+    seen[token / 64] & mask == 0
+}
+
+#[total]
+#[inline(always)]
+fn mark(seen: &mut [u64; CLIENTS / 64], token: usize)
+    requires { token < 16384 }
+    ensures {
+        (specs.flagged seen.new token ≡ true)
+        × ((j : ℕ) → j ≢ token → specs.flagged seen.new j ≡ specs.flagged seen.old j)
+    }
+{
+    let mask = 1u64 << (token % 64);
+    seen[token / 64] |= mask;
+}
+
 #[total]
 fn merge(events: &mut [usize; EVENTS], mut n: usize, extra: &[usize; EVENTS],
     m: usize) -> usize
@@ -376,18 +404,18 @@ fn merge(events: &mut [usize; EVENTS], mut n: usize, extra: &[usize; EVENTS],
     ensures source { specs.Admitted extra.now m events.new n result }
     ensures complete { specs.Exhausted extra.now m events.new result }
 {
-    let mut seen = [false; CLIENTS];
+    let mut seen = [0u64; CLIENTS / 64];
     let mut i = 0;
     while i < n {
         let token = events[i];
-        if token < CLIENTS { seen[token] = true; }
+        if token < CLIENTS { mark(&mut seen, token); }
         i += 1;
     }
     let mut j = 0;
     while j < m && n < EVENTS {
         let token = extra[j];
-        if token < CLIENTS && !seen[token] {
-            seen[token] = true;
+        if token < CLIENTS && absent(&seen, token) {
+            mark(&mut seen, token);
             events[n] = token;
             n += 1;
         }

@@ -84,6 +84,8 @@ allowances = [
   ("mux::unpack", allocations),
   ("mux::wait", calls_named [ "epoll_wait" ]),
   ("mux::register", calls_named [ "epoll_ctl_add", "epoll_ctl_mod" ]),
+  ("net::absent", allocations),
+  ("net::mark", allocations),
   ("net::merge", allocations),
   ("journal::impl-Journal::staged", allocations),
   ("net::collect", calls_named [ "epoll_wait" ]),

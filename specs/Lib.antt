@@ -9,7 +9,7 @@ pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, q
 pub mod Multiplex
 pub from Multiplex use event, token_at, Tokens, Register, Registered, Poll, Polled
 pub mod Batch
-pub from Batch use Seen, Extended, Admitted, Exhausted
+pub from Batch use Seen, flagged, Extended, Admitted, Exhausted
 pub mod Routing
 pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
 pub mod Options
