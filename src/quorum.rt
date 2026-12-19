@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 // One leader per term. A successful election still has to install the
 // selected state on two voters before it can bind the client port.
 use crate::cache::Cache;
@@ -29,6 +30,7 @@ impl Link {
         self.stream.as_mut().ok_or_else(rpc::unavailable)
     }
 
+    #[unconfined]
     fn request(&mut self, command: Message) -> io::Result<Message> {
         let id = self.id;
         let stream = self.socket()?;
@@ -38,6 +40,7 @@ impl Link {
         Ok(status)
     }
 
+    #[unconfined]
     fn connect(&mut self) -> io::Result<Message> {
         let stream = TcpStream::connect_timeout(&self.address, Duration::from_millis(250))?;
         rpc::configure(&stream)?;
@@ -45,12 +48,14 @@ impl Link {
         self.request(Message::new(rpc::INSPECT, 0, rpc::empty()))
     }
 
+    #[unconfined]
     fn prepare(&mut self, term: u64) -> io::Result<Position> {
         let reply = self.request(Message::new(rpc::PREPARE, term, rpc::empty()))?;
         if reply.promise != term || reply.point.term >= term { return Err(rpc::unavailable()); }
         Ok(reply.point)
     }
 
+    #[unconfined]
     fn fetch(&mut self, term: u64, point: Position, file: &mut File) -> io::Result<()> {
         let reply = self.request(Message::new(rpc::FETCH, term, point))?;
         if reply.promise != term || !rpc::same(point, reply.point) { return Err(rpc::unavailable()); }
@@ -67,6 +72,7 @@ impl Link {
         rpc::timeout(stream, false)
     }
 
+    #[unconfined]
     fn confirm(&mut self, point: Position) -> io::Result<()> {
         let id = self.id;
         let reply = Message::read(self.socket()?, id)?;
@@ -76,6 +82,7 @@ impl Link {
         Ok(())
     }
 
+    #[unconfined]
     fn send_append(&mut self, msg: Message, body: &[u8]) -> io::Result<()> {
         let id = self.id;
         let stream = self.socket()?;
@@ -83,6 +90,7 @@ impl Link {
         stream.write_all(body)
     }
 
+    #[unconfined]
     fn install(&mut self, point: Position, file: &mut File) -> io::Result<()> {
         let id = self.id;
         let stream = self.socket()?;
@@ -101,6 +109,7 @@ impl Link {
         rpc::timeout(self.socket()?, false)
     }
 
+    #[unconfined]
     fn repair(&mut self, point: Position, file: &mut File) -> io::Result<()> {
         let status = self.connect()?;
         if status.promise > point.term { return Err(rpc::unavailable()); }
@@ -128,6 +137,7 @@ fn enough(votes: [bool; 3]) -> bool
 
 // Return an owner with the highest reported parent still to be copied.
 // A failed ballot is never resumed with the same responses.
+#[unconfined]
 fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, usize, Position)>> {
     let mut links = Vec::new();
     let mut highest = 0u64;
@@ -166,6 +176,7 @@ fn campaign(group: &Group, count: u8, owner: u8) -> io::Result<Option<(Owner, us
 }
 
 impl Owner {
+    #[unconfined]
     pub fn elect(group: Group, dir: &Directory, count: u8, owner: u8, wait: bool,
         cache: &mut Cache) -> io::Result<(Self, File, u64)> {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
@@ -186,13 +197,14 @@ impl Owner {
         let term = active.point.term;
         active.links[source].fetch(term, parent, &mut file)?;
         file.seek(SeekFrom::Start(0))?;
-        let floor = journal::validate(&mut file, cache, parent.bytes, count, owner)?;
+        let floor = journal::validate(&mut file, cache, 0, parent.bytes, count, owner)?;
         dir.replace(&file, NEXT, MIRROR)?;
         active.broadcast(&mut file)?;
         let _ = writeln!(io::stderr(), "ratdis: installed term {term} from voter {source}");
         Ok((active, file, floor))
     }
 
+    #[unconfined]
     fn broadcast(&mut self, file: &mut File) -> io::Result<()> {
         let mut accepted = [false; 3];
         for i in 0..3 {
@@ -207,6 +219,7 @@ impl Owner {
         Ok(())
     }
 
+    #[unconfined]
     pub fn compact(&mut self, file: &mut File, bytes: usize) -> io::Result<()> {
         self.point.generation = self.point.generation.checked_add(1).ok_or_else(rpc::invalid)?;
         self.point.bytes = bytes;
@@ -215,6 +228,7 @@ impl Owner {
 
     // Send to all attached voters before waiting for any reply. Responses
     // are tied to one stream, voter's identity, promise and exact position.
+    #[unconfined]
     pub fn barrier(&mut self, file: &mut File, offset: usize, batch: &[u8]) -> io::Result<[bool; 3]>
         ensures majority {
             elim result [

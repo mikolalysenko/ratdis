@@ -1,11 +1,15 @@
 pub mod Recovery
 pub mod Codec
-pub from Codec use word, Admits, checksum, Legal, admissible
+pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
 pub mod Partition
 pub from Partition use span, valid, covers
 pub mod Consensus
 pub from Consensus use two, newer
 pub from Recovery use width, Mutation, fields, sealed, encoded, Word
+pub mod Read
+pub from Read use Asked, Loaded
+pub mod Transition
+pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map
 pub from Map use Unique, OnlyAt
 pub mod Hash

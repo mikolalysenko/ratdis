@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 // A voter serves no client commands. It retains one accepted WAL and a
 // separately monotone promise. Only replies sent after durable storage count.
 use crate::cache::Cache;
@@ -31,6 +32,7 @@ struct Voter {
     buffer: Vec<u8>,
 }
 
+#[unconfined]
 fn read_metadata(file: &mut File, id: Identity, kind: u8) -> io::Result<Message> {
     let mut data = [0u8; rpc::HEADER];
     file.read_exact(&mut data)?;
@@ -45,6 +47,7 @@ const RETIRED: &str = "ratdis.retired";
 
 // Only offline group creation can make a fresh promise. No CLI parameter can
 // select its incarnation. Thus a wiped voter cannot vote for a live group.
+#[unconfined]
 fn create(dir: &Directory, id: Identity, source: Option<&mut Voter>) -> io::Result<()> {
     let mut file = dir.open(DATA, true)?;
     let mut start = rpc::empty();
@@ -72,6 +75,7 @@ fn create(dir: &Directory, id: Identity, source: Option<&mut Voter>) -> io::Resu
 }
 
 impl Voter {
+    #[unconfined]
     fn open(dir: Directory, id: Identity, offline: bool, recover: bool) -> io::Result<Self> {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.mirror")? {
             return Err(rpc::invalid());
@@ -93,7 +97,7 @@ impl Voter {
         let length = len - rpc::HEADER;
         let end = frontier::read(&file, length)?;
         if end < point.bytes || (end < length && offline && !recover) { return Err(rpc::invalid()); }
-        journal::validate(&mut file, &mut Cache::new(), end, id.count, id.owner)?;
+        journal::validate(&mut file, &mut Cache::new(), rpc::HEADER, end, id.count, id.owner)?;
         point.bytes = end;
         if !offline || recover {
             dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;
@@ -105,6 +109,7 @@ impl Voter {
             buffer: vec![0u8; rpc::MAX_BATCH] })
     }
 
+    #[unconfined]
     fn busy(&self) -> bool {
         if let Some(t) = &self.contact {
             return t.elapsed().as_millis() < rpc::HOLD_MS as u128;
@@ -112,6 +117,7 @@ impl Voter {
         false
     }
 
+    #[unconfined]
     fn prepare(&mut self, next: u64) -> io::Result<bool> {
         if !consensus::grant(self.promise, next, self.busy()) { return Ok(false); }
         let mut meta = self.dir.open(META_NEXT, true)?;
@@ -121,6 +127,7 @@ impl Voter {
         Ok(true)
     }
 
+    #[unconfined]
     fn send_file(&mut self, peer: &mut TcpStream) -> io::Result<bool> {
         self.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
         let mut left = self.point.bytes;
@@ -133,6 +140,7 @@ impl Voter {
         Ok(true)
     }
 
+    #[unconfined]
     fn install(&mut self, peer: &mut TcpStream, next: Position) -> io::Result<bool> {
         if !consensus::replace(self.promise, self.point, next) { return Ok(false); }
         let mut file = self.dir.open(DATA_NEXT, true)?;
@@ -150,7 +158,7 @@ impl Voter {
             left -= n;
         }
         file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
-        if let Err(e) = journal::validate(&mut file, &mut Cache::new(), next.bytes,
+        if let Err(e) = journal::validate(&mut file, &mut Cache::new(), rpc::HEADER, next.bytes,
             self.id.count, self.id.owner) {
             if e.kind() != ErrorKind::InvalidData { return Err(e); }
             drop(file);
@@ -164,6 +172,7 @@ impl Voter {
         Ok(true)
     }
 
+    #[unconfined]
     fn append(&mut self, peer: &mut TcpStream, request: Message) -> io::Result<bool> {
         if !consensus::follows(self.promise, self.point, request.point, request.size) {
             return Ok(false);
@@ -181,6 +190,7 @@ impl Voter {
 
     // A bad peer retires its connection. A storage error escapes the event
     // loop and retires the voter before any dependent response can be sent.
+    #[unconfined]
     fn handle(&mut self, peer: &mut TcpStream) -> io::Result<bool> {
         let Ok(req) = Message::read(peer, self.id) else { return Ok(false); };
         if req.op != rpc::APPEND && (req.size != 0 || req.checksum != 0) { return Ok(false); }
@@ -205,6 +215,7 @@ impl Voter {
     }
 }
 
+#[unconfined]
 pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
     address: (std::net::Ipv4Addr, u16)) -> io::Result<()> {
     if dir.exists(RETIRED)? {
@@ -265,6 +276,7 @@ fn small(text: &str) -> io::Result<u8> {
     text.parse::<u8>().map_err(|_| rpc::invalid())
 }
 
+#[unconfined]
 fn retire(dir: &Directory) -> io::Result<()> {
     let f = dir.open(RETIRED, !dir.exists(RETIRED)?)?;
     if f.metadata()?.len() != 0 { return Err(rpc::invalid()); }
@@ -275,6 +287,7 @@ fn retire(dir: &Directory) -> io::Result<()> {
 // A rebuild is an offline election from two *distinct*, intact survivors.
 // Fence the old majority durably before the first new member is writable.
 // A failure midway can be retried with the same sources and fresh targets.
+#[unconfined]
 pub fn bootstrap(rebuild: bool, args: &[String]) -> io::Result<u64> {
     if args.len() != (if rebuild { 10 } else { 5 }) { return Err(rpc::invalid()); }
     let base = if rebuild { 1 } else { 0 };

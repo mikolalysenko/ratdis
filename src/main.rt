@@ -1,4 +1,4 @@
-#![dialect(Rust)]
+#![dialect(Rattle)]
 #![targets("x86_64-linux")]
 
 mod cache;
@@ -36,6 +36,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use std::net::{Ipv4Addr, TcpListener};
 
+#[unconfined]
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -74,6 +75,7 @@ struct Options {
     topology: cluster::Topology,
 }
 
+#[unconfined]
 fn options() -> Option<Options> {
     let mut args = std::env::args().skip(1);
     let mut port = None;
@@ -159,6 +161,7 @@ fn options() -> Option<Options> {
         compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }
 
+#[unconfined]
 fn run() -> io::Result<()> {
     let mut flags = std::env::args().skip(1);
     if let Some(first) = flags.next() {

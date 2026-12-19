@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 // Internal, trusted-link protocol. One request outstanding per TCP stream.
 // Every header binds the cluster incarnation, shard and distinct voter.
 use crate::consensus::Position;
@@ -111,17 +112,20 @@ impl Message {
             size: read_u32(b, 48) as usize, checksum: read_u32(b, 52) })
     }
 
+    #[unconfined]
     pub fn read(socket: &mut TcpStream, id: Identity) -> io::Result<Self> {
         let mut bytes = [0u8; HEADER];
         socket.read_exact(&mut bytes)?;
         Self::decode(&bytes, id)
     }
 
+    #[unconfined]
     pub fn send(&self, socket: &mut TcpStream, id: Identity) -> io::Result<()> {
         socket.write_all(&self.encode(id))
     }
 }
 
+#[unconfined]
 pub fn timeout(stream: &TcpStream, transfer: bool) -> io::Result<()> {
     let ms = if transfer { 120000 } else { 600 };
     let limit = Some(Duration::from_millis(ms));
@@ -129,6 +133,7 @@ pub fn timeout(stream: &TcpStream, transfer: bool) -> io::Result<()> {
     stream.set_write_timeout(limit)
 }
 
+#[unconfined]
 pub fn configure(stream: &TcpStream) -> io::Result<()> {
     stream.set_nodelay(true)?;
     timeout(stream, false)

@@ -1,0 +1,70 @@
+-- Storage assumption for positional reads. If the OS reports a full read
+-- from this descriptor, it supplies that exact range of one stable file.
+-- We make no assumption about a failed call or a short read.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, Gave, request
+from RattleIntegers.Integer use pos
+from Rattle.ratdis.specs.Transition use Run, Table, start, concat, empty, Image
+from native.List use get_or, length, take, drop, length-append, length-take, length-drop, take-length,
+    take-take, take-add, drop-take, drop-drop
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Path use ◌≡◌, refl
+
+abbrev pub Read : (fd base at n : ℕ) → List Exchange → List Exchange → Type 0
+Read fd base at n = Appends (request "pread64" [ fd, n, base + at ] [])
+
+abbrev pub Asked : (fd base end : ℕ) → List Exchange → Type 0
+Asked fd base end log =
+    (before : List Exchange) × (at : ℕ) × (n : ℕ)
+    × (16 ≤ at) × (at + n ≤ end) × (0 < n) × (n ≤ 65536) × Read fd base at n before log
+
+-- Ignore requests before replay, including earlier uses of this fd.
+abbrev pub Consistent : (fd base first : ℕ) → List ℕ → List Exchange → Type 0
+Consistent fd base first disk log =
+    (at n : ℕ) (before after suffix : List Exchange) →
+        first ≤ length before → after ++ suffix ≡ log → (r : Read fd base at n before after) →
+        r.call.result ≡ pos n →
+        (at + n ≤ length disk) × (get_or r.call.received 0 [] ≡ drop at (take (at + n) disk))
+
+abbrev pub Loaded : (fd base first at : ℕ) → Table → Image → List Exchange → Type 0
+Loaded fd base first at initial current log =
+    (first ≤ length log) × ((disk : List ℕ) → at ≤ length disk → Consistent fd base first disk log →
+        Run 16 (start initial 0) (drop 16 (take at disk)) current)
+
+pub previous : (fd base first : ℕ) (disk : List ℕ) (log : List Exchange) (call : Exchange) →
+    Consistent fd base first disk (log ++ [ call ]) → Consistent fd base first disk log
+previous fd base first disk log call valid at n before after suffix within part r ok =
+    valid at n before after (suffix ++ [ call ]) within
+        (grind only (part, append_assoc after suffix [ call ])) r ok
+
+pub sliced : (disk : List ℕ) (at n used : ℕ) → 16 ≤ at → used ≤ n →
+    drop 16 (take at disk) ++ take used (drop at (take (at + n) disk))
+        ≡ drop 16 (take (at + used) disk)
+sliced disk at n used lo hi =
+    grind only (lo, hi, drop-take 16 at disk, drop-take 16 (at + used) disk,
+        drop-take at (at + n) disk, take-take used n (drop at disk),
+        take-add (at - 16) used (drop 16 disk), drop-drop (at - 16) 16 disk)
+
+pub piece : (fd base first at : ℕ) (initial : Table) (current next : Image)
+    (before after : List Exchange) (old got : List ℕ) (used : ℕ) →
+    16 ≤ at → Loaded fd base first at initial current before →
+    (r : Read fd base at (length old) before after) → Gave r.call [ (old, got) ] (pos (length old)) →
+    used ≤ length old → Run at current (take used got) next →
+    Loaded fd base first (at + used) initial next after
+piece fd base first at initial current next before after old got used lo prefix r gave fits applied =
+    (grind only (r.is_next, prefix.0, length-append before [ r.call ]), λ disk len valid.
+        let shorter : Consistent fd base first disk (before ++ [ r.call ]) = grind only (valid, r.is_next) in
+        let earlier = previous fd base first disk before r.call shorter in
+        let read = valid at (length old) before after [] prefix.0 (append-nil after) r (grind only gave.0) in
+        let bytes = drop at (take (at + length old) disk) in
+        let enough : length bytes ≡ length old =
+            omega only (read.0, length-drop at (take (at + length old) disk), length-take (at + length old) disk) in
+        let same : got ≡ bytes = grind only (read.1, enough, gave.1.0, take-length got) in
+        let front = drop 16 (take at disk) in
+        let offset : 16 + length front ≡ at =
+            omega only (lo, len, length-drop 16 (take at disk), length-take at disk) in
+        let first_run = prefix.1 disk (omega only len) earlier in
+        let all = concat 16 (start initial 0) current next front (take used bytes)
+            first_run (grind only (applied, offset, same)) in
+        grind only (all, sliced disk at (length old) used lo fits))

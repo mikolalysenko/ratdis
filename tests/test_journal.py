@@ -109,6 +109,29 @@ class Journal(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), expected)
         self.assertEqual(os.getxattr(self.path, FRONTIER), boundary(len(expected)))
 
+    def test_replay_window_boundaries(self):
+        # 14 full records leave 632 bytes in a 64 KiB read. The fifteenth
+        # straddles that boundary. Exercise a second overlap and a short end.
+        keys = [bytes([i]) * 512 for i in range(32)]
+        values = [bytes([255 - i]) * 4096 for i in range(32)]
+        values[-1] = b"last"
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("SET", k, v) for k, v in zip(keys, values)]), [b"OK"] * 32)
+        saved = self.path.read_bytes()
+        self.assertEqual(len(saved), 16 + 31 * 4636 + 28 + 512 + 4)
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("GET", k) for k in keys]), values)
+        for at in [14 * 4636, 65535, 65536, 28 * 4636, len(saved) - 17]:
+            data = bytearray(saved)
+            data[16 + at] ^= 0x80
+            self.path.write_bytes(data)
+            self.refuse("--check")
+        self.path.write_bytes(saved)
+        denied = subprocess.run([SERVER, *self.args, "--check"], capture_output=True, timeout=4,
+                                preexec_fn=lambda: fail_syscall(b"pread64"))
+        self.assertGreater(denied.returncode, 0, denied)
+        self.assertEqual(self.path.read_bytes(), saved)
+
     def test_crash_binary_overwrite_delete_and_deadline(self):
         with server(*self.create) as (port, proc), Client(port) as client:
             answers = client.pipeline([

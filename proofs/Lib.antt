@@ -1,15 +1,22 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.ratdis.specs.Recovery use seal_form
+from Rattle.ratdis.specs.Recovery use seal_form, Mutation
+from Rattle.ratdis.specs.Read use piece
+from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal
+from Rattle.ratdis.specs.Transition use advance, start
+from Rattle.ratdis.crate.needs use journal-window-returns-then-sub-stop-clause-applied-goal,
+    journal-window-loop-x-preserved-goal
+from Rattle.ratdis.specs.Codec use reconstruct, join_fields
+from Rattle.ratdis.crate.needs use journal-inspect-returns-clause-inverse-goal
 from RattleStatements.Proofs.OwnCalls use own_steps
 from Rattle.ratdis.crate.needs use delivery-send-io-sendto-results-always-goal
 from Prim.Native.Nat use suc
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_set_same, at_set_other, at_take
-from native.List use take-take, take-set_of_le, take-append_of_le, take-length,
+from native.List use length-take, length-append, length-drop, take-append-drop, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, drop-append, drop_of_length-le, length, drop
-from RattleGenerated.Prelude use ℕ, List, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
+from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
 pub beyond : (n : ℕ) (xs ys : List ℕ) → length xs ≤ n →
     drop n (xs ++ ys) ≡ drop (n - length xs) ys
@@ -20,6 +27,8 @@ pub ruleset default_tactic = (
     at_take, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, beyond)
 
+pub ruleset journal-inspect-default_tactic = (default_tactic, take-append-drop)
+
 pub ruleset journal-seal-default_tactic = (default_tactic, seal_form)
 
 pub delivery-send-io-sendto-results-always {𝓁} : delivery-send-io-sendto-results-always-goal {𝓁}
@@ -28,3 +37,79 @@ delivery-send-io-sendto-results-always known =
       (suc known.loop-i.i, omega only (known.loop-i-test.is, known.len.ensures.value),
        (known.loop-i.io, known.loop-i.invariant.1,
        known.element-replies.value, known.element-replies.is, syscall))
+
+pub journal-inspect-returns-clause-inverse {𝓁} : journal-inspect-returns-clause-inverse-goal {𝓁}
+journal-inspect-returns-clause-inverse known =
+    let h = known.in_ok-cell.field-0 in
+    let pair = known.split_at-key.result in
+    let r : Mutation = record {
+        cell = h.cell; key = pair.0.now; value = pair.1.now; deadline = h.deadline;
+    } in
+    grind only (known.prove, known.prove-2, known.prove-3, known.prove-4, known.prove-5,
+        known.crc.ensures.value, known.if-crc-checksum.is, known.checked_subslice-body.ensures.picks,
+        known.ranges-returned-head.head-length, known.decode-cell.ensures.bytes, known.in_ok-cell.is,
+        reconstruct known.args.at r known.borrow-copy_from_slice.new,
+        take-append-drop h.k known.checked_subslice-body.result.now,
+        join_fields known.args.bytes.now 28 known.size.result)
+
+pub journal-window-returns-then-sub-stop-clause-applied {𝓁} : journal-window-returns-then-sub-stop-clause-applied-goal {𝓁}
+journal-window-returns-then-sub-stop-clause-applied known =
+    let x = known.in_ok-x.field-0 in
+    let c : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
+    let current = known.loop-x in
+    let run = advance known.args.at known.args.bytes.now current.pos x.size
+        (start known.args.cache.old.buckets known.args.floor.old) (start current.cache.buckets current.floor)
+        c current.invariant.0 current.invariant.1
+        (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
+        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
+    grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is, known.end-cache, known.end-floor)
+
+pub journal-window-loop-x-preserved {𝓁} : journal-window-loop-x-preserved-goal {𝓁}
+journal-window-loop-x-preserved known =
+    let x = known.in_ok-x.field-0 in
+    let c : Mutation = record { cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline } in
+    let current = known.loop-x in
+    let run = advance known.args.at known.args.bytes.now current.pos x.size
+        (start known.args.cache.old.buckets known.args.floor.old) (start current.cache.buckets current.floor)
+        c current.invariant.0 current.invariant.1
+        (grind only (known.inspect-x.ensures.fields, known.in_ok-x.is))
+        (grind only (known.inspect-x.ensures.inverse, known.in_ok-x.is, known.checked_subslice.ensures.picks)) in
+    (grind only (current.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
+        known.checked_subslice.ensures.picks, length-drop current.pos known.args.bytes.now),
+        grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is))
+
+pub journal-replay-io-loop-at-preserved {𝓁} : journal-replay-io-loop-at-preserved-goal {𝓁}
+journal-replay-io-loop-at-preserved known =
+    let current = known.loop-at in
+    let args = known.args in
+    let used = known.in_ok-used.field-0 in
+    let src = known.checked_subslice.result.old in
+    let n = known.min-n.result in
+    let got = known.borrow.new in
+    let bounds : (current.at + n ≤ args.end) × (n ≤ length current.scratch) × (n ≤ 65536) =
+        grind only (known.min-n.ensures.value, known.len.ensures.value, known.sub.passed, current.invariant.2) in
+    let size : length src ≡ n = grind only (bounds, known.checked_subslice.ensures.picks, length-take n current.scratch) in
+    let ready : known.checked_subslice-2.result.now ≡ got =
+        grind only (known.checked_subslice.ensures.picks, known.end-value,
+            known.checked_subslice-2.ensures.picks, known.borrow.length, size, take-take, take-length, take-append_of_le, known.checked_subslice.range-last_length) in
+    let fits : used ≤ length src =
+        grind only (ready, known.borrow.length, known.window-used.ensures.progress, known.in_ok-used.is) in
+    let step = piece args.fd args.base _ current.at args.cache.old.buckets
+        (start current.cache.buckets current.floor)
+        (start known.borrow-window-2.new.buckets known.borrow-window.new)
+        current.io known.pread64-got.io src got used current.invariant.0 current.invariant.3
+        known.pread64-got.ensures.io.0
+        (grind only (bounds, size, known.pread64-got.ensures.io.1, known.if-got-truncating_cast.is, known.wide_words))
+        fits (grind only (ready, known.window-used.ensures.applied, known.in_ok-used.is)) in
+    let count : length known.pread64-got.io ≡ length current.io + 1 =
+        grind only (known.pread64-got.ensures.io.0.is_next, length-append) in
+    let work = current.invariant.4 known.loop-at-test.is in
+    let progress : (current.at + used ≡ args.end) ⊎ (60901 ≤ used) =
+        grind only (ready, known.borrow.length, size, bounds, known.window-used.ensures.progress, known.in_ok-used.is,
+            known.min-n.ensures.value, known.len.ensures.value, current.invariant.2, known.sub.passed) in
+    (omega only (current.invariant.0, known.at.is),
+     omega only (bounds, fits, size, known.at.is),
+     omega only (current.invariant.2, known.borrow-checked_subslice.length),
+     grind only (known.at.is, step),
+     λ more. omega only (work, progress, count, known.at.is, more),
+     omega only (work, progress, count, known.at.is, known.loop-at-test.is))

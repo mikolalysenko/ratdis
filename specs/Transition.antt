@@ -1,0 +1,118 @@
+-- One physical state machine for both live mutations and crash recovery.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌/◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Recovery use Mutation, size, width, encoded, fold, followed_by, exact
+from Rattle.ratdis.specs.Codec use Legal, Valid, stream, stream_length, join_fields, cut_stream
+from native.List use set, length, get_or, get_elem?, take, drop, length-take, drop-take
+from RattleGenerated.Prelude use Some
+from std.Logic use ◌⊎◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], append_assoc, append-nil, ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, sym, ◌∙◌, ap
+
+abbrev pub Table : Type 0
+Table = List (List cache-Entry)
+
+abbrev pub put : List cache-Entry → ℕ → List ℕ → List ℕ → ℕ → List cache-Entry
+put entries i key value deadline =
+    let e : cache-Entry = record { key = key; value = value; deadline = deadline } in
+    cond (eqb (length entries) i) (entries ++ [ e ]) (set entries i e)
+
+abbrev pub clear : List cache-Entry → ℕ → List cache-Entry
+clear entries i = set entries i record { key = []; value = []; deadline = 0 }
+
+pub record Image : Type 0 where
+    pub table : Table
+    pub floor : ℕ
+
+abbrev pub start : Table → ℕ → Image
+start table floor = record { table = table; floor = floor }
+
+abbrev pub apply : Image → Mutation → Image
+apply image r =
+    let b = r.cell / 16 in
+    let i = r.cell % 16 in
+    let entries = get_or image.table b [] in
+    let replacement = cond (eqb r.deadline 0) (clear entries i)
+        (put entries i r.key r.value r.deadline) in
+    cond (eqb r.cell 65536)
+        (start image.table r.deadline)
+        (start (set image.table b replacement) image.floor)
+
+-- A log may only append at the end of its bucket or overwrite a cell that
+-- exists. A delete must find the named key and a clock must advance.
+abbrev pub Enabled : Image → Mutation → Type 0
+Enabled image r =
+    let b = r.cell / 16 in
+    let i = r.cell % 16 in
+    let entries = get_or image.table b [] in
+    ((r.cell ≡ 65536) × (image.floor < r.deadline))
+    ⊎ ((r.cell < 65536) × (b < length image.table) × (i ≤ length entries)
+        × (r.deadline ≡ 0 → (i < length entries) × ((old : cache-Entry) →
+            get_elem? entries i ≡ Some old → (0 < old.deadline) × (old.key ≡ r.key))))
+
+-- Unlike a statement about the existence of *some* possible log, the
+-- witness here must re-encode to every byte of the supplied input.
+pub record Run (at : ℕ) (initial : Image) (bytes : List ℕ) (final : Image) : Type 0 where
+    pub changes : List Mutation
+    pub valid : Valid at changes
+    pub exact : bytes ≡ stream at changes
+    pub effect : final ≡ fold apply initial changes
+
+pub empty : (at : ℕ) (initial : Image) → Run at initial [] initial
+empty at initial = record { changes = []; valid = _; exact = refl; effect = refl }
+
+pub single : (at : ℕ) (initial : Image) (r : Mutation) →
+    Legal at r → Run at initial (encoded at r) (apply initial r)
+single at initial r ok = record {
+    changes = [ r ]; valid = (ok, _); exact = sym (append-nil (encoded at r)); effect = refl
+}
+
+pub follows : (at : ℕ) (xs ys : List Mutation) →
+    Valid at xs → Valid (at + size xs) ys → Valid at (xs ++ ys)
+follows at [] ys _ more = grind only more
+follows at (x ∷ xs) ys previous more =
+    (previous.0, follows (at + width x) xs ys previous.1 (grind only more))
+
+pub together : (at : ℕ) (xs ys : List Mutation) →
+    stream at (xs ++ ys) ≡ stream at xs ++ stream (at + size xs) ys
+together at [] ys = grind
+together at (x ∷ xs) ys = grind only (together (at + width x) xs ys,
+    append_assoc (encoded at x) (stream (at + width x) xs) (stream (at + width x + size xs) ys))
+
+pub concat : (at : ℕ) (initial mid final : Image) (xs ys : List ℕ) →
+    Run at initial xs mid → Run (at + length xs) mid ys final → Run at initial (xs ++ ys) final
+concat at initial mid final xs ys a b =
+    let len : length xs ≡ size a.changes = grind only (a.exact, stream_length at a.changes) in
+    record {
+        changes = a.changes ++ b.changes;
+        valid = follows at a.changes b.changes a.valid (grind only (len, b.valid));
+        exact = grind only (len, a.exact, b.exact, together at a.changes b.changes);
+        effect = grind only (a.effect, b.effect, followed_by apply initial a.changes b.changes);
+    }
+
+pub advance : (at : ℕ) (bytes : List ℕ) (n m : ℕ) (initial mid : Image) (r : Mutation) →
+    n ≤ length bytes → Run at initial (take n bytes) mid →
+    Legal (at + n) r → take m (drop n bytes) ≡ encoded (at + n) r →
+    Run at initial (take (n + m) bytes) (apply mid r)
+advance at bytes n m initial mid r inside prefix legal exact =
+    let same : at + length (take n bytes) ≡ at + n = omega only (length-take n bytes, inside) in
+    let joined : take (n + m) bytes ≡ take n bytes ++ encoded (at + n) r =
+        grind only (join_fields bytes n (n + m) (omega), drop-take n (n + m) bytes, exact) in
+    let more = single (at + n) mid r legal in
+    grind only (joined, concat at initial mid (apply mid r) (take n bytes) (encoded (at + n) r)
+        prefix (grind only (same, more)))
+
+-- Successful replay of an emitted prefix recovers its exact mutations,
+-- then executes that very list, including the persisted clock.
+pub readback : (initial final : Image) (emitted : List Mutation) →
+    Valid 16 emitted → (run : Run 16 initial (stream 16 emitted) final) →
+    (run.changes ≡ emitted) × (final ≡ fold apply initial emitted)
+readback initial final emitted valid run =
+    let fuel = length emitted + length run.changes in
+    let a = cut_stream 16 emitted (size emitted) fuel valid (omega) in
+    let b = cut_stream 16 run.changes (size run.changes) fuel run.valid (omega) in
+    let len = stream_length 16 emitted in
+    let other = stream_length 16 run.changes in
+    grind only (len, other, a, b, run.exact, run.effect, exact emitted, exact run.changes)

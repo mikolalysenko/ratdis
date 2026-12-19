@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 // Static primary-only Redis slots. Clients route directly to a shard.
 use crate::{policy, resp};
 

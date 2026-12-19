@@ -1,9 +1,9 @@
 -- The same inverse relation is used by the pure reader and the log model.
 from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌≤◌, ◌<◌
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
-from Rattle.ratdis.specs.Recovery use Mutation, encoded, sealed, width, fields, seal_form, size, complete, fold, exact
+from Rattle.ratdis.specs.Recovery use Word, Mutation, encoded, sealed, width, fields, seal_form, size, complete, fold, exact
 from Rattle.ratdis.specs.Hash use crc32c
-from native.List use length, drop, take, length-append, take-length, take-append_of_le, drop_left,
+from native.List use length, drop, take, take-append-drop, length-append, take-length, take-append_of_le, drop_left,
     take-take, drop-take, length-take, take-append, take_of_length-le, take-nil
 from std.Logic use ◌⊎◌, inl, inr
 from RattleGenerated.Prelude use ⊤
@@ -232,3 +232,21 @@ pub recover : {S : Type 0} → (step : S → Mutation → S) (initial : S)
 recover step initial rs suffix fuel legal bound =
     grind only (stream_length 16 rs, first_part (stream 16 rs) suffix, take-length (stream 16 rs),
         cut_stream 16 rs (size rs) fuel legal bound, exact rs)
+
+-- Assemble adjacent fields in the opposite direction. This property checks
+-- that no byte is skipped or synthesized on a successful runtime read.
+pub join_fields : (bytes : List ℕ) (a b : ℕ) → a ≤ b →
+    take a bytes ++ drop a (take b bytes) ≡ take b bytes
+join_fields bytes a b le = grind only (take-append-drop a (take b bytes), take-take a b bytes, le)
+
+pub reconstruct : (offset : ℕ) (r : Mutation) (head : List ℕ) →
+    length head ≡ 28 →
+    Word head 0 4 offset → Word head 4 4 r.cell → Word head 8 8 r.deadline →
+    Word head 16 2 (length r.key) → Word head 18 2 (length r.value) →
+    Word head 20 4 (crc32c (r.key ++ r.value)) → Word head 24 4 (crc32c (take 24 head)) →
+    encoded offset r ≡ head ++ (r.key ++ r.value)
+unfolding sealed
+reconstruct offset r head n a b c d e f g =
+    grind only (n, a, b, c, d, e, f, g, take-length head, join_fields head 4 8 (omega),
+        join_fields head 8 16 (omega), join_fields head 16 18 (omega), join_fields head 18 20 (omega),
+        join_fields head 20 24 (omega), join_fields head 24 28 (omega))

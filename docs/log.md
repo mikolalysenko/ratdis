@@ -209,3 +209,11 @@ The [checked time-floor build](https://github.com/mikolalysenko/ratdis/actions/r
 ## 2026-12-19 · From bytes to replay
 
 The previous recovery result counted widths. Added [an executable mathematical decoder](../specs/Codec.antt) over the actual record fields. It handles both CRC32C values, time records, offsets and length limits. Its inverse, unique parsing, exact byte cuts and committed-prefix fold theorem passed. The Rattle writer now guarantees `Legal` and the exact encoded bytes. The Rattle header reader must accept precisely `Admits`. The marker decision is also specified in both directions. Negative trials rejected both a header reader that always returns None and a decoder skipping one extra byte between records. File reading, command refinement and physical cell validity need additional work.
+
+The [first long fault run](https://github.com/mikolalysenko/ratdis/actions/runs/50419600124) checked 4,096 rounds at `21d385f` with seed 147793. This covered 12,288 register histories, 72,280 timed calls, 12,284 uncertain outcomes and 146,500 additional snapshot-driving writes. Each scenario ran 512 times. Both the [delivery build](https://github.com/mikolalysenko/ratdis/actions/runs/50420733672) and the [codec build](https://github.com/mikolalysenko/ratdis/actions/runs/50421515885) passed on the hosted runner.
+
+## 2026-12-19 · Checked replay on real file reads
+
+Switched the crate root to Rattle. IO permissions now have to be declared on each path that needs them. This exposed a missing comparison guarantee on byte slices. Recovery uses a checked equality helper. Replaced implicit buffering with bounded positional reads, and proved that the loop joins their consumed prefixes into exactly one run of [the state machine](../specs/Transition.antt). A successful read is assumed to reflect a stable file. Each call stays inside the supplied interval, with at most 17,631 replay reads per GiB. See the [details and assumptions](properties.md#from-a-file-to-a-cache).
+
+A new regression overwrites bytes on either side of the 64 KiB boundaries and injects EIO on pread64. The reader must refuse to start. Negative proofs also change a restored clock and the floor returned to the caller. The proof excludes these faults even when the table itself would be unchanged.

@@ -1,9 +1,11 @@
+#![dialect(Rust)]
 // Append-only replacement log. Store the physical position so replay never
 // has to decide which old entry was expired at the time of a SET.
 use crate::cache::{self, BUCKETS, Cache, MAX_KEY, MAX_VALUE, WAYS};
 use crate::policy::{self, Extent};
 use crate::storage::Directory;
 use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::io::{self, ErrorKind, Read, Write};
 use crate::frontier;
 
@@ -153,6 +155,7 @@ pub fn signature(count: u8, owner: u8) -> [u8; HEADER] {
 }
 
 impl Journal {
+    #[unconfined]
     pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize) -> io::Result<Self> {
         dir.check_failure(recover)?;
         if init && dir.exists("ratdis.wal.next")? { return Err(invalid()); }
@@ -174,7 +177,7 @@ impl Journal {
             dir.sync()?;
         } else {
             end = frontier::read(&file, length)?;
-            floor = validate(&mut file, cache, end, count, owner)?;
+            floor = validate(&mut file, cache, 0, end, count, owner)?;
             if end < length {
                 if offline && !recover { return Err(io::Error::new(ErrorKind::InvalidData, "uncommitted journal tail")); }
                 let _ = writeln!(io::stderr(), "ratdis: discarding uncommitted journal tail at byte {end}");
@@ -309,6 +312,7 @@ impl Journal {
 
     // Only at a group boundary. An error after we begin renumbering cells
     // stops this owner. Reopen will see either the old or the new generation.
+    #[unconfined]
     pub fn compact(&mut self, cache: &mut Cache, now: u64) -> io::Result<()> {
         if !self.pending.is_empty() { return Err(invalid()); }
         let before = self.synced;
@@ -357,6 +361,7 @@ impl Journal {
         Ok(())
     }
 
+    #[unconfined]
     fn drain_to(&mut self, file: &mut File) -> io::Result<()> {
         file.write_all(&self.pending)?;
         self.synced += self.pending.len();
@@ -364,6 +369,7 @@ impl Journal {
         Ok(())
     }
 
+    #[unconfined]
     pub fn commit(&mut self, replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
         requires { length replies.now ≤ length results.old }
         ensures settled {
@@ -392,13 +398,15 @@ impl Journal {
     }
 }
 
-pub fn validate(file: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<u64> {
-    if length < HEADER || length > LIMIT { return Err(invalid()); }
+#[unconfined]
+pub fn validate(file: &mut File, cache: &mut Cache, base: usize, length: usize, count: u8, owner: u8) -> io::Result<u64> {
+    if base > 60 || length < HEADER || length > LIMIT { return Err(invalid()); }
     let mut actual = [0u8; HEADER];
     file.read_exact(&mut actual)?;
     if actual != signature(count, owner) { return Err(invalid()); }
-    let (end, floor) = replay(file, cache, length, count, owner)?;
-    if end != length { return Err(invalid()); }
+    let mut scratch = vec![0u8; 65536];
+    let floor = replay(file.as_raw_fd() as u32, cache, &mut scratch, base, length, count, owner)
+        .ok_or(invalid())?;
     for bucket in &cache.buckets {
         if !policy::valid_bucket(bucket, 0) {
             return Err(io::Error::new(ErrorKind::InvalidData, "duplicate live journal key"));
@@ -407,48 +415,169 @@ pub fn validate(file: &mut File, cache: &mut Cache, length: usize, count: u8, ow
     Ok(floor)
 }
 
-fn replay(input: &mut File, cache: &mut Cache, length: usize, count: u8, owner: u8) -> io::Result<(usize, u64)> {
-    let mut floor = 0u64;
-    let mut file = io::BufReader::with_capacity(65536, input);
-    let mut at = HEADER;
-    let mut head = [0u8; RECORD];
-    let mut body = [0u8; MAX_KEY + MAX_VALUE];
-    while at + RECORD <= length {
-        file.read_exact(&mut head)?;
-        let Some(Record { cell, deadline, k, v, checksum }) = decode(&head, at) else {
-            return Err(invalid());
-        };
-        if cell == TIME {
-            if deadline <= floor { return Err(invalid()); }
-            floor = deadline;
-            at += RECORD;
-            continue;
-        }
-        let b = cell / WAYS;
-        let i = cell % WAYS;
-        let valid = i <= cache.buckets[b].len() && (deadline != 0 || i < cache.buckets[b].len());
-        let end = match policy::extent(at, length, k, v, valid) {
-            Extent::Invalid => return Err(invalid()),
-            Extent::Incomplete => break,
-            Extent::Complete(next) => next,
-        };
-        file.read_exact(&mut body[..k + v])?;
-        let key = &body[..k];
-        if crc(&body[..k + v]) != checksum || cache::bucket(key) != b ||
-            (count > 1 && policy::owner(crate::cluster::key_slot(key), count) != owner) {
-            return Err(invalid());
-        }
-        if deadline == 0 {
-            if cache.buckets[b][i].deadline == 0 || cache.buckets[b][i].key.as_slice() != key {
-                return Err(invalid());
-            }
-            policy::erase(&mut cache.buckets[b], i);
-        } else {
-            policy::install(&mut cache.buckets[b], i, key, &body[k..k + v], deadline);
-        }
-        at = end;
+#[never_panics]
+#[unconfined]
+fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
+    end: usize, count: u8, owner: u8) -> Option<u64>
+    requires { (base ≤ 60) × (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
+    always io { specs.Own (specs.Asked fd base end) io.log }
+    ensures io {
+        (16 + 60901 * (length io.new - length io.old) ≤ end + 60900)
+        × elim result [
+            Some f ↦ specs.Loaded fd base (length io.old) end cache.old.buckets (specs.start cache.new.buckets f) io.new
+          | None ↦ ⊤
+        ]
     }
-    Ok((at, floor))
+{
+    let mut floor = 0u64;
+    let mut at = HEADER;
+    while at < end {
+        let n = (end - at).min(scratch.len());
+        let got = std::os::linux::pread64(fd, &mut scratch[..n], base + at);
+        if got != n as isize { return None; }
+        let used = window(cache, &mut floor, &scratch[..n], at, count, owner)?;
+        at += used;
+    }
+    Some(floor)
+}
+
+struct Change<'a> {
+    cell: usize,
+    key: &'a [u8],
+    value: &'a [u8],
+    deadline: u64,
+    size: usize,
+}
+
+// Accept exactly one complete legal record at this offset. A truncated
+// record may finish in the next window. It is never consumed here.
+#[total]
+fn inspect(bytes: &[u8], at: usize) -> Option<Change<'_>>
+    ensures accepts {
+        elim result [
+            Some _ ↦ specs.passes at bytes.now ≡ true
+          | None ↦ specs.passes at bytes.now ≡ false
+        ]
+    }
+    ensures fields {
+        elim result [
+            Some x ↦
+                let r : specs.Mutation = record {
+                    cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline
+                } in
+                (r ≡ specs.extract bytes.now) × (x.size ≡ specs.width r) × (x.size ≤ length bytes.now)
+                × specs.Legal at r
+          | None ↦ ⊤
+        ]
+    }
+    ensures inverse {
+        elim result [
+            Some x ↦
+                let r : specs.Mutation = record {
+                    cell = x.cell; key = x.key.now; value = x.value.now; deadline = x.deadline
+                } in
+                take x.size bytes.now ≡ specs.encoded at r
+          | None ↦ ⊤
+        ]
+    }
+{
+    if bytes.len() < RECORD { return None; }
+    let mut head = [0u8; RECORD];
+    head.copy_from_slice(&bytes[..RECORD]);
+    let Record { cell, deadline, k, v, checksum } = decode(&head, at)?;
+    let Extent::Complete(end) = policy::extent(at, LIMIT, k, v, true) else { return None; };
+    let size = end - at;
+    if size > bytes.len() { return None; }
+    let body = &bytes[RECORD..size];
+    if crc(body) != checksum { return None; }
+    let (key, value) = body.split_at(k);
+    prove! { key.now ++ value.now ≡ body.now };
+    prove! { 28 ≤ size };
+    prove! { head ≡ take 28 bytes.now };
+    prove! { length key.now ≡ k };
+    prove! { length value.now ≡ v };
+    Some(Change { cell, key, value, deadline, size })
+}
+
+// Used on the recovery path only. The mutation and the cache update have
+// the same definition as the logical fold, including cleared entries.
+#[total]
+fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
+    key: &[u8], value: &[u8], deadline: u64) -> bool
+    ensures decision {
+        let change : specs.Mutation = record {
+            cell = cell; key = key.now; value = value.now; deadline = deadline
+        } in
+        let enabled = specs.Enabled (specs.start cache.old.buckets floor.old) change in
+        (result ≡ true → enabled) × (enabled → result ≡ true)
+    }
+    ensures effect {
+        let change : specs.Mutation = record {
+            cell = cell; key = key.now; value = value.now; deadline = deadline
+        } in
+        let initial = specs.start cache.old.buckets floor.old in
+        specs.start cache.new.buckets floor.new ≡ cond result (specs.apply initial change) initial
+    }
+{
+    if cell == TIME {
+        if deadline <= *floor { return false; }
+        *floor = deadline;
+        return true;
+    }
+    let b = cell / WAYS;
+    let i = cell % WAYS;
+    if cell > TIME || b >= cache.buckets.len() { return false; }
+    let entries = &cache.buckets[b];
+    if i > entries.len() { return false; }
+    if deadline == 0 {
+        if i == entries.len() || entries[i].deadline == 0 || !policy::same(entries[i].key.as_slice(), key) {
+            return false;
+        }
+        policy::erase(&mut cache.buckets[b], i);
+    } else {
+        policy::install(&mut cache.buckets[b], i, key, value, deadline);
+    }
+    true
+}
+
+#[total]
+fn belongs(x: &Change<'_>, count: u8, owner: u8) -> bool {
+    x.cell == TIME || (cache::bucket(x.key) == x.cell / WAYS &&
+        (count <= 1 || policy::owner(crate::cluster::key_slot(x.key), count) == owner))
+}
+
+// Always finish at least one record or fail. Stop before an ambiguous short
+// tail and pread the next window from the start of the next record.
+#[total]
+fn window(cache: &mut Cache, floor: &mut u64, bytes: &[u8], at: usize, count: u8, owner: u8) -> Option<usize>
+    requires { (16 ≤ at) × (at + length bytes.now ≤ 1073741824) }
+    ensures progress {
+        elim result [
+            Some n ↦ (28 ≤ n) × (n ≤ length bytes.now)
+                × (length bytes.now < n + 4636)
+                × ((n ≡ length bytes.now) ⊎ (60901 ≤ n))
+          | None ↦ ⊤
+        ]
+    }
+    ensures applied {
+        elim result [
+            Some n ↦ specs.Run at (specs.start cache.old.buckets floor.old) (take n bytes.now)
+                (specs.start cache.new.buckets floor.new)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut pos = 0;
+    loop {
+        let x = inspect(&bytes[pos..], at + pos)?;
+        if !belongs(&x, count, owner) || !restore(cache, floor, x.cell, x.key, x.value, x.deadline) {
+            return None;
+        }
+        pos += x.size;
+        // Read a short last window once, even when it has many tiny records.
+        let stop = if bytes.len() == 65536 { RECORD + MAX_KEY + MAX_VALUE } else { 1 };
+        if bytes.len() - pos < stop { return Some(pos); }
+    }
 }
 
 // A replica accepts only complete, ordered records at its current frontier.

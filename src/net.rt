@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 // One level-triggered epoll loop owns all cache state. The only writable
 // interest is a short write or work left in the input buffer after a full batch.
 use crate::command::Store;
@@ -26,6 +27,7 @@ pub struct Clock {
 }
 
 impl Clock {
+    #[unconfined]
     fn boottime() -> io::Result<u64> {
         let mut time = [0u8; 16];
         if linux::clock_gettime(7, &mut time) != 0 { return Err(ErrorKind::Other.into()); }
@@ -37,6 +39,7 @@ impl Clock {
         Ok(seconds * 1000 + nanos / 1000000)
     }
 
+    #[unconfined]
     pub fn start(floor: u64) -> io::Result<Self> {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
@@ -45,6 +48,7 @@ impl Clock {
         Ok(Self { started: Self::boottime()?, epoch: floor.max(ms as u64) })
     }
 
+    #[unconfined]
     fn now(&self) -> io::Result<u64> {
         let elapsed = Self::boottime()?.checked_sub(self.started).ok_or(ErrorKind::InvalidData)?;
         Ok(self.epoch.saturating_add(elapsed).min(i64::MAX as u64))
@@ -113,6 +117,7 @@ impl Peer {
         else { READ }
     }
 
+    #[unconfined]
     fn prepare(&mut self, store: &mut Store, now: u64) -> u8 {
         if self.sent < self.output.len() { return FLUSH; }
         if self.interest == READ {
@@ -155,6 +160,7 @@ fn transient(e: &io::Error) -> bool {
 
 // Linux x86-64 uses a packed 4-byte mask and an 8-byte user token. We need
 // only the low byte of each. Closing the last socket handle unregisters it.
+#[unconfined]
 pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
     let mut event = [0u8; 12];
     event[0] = mask;
@@ -166,6 +172,7 @@ pub fn interest(ep: u32, fd: i32, token: usize, mask: u8, add: bool) -> bool {
     }
 }
 
+#[unconfined]
 pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()> {
     let stop = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;
     listener.set_nonblocking(true)?;

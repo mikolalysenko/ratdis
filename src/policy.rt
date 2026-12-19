@@ -8,6 +8,14 @@ pub fn live(deadline: u64, now: u64) -> bool
     now < deadline
 }
 
+#[total]
+pub fn same(left: &[u8], right: &[u8]) -> bool
+    ensures yes { result ≡ true → left.now ≡ right.now }
+    ensures no { left.now ≡ right.now → result ≡ true }
+{
+    left == right
+}
+
 // Index of the primary for this Redis slot. A singleton owns all slots.
 #[total]
 pub fn owner(slot: u16, count: u8) -> u8
@@ -147,6 +155,7 @@ pub fn deadline(now: u64, amount: u64, seconds: bool) -> Option<u64>
 pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], deadline: u64)
     requires position { i ≤ length entries.old }
     requires capacity { i < 16 }
+    ensures exact { entries.new ≡ specs.put entries.old i key.now value.now deadline }
     ensures size { length entries.new ≡ max (length entries.old) (i + 1) }
     ensures unique {
         (now : ℕ) → specs.Unique entries.old now →
@@ -176,6 +185,7 @@ pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], dea
 #[total]
 pub fn erase(entries: &mut [Entry], i: usize)
     requires { i < length entries.old }
+    ensures exact { entries.new ≡ specs.clear entries.old i }
     ensures size { length entries.new ≡ length entries.old }
     ensures unique {
         (now : ℕ) → specs.Unique entries.old now → specs.Unique entries.new now
@@ -187,9 +197,7 @@ pub fn erase(entries: &mut [Entry], i: usize)
         (j : ℕ) → j ≢ i → get_elem? entries.new j ≡ get_elem? entries.old j
     }
 {
-    entries[i].deadline = 0;
-    entries[i].key = Vec::new();
-    entries[i].value = Vec::new();
+    entries[i] = Entry { key: Vec::new(), value: Vec::new(), deadline: 0 };
 }
 
 // This is the only persistence barrier for mutation batches. Stop on every

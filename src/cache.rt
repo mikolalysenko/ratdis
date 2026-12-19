@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 pub const WAYS: usize = 16;
 pub const BUCKETS: usize = 4096;
 pub const MAX_KEY: usize = 512;

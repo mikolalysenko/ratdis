@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 // Data reaches stable storage before the inode's committed length advances.
 // A single xattr follows the data across rename. Never infer a boundary by
 // scanning a possibly torn or reordered append for plausible records.
@@ -58,6 +59,7 @@ fn decode(data: &[u8; SIZE], length: usize) -> Option<usize>
 }
 
 // Set before sync_all on a new inode, never on a live log before fdatasync.
+#[unconfined]
 pub fn stamp(file: &File, end: usize) -> io::Result<()> {
     if end < HEADER || end > LIMIT { return Err(invalid()); }
     let data = encode(end);
@@ -67,6 +69,7 @@ pub fn stamp(file: &File, end: usize) -> io::Result<()> {
     Ok(())
 }
 
+#[unconfined]
 pub fn read(file: &File, length: usize) -> io::Result<usize> {
     let mut data = [0u8; SIZE];
     if linux::fgetxattr(file.as_raw_fd() as u32, NAME, &mut data) != SIZE as isize {
@@ -86,6 +89,7 @@ pub(crate) fn publish(fd: u32, batch: &[u8], mark: &[u8; SIZE]) -> bool
     linux::fsync(fd) == 0
 }
 
+#[unconfined]
 pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8],
     replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
     requires { length replies.now ≤ length results.old }
@@ -102,6 +106,7 @@ pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8],
 // Never try to cure a writeback failure by syncing an old inode through a
 // new descriptor. Copy only the independently validated prefix, then sync
 // and replace. This keeps all old offsets, including voter snapshot metadata.
+#[unconfined]
 pub fn renew(dir: &Directory, old: &mut File, prefix: usize, end: usize,
     stage: &str, target: &str) -> io::Result<File> {
     let mut next = dir.open(stage, true)?;

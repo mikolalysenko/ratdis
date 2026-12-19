@@ -29,6 +29,9 @@ BUGS = [
     ("journal-seal", "let header_crc = crc(&head[..24]);", "let header_crc = crc(&head[..20]);"),
     ("journal-decode", "    Some(Record { cell, deadline, k, v, checksum })", "    None"),
     ("journal-decode", "let k = read_u16(head, 16)", "let k = read_u16(head, 18)"),
+    ("journal-restore", "*floor = deadline;", "*floor = deadline - 1;"),
+    ("journal-replay-io", "    Some(floor)\n}", "    Some(0)\n}"),
+    ("journal-inspect", "if size > bytes.len()", "if size >= bytes.len()"),
     ("journal-crc", "^ 0x82f63b78;", "^ 0x82f63b79;"),
     ("consensus-majority", "(b && c)", "(b || c)"),
     ("consensus-grant", "next > promised", "next >= promised"),
@@ -53,7 +56,7 @@ BUGS = [
     ("policy-probe", "i < WAYS {", "i <= WAYS {"),
     ("policy-deadline", "delta = amount * 1000;", "delta = amount * 100;"),
     ("policy-install", "e.value.extend_from_slice(value);", "e.value.extend_from_slice(key);"),
-    ("policy-erase", "entries[i].deadline = 0;", "entries[i].deadline = 1;"),
+    ("policy-erase", "Vec::new(), deadline: 0 };", "Vec::new(), deadline: 1 };"),
 ]
 
 

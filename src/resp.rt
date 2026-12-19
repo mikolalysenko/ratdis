@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 // RESP2 requests are arrays of bulk strings. A frame borrows its input until
 // dispatch finishes, so pipelining does not allocate one object per argument.
 pub const INPUT: usize = 8192;

@@ -3,9 +3,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.crate.given use
     cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-expiration-given,
-    delivery-send-io-given, journal-crc-given, policy-probe-given, policy-valid_bucket-given, resp-number-given, resp-parse-given
+    delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Rattle.ratdis.specs use Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor
 from RattleGenerated.Prelude use
     Some, true, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
@@ -118,4 +118,29 @@ journal-crc = record {
     × (now.state ≡ bits32
         (bit_xor (crc_state now.bytes.now now.i) (get_or now.bytes.now now.i 0)) now.bit);
   loop-bit-measure = λ now. 8 - now.bit;
+}
+
+abbrev pub journal-window {𝓁} : journal-window-given {𝓁, _}
+journal-window = record {
+  loop-x = λ now.
+    (now.pos ≤ length now.bytes.now)
+    × Run now.at (start now.args.cache.old.buckets now.args.floor.old)
+        (take now.pos now.bytes.now) (start now.cache.old.buckets now.floor.old);
+  loop-x-measure = λ now. length now.bytes - now.pos;
+}
+
+abbrev pub journal-replay-io {𝓁} : journal-replay-io-given {𝓁, _}
+journal-replay-io = record {
+  loop-at = λ now.
+    (16 ≤ now.at) × (now.at ≤ now.end) × (length now.scratch.old ≡ 65536)
+    × Loaded now.fd now.base (length now.io.old) now.at now.args.cache.old.buckets
+        (start now.cache.old.buckets now.floor) now.io.now
+    × (now.at < now.end → 16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at)
+    × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900);
+}
+
+abbrev pub journal-replay {𝓁} : journal-replay-given {𝓁, _}
+journal-replay = record {
+  loop-at = λ now.
+    (16 ≤ now.at) × (now.at ≤ now.end) × (length now.scratch.old ≡ 65536);
 }

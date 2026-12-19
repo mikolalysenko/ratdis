@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 use crate::cache::{self, Cache, MAX_KEY, MAX_VALUE, WAYS};
 use crate::cluster::Topology;
 use crate::journal::Journal;
