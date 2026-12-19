@@ -5,7 +5,7 @@ use crate::policy::{self, Extent};
 use crate::storage::Directory;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
+use crate::frontier;
 
 pub const LIMIT: usize = 1 << 30;
 pub const HEADER: usize = 16;
@@ -137,7 +137,8 @@ pub fn signature(count: u8, owner: u8) -> [u8; HEADER] {
 }
 
 impl Journal {
-    pub fn open(dir: Directory, init: bool, offline: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize, clock: &crate::net::Clock) -> io::Result<Self> {
+    pub fn open(dir: Directory, init: bool, offline: bool, recover: bool, cache: &mut Cache, count: u8, owner: u8, compact: usize, clock: &crate::net::Clock) -> io::Result<Self> {
+        dir.check_failure(recover)?;
         if init && dir.exists("ratdis.wal.next")? { return Err(invalid()); }
         let mut file = dir.open("ratdis.wal", init)?;
         let meta = file.metadata()?;
@@ -150,19 +151,22 @@ impl Journal {
         if init {
             file.write_all(&tag)?;
             end = HEADER;
-        } else {
-            end = validate(&mut file, cache, length, count, owner, clock)?;
-            if end < length {
-                if offline { return Err(io::Error::new(ErrorKind::InvalidData, "incomplete journal tail")); }
-                let _ = writeln!(io::stderr(), "ratdis: discarding incomplete journal tail at byte {end}");
-                file.set_len(end as u64)?;
-            }
-        }
-        // Also promote any complete but unacknowledged suffix to durable state.
-        if init || !offline {
+            frontier::stamp(&file, end)?;
             file.sync_all()?;
             dir.sync()?;
+        } else {
+            end = frontier::read(&file, length)?;
+            if validate(&mut file, cache, end, count, owner, clock)? != end { return Err(invalid()); }
+            if end < length {
+                if offline && !recover { return Err(io::Error::new(ErrorKind::InvalidData, "uncommitted journal tail")); }
+                let _ = writeln!(io::stderr(), "ratdis: discarding uncommitted journal tail at byte {end}");
+            }
+        }
+        // Rewrite only the validated, committed prefix.
+        if !init && (!offline || recover) {
             dir.discard("ratdis.wal.next", &tag)?;
+            file = frontier::renew(&dir, &mut file, 0, end, "ratdis.wal.next", "ratdis.wal")?;
+            if recover { dir.clear_failure()?; }
         }
         Ok(Self { file, synced: end, pending: Vec::new(), dir, tag,
             compact, threshold: compact, compactions: 0, leader: None })
@@ -272,6 +276,7 @@ impl Journal {
             if self.pending.len() >= 65536 { self.drain_to(&mut next)?; }
         }
         self.drain_to(&mut next)?;
+        if self.leader.is_none() { frontier::stamp(&next, self.synced)?; }
         self.dir.replace(&next, stage, active)?;
         self.file = next;
         if let Some(leader) = &mut self.leader {
@@ -299,8 +304,8 @@ impl Journal {
             // matching majority, even when the pending batch is empty.
             self.file.write_all(&self.pending)?;
             leader.barrier(&mut self.file, self.synced, &self.pending)?;
-        } else if !self.pending.is_empty() && !policy::persist(self.file.as_raw_fd() as u32, &self.pending) {
-            return Err(io::Error::new(ErrorKind::Other, "journal append or fdatasync failed"));
+        } else if !self.pending.is_empty() {
+            frontier::append(&self.dir, &self.file, self.synced + self.pending.len(), &self.pending)?;
         }
         self.synced += self.pending.len();
         self.pending.clear();

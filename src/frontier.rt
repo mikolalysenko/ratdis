@@ -1,0 +1,109 @@
+// Data reaches stable storage before the inode's committed length advances.
+// A single xattr follows the data across rename. Never infer a boundary by
+// scanning a possibly torn or reordered append for plausible records.
+use crate::journal::{self, HEADER, LIMIT};
+use crate::storage::Directory;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
+use std::os::linux;
+
+ghost { from native.List use take };
+const NAME: &[u8] = b"user.ratdis.frontier\0";
+const SIZE: usize = 16;
+
+fn invalid() -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, "invalid or missing committed journal boundary")
+}
+
+#[total]
+fn encode(end: usize) -> [u8; SIZE]
+    ensures magic { take 8 result ≡ [ 82, 68, 69, 78, 68, 48, 48, 49 ] }
+    ensures offset { end ≤ 1073741824 → specs.Word result 8 4 end }
+    ensures crc { specs.Word result 12 4 (specs.crc32c (take 12 result)) }
+{
+    let mut data = [0u8; SIZE];
+    data[..8].copy_from_slice(b"RDEND001");
+    data[8..12].copy_from_slice(&(end as u32).to_le_bytes());
+    let sum = journal::crc(&data[..12]);
+    data[12..16].copy_from_slice(&sum.to_le_bytes());
+    data
+}
+
+#[total]
+fn decode(data: &[u8; SIZE], length: usize) -> Option<usize>
+    ensures {
+        elim result [
+            Some end ↦ (16 ≤ end) × (end ≤ length) × (length ≤ 1073741824)
+                × (take 8 data.now ≡ [ 82, 68, 69, 78, 68, 48, 48, 49 ])
+                × specs.Word data.now 8 4 end
+                × specs.Word data.now 12 4 (specs.crc32c (take 12 data.now))
+          | None ↦ ⊤
+        ]
+    }
+{
+    let end = journal::read_u32(data, 8) as usize;
+    if end < HEADER || end > length || length > LIMIT ||
+        journal::read_u64(data, 0) != 3544385976669652050 || journal::read_u32(data, 12) != journal::crc(&data[..12]) {
+        return None;
+    }
+    Some(end)
+}
+
+// Set before sync_all on a new inode, never on a live log before fdatasync.
+pub fn stamp(file: &File, end: usize) -> io::Result<()> {
+    if end < HEADER || end > LIMIT { return Err(invalid()); }
+    let data = encode(end);
+    if linux::fsetxattr(file.as_raw_fd() as u32, NAME, Some(&data), SIZE, 0) != 0 {
+        return Err(io::Error::new(ErrorKind::Other, "journal requires writable user xattrs"));
+    }
+    Ok(())
+}
+
+pub fn read(file: &File, length: usize) -> io::Result<usize> {
+    let mut data = [0u8; SIZE];
+    if linux::fgetxattr(file.as_raw_fd() as u32, NAME, &mut data) != SIZE as isize {
+        return Err(invalid());
+    }
+    decode(&data, length).ok_or(invalid())
+}
+
+#[never_panics]
+#[unconfined]
+fn publish(fd: u32, batch: &[u8], mark: &[u8; SIZE]) -> bool
+    always io { specs.Own (specs.Publishing fd batch.now mark.now io.old) io.log }
+    ensures io { specs.Published fd batch.now mark.now io.old io.new result }
+{
+    if !crate::policy::persist(fd, batch) { return false; }
+    if linux::fsetxattr(fd, NAME, Some(mark), SIZE, 0) != 0 { return false; }
+    linux::fsync(fd) == 0
+}
+
+pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8]) -> io::Result<()> {
+    if end > LIMIT || end < HEADER || end - HEADER < batch.len() { return Err(invalid()); }
+    if !publish(file.as_raw_fd() as u32, batch, &encode(end)) {
+        dir.quarantine();
+        return Err(io::Error::new(ErrorKind::Other, "journal append or sync failed, check storage before --recover"));
+    }
+    Ok(())
+}
+
+// Never try to cure a writeback failure by syncing an old inode through a
+// new descriptor. Copy only the independently validated prefix, then sync
+// and replace. This keeps all old offsets, including voter snapshot metadata.
+pub fn renew(dir: &Directory, old: &mut File, prefix: usize, end: usize,
+    stage: &str, target: &str) -> io::Result<File> {
+    let mut next = dir.open(stage, true)?;
+    old.seek(SeekFrom::Start(0))?;
+    let mut left = prefix + end;
+    let mut buffer = vec![0u8; 65536];
+    while left > 0 {
+        let n = left.min(buffer.len());
+        old.read_exact(&mut buffer[..n])?;
+        next.write_all(&buffer[..n])?;
+        left -= n;
+    }
+    stamp(&next, end)?;
+    dir.replace(&next, stage, target)?;
+    Ok(next)
+}

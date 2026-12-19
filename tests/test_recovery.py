@@ -1,4 +1,5 @@
 """Regression tests for the recovered bucket preconditions."""
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -6,7 +7,7 @@ import time
 import unittest
 
 from test_cache import bucket, colliders
-from test_journal import crc32c
+from test_journal import FRONTIER, boundary, crc32c
 from test_release import cli
 from wire import Client, server
 
@@ -35,6 +36,7 @@ class RecoveredMap(unittest.TestCase):
         for suffix in (b"", b"cut"):
             data = tag + first + second + suffix
             self.log.write_bytes(data)
+            os.setxattr(self.log, FRONTIER, boundary(len(tag + first + second)))
             for extra in (["--check"], []):
                 result = cli(*self.args, *extra)
                 self.assertGreater(result.returncode, 0)
@@ -46,6 +48,7 @@ class RecoveredMap(unittest.TestCase):
         key = b"old"
         old = encode(len(tag), 0, key, b"obsolete", 1)
         self.log.write_bytes(tag + old + encode(len(tag + old), 1, key, b"current"))
+        os.setxattr(self.log, FRONTIER, boundary(self.log.stat().st_size))
         with server(*self.args) as (port, _), Client(port) as c:
             self.assertEqual(c.pipeline([("GET", key), ("DEL", key), ("GET", key)]),
                              [b"current", 1, None])
@@ -64,6 +67,7 @@ class RecoveredMap(unittest.TestCase):
         # Even if a future boot saw an earlier time, the old copy has been
         # overwritten in its original cell. There is no later copy to expose.
         self.assertEqual(self.log.read_bytes()[at:], encode(at, 0, key, b"current"))
+        os.setxattr(self.log, FRONTIER, boundary(self.log.stat().st_size))
         with server(*self.args) as (port, _), Client(port) as c:
             self.assertEqual(c.pipeline([("GET", key), ("DEL", key), ("GET", key)]),
                              [b"current", 1, None])

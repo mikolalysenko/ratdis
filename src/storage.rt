@@ -3,6 +3,8 @@
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::linux;
+use std::os::fd::AsRawFd;
+const FAILURE: &str = "ratdis.failed";
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 const NOFOLLOW: i32 = 0o400000;
@@ -31,8 +33,43 @@ impl Directory {
         let handle = OpenOptions::new().read(true).custom_flags(NOFOLLOW | DIRECTORY).open(path)?;
         let meta = handle.metadata()?;
         if !meta.is_dir() || !private(&meta) { return Err(denied()); }
+        let mut stat = [0u8; 120];
+        if linux::fstatfs(handle.as_raw_fd() as u32, &mut stat) != 0 {
+            return Err(ErrorKind::Other.into());
+        }
+        // Known network and userspace mounts cannot meet this storage contract.
+        let kind = crate::journal::read_u32(&stat, 0);
+        if matches!(kind, 0x6969 | 0x517b | 0xff534d42 | 0xfe534d42 | 0x65735546 | 0x01021997 | 0x00c36400) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "local filesystem required"));
+        }
         handle.try_lock()?;
         Ok(Self { handle, path: path.to_string() })
+    }
+
+    // A full or broken device may not accept even a zero-length marker.
+    // The committed prefix remains independent of this operator interlock.
+    pub fn quarantine(&self) {
+        if let Ok(marker) = self.open(FAILURE, true) {
+            let _ = marker.sync_all();
+            let _ = self.sync();
+        }
+    }
+
+    pub fn check_failure(&self, recover: bool) -> io::Result<()> {
+        if !recover && self.exists(FAILURE)? {
+            return Err(io::Error::new(ErrorKind::Other, "previous storage error, inspect device before --recover"));
+        }
+        Ok(())
+    }
+
+    pub fn clear_failure(&self) -> io::Result<()> {
+        if self.exists(FAILURE)? {
+            let marker = self.open(FAILURE, false)?;
+            if marker.metadata()?.len() != 0 { return Err(denied()); }
+            fs::remove_file(self.name(FAILURE).as_str())?;
+            self.sync()?;
+        }
+        Ok(())
     }
 
     fn name(&self, name: &str) -> String {

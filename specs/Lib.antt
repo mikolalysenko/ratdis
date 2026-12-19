@@ -42,6 +42,32 @@ Committed fd batch before after ok =
         × (w.call.result ≡ pos (length batch)) × (s : Sync fd mid after)
         × (((s.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((s.call.result ≢ pos 0) × (ok ≡ false))))
 
+-- A complete acknowledgment requires all four calls on the same descriptor.
+-- A failure can only stop at a prefix of that sequence.
+abbrev pub Mark : ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Mark fd mark = Appends (request "fsetxattr" [ fd, 1, 16, 0 ]
+    [ [ 117, 115, 101, 114, 46, 114, 97, 116, 100, 105, 115, 46, 102, 114, 111, 110, 116, 105, 101, 114, 0 ], mark ])
+
+abbrev pub Flush : ℕ → List Exchange → List Exchange → Type 0
+Flush fd = Appends (request "fsync" [ fd ] [])
+
+abbrev pub Publishing : ℕ → List ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Publishing fd batch mark before after =
+    Attempt fd batch before after ⊎
+    ((synced : List Exchange) × Committed fd batch before synced true
+        × (Mark fd mark synced after ⊎
+            ((marked : List Exchange) × (m : Mark fd mark synced marked)
+                × (m.call.result ≡ pos 0) × Flush fd marked after)))
+
+abbrev pub Published : ℕ → List ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
+Published fd batch mark before after ok =
+    (Committed fd batch before after false × (ok ≡ false)) ⊎
+    ((synced : List Exchange) × Committed fd batch before synced true
+        × (((m : Mark fd mark synced after) × (m.call.result ≢ pos 0) × (ok ≡ false)) ⊎
+            ((marked : List Exchange) × (m : Mark fd mark synced marked) × (m.call.result ≡ pos 0)
+                × (f : Flush fd marked after)
+                × (((f.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((f.call.result ≢ pos 0) × (ok ≡ false))))))
+
 -- Positional notation on the bytes in a decimal length field.
 abbrev pub decimal : List ℕ → ℕ → ℕ → ℕ
 decimal _ _ zero = 0

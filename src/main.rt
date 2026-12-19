@@ -5,6 +5,7 @@ mod cache;
 mod cluster;
 mod command;
 mod consensus;
+mod frontier;
 mod journal;
 mod net;
 mod policy;
@@ -17,14 +18,15 @@ mod voter;
 pub const VERSION: &str = "0.1.0";
 const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N]
               [--bind IP] [--advertise IP,IP,...]
-              [--dir DIRECTORY [--init | --init-only | --check] [--compact-at-mib N]]
+              [--dir DIRECTORY [--init | --init-only | --check | --recover] [--compact-at-mib N]]
               [--quorum GROUP IP:PORT IP:PORT IP:PORT [--standby]]
        ratdis --voter GROUP MEMBER OWNER COUNT --dir DIRECTORY --port PORT
-              [--bind IP] [--init | --init-only | --check]
+              [--bind IP] [--init | --init-only | --check | --recover]
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
 Use a private directory (0700). Initialize once. --check validates without repair.
+After resolving a storage error, --recover rewrites the validated prefix offline.
 Compact after 512 MiB by default. Set either limit to zero to disable it.";
 
 use std::io::{self, Write};
@@ -63,6 +65,7 @@ struct Options {
     directory: Option<String>,
     init: bool,
     offline: bool,
+    recover: bool,
     compact: usize,
     idle: u64,
     topology: cluster::Topology,
@@ -80,6 +83,7 @@ fn options() -> Option<Options> {
     let mut init = false;
     let mut cluster = None;
     let mut offline = false;
+    let mut recover = false;
     let mut compact = None;
     let mut idle = None;
     while let Some(arg) = args.next() {
@@ -89,8 +93,9 @@ fn options() -> Option<Options> {
             bind = Some(address(args.next()?.as_str())?);
         } else if arg == "--advertise" && advertise.is_none() {
             advertise = Some(args.next()?);
-        } else if (arg == "--init" || arg == "--init-only" || arg == "--check") && !init && !offline {
-            init = arg != "--check";
+        } else if (arg == "--init" || arg == "--init-only" || arg == "--check" || arg == "--recover") && !init && !offline {
+            init = arg == "--init" || arg == "--init-only";
+            recover = arg == "--recover";
             offline = arg != "--init";
         } else if arg == "--compact-at-mib" && compact.is_none() {
             let mib = natural(args.next()?)?.parse::<usize>().ok()?;
@@ -147,7 +152,7 @@ fn options() -> Option<Options> {
         for _ in 0..count { hosts.push("127.0.0.1".to_string()); }
     }
     let topology = cluster::Topology::new(port, base, count, &hosts)?;
-    Some(Options { port, bind, voter, group, standby, directory, init, topology, offline,
+    Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, recover,
         compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
 }
 
@@ -159,14 +164,14 @@ fn run() -> io::Result<()> {
             if first == "--help" { return writeln!(io::stdout(), "{USAGE}"); }
         }
     }
-    let Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, compact, idle }) = options() else {
+    let Some(Options { port, bind, voter, group, standby, directory, init, topology, offline, recover, compact, idle }) = options() else {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let clock = net::Clock::start()?;
     if let Some(id) = voter {
         let dir = directory.ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
-        return voter::run(storage::Directory::lock(dir.as_str())?, id, init, offline, clock, (bind, port));
+        return voter::run(storage::Directory::lock(dir.as_str())?, id, init, offline, recover, clock, (bind, port));
     }
     let mut cache = cache::Cache::new();
     let journal = match directory {
@@ -179,7 +184,7 @@ fn run() -> io::Result<()> {
             } else {
                 if state.exists("ratdis.promise")? || state.exists("ratdis.replica")? ||
                     state.exists("ratdis.mirror")? { return Err(replication::invalid()); }
-                journal::Journal::open(state, init, offline, &mut cache, topology.count,
+                journal::Journal::open(state, init, offline, recover, &mut cache, topology.count,
                     topology.owner, compact, &clock)?
             };
             if offline {

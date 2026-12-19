@@ -1,0 +1,28 @@
+# Storage and crash recovery
+
+Use a private 0700 directory on a local filesystem that supports user extended attributes, advisory locks, atomic rename, crash-atomic xattr updates and durable file and directory sync. Keep its ancestors stable and reserve enough space for two generations per process. The maximum logical journal length is 1 GiB. A voter adds a 60-byte header. Network and userspace mounts with known incompatible filesystem types are refused. The type check alone cannot establish persistence. A memory-backed mount is useful only for testing.
+
+## Commit order
+
+The standalone log and each voter's accepted log have a mandatory inode attribute named `user.ratdis.frontier`. Its 16 bytes contain `RDEND001`, a little-endian u32 **exclusive** journal end including the 16-byte signature, and a little-endian CRC32C of the first 12 bytes. The voter's 60-byte header is outside this offset. Read barriers leave it unchanged. Metadata follows the inode when a fresh snapshot replaces an old generation.
+
+For a nonempty batch, Ratdis performs the following in order.
+
+1. Append the entire batch to the same locked file. A short write fails the batch.
+2. Wait for `fdatasync` to succeed.
+3. Replace the committed length attribute in one call.
+4. Wait for `fsync` before allowing a vote or dependent client reply.
+
+The [IO contract](../specs/Lib.antt) of [publish](../src/frontier.rt) checks this trace on the descriptor and bytes supplied to it. A successful return requires all four successful calls. Encoding the end and validating its range and checksum are separate contracts. This is a proof of program actions. It assumes the filesystem, controller and drive actually honor the barriers. A power loss before step 3 leaves the old boundary. Once step 3 starts, recovery may see either boundary until step 4 finishes. All bytes referenced by either one have already passed the data barrier. A client losing its connection without receiving a reply must treat that operation as uncertain.
+
+See [Linux extended attributes](https://man7.org/linux/man-pages/man7/xattr.7.html) for atomic access and [fsync](https://man7.org/linux/man-pages/man2/fsync.2.html) for the separate directory requirement. Validate power-loss behavior on the actual storage stack before use.
+
+## Restart and operator actions
+
+* `--check` validates offline without changing files. It refuses any extra tail, missing metadata, failure marker, short committed prefix, invalid record or identity mismatch.
+* A normal restart refuses missing or corrupt committed data. It ignores arbitrary bytes **after** a valid committed end within the file cap, including a complete-looking record. Ratdis copies the validated prefix to a fresh private inode with a 64 KiB buffer, sets its boundary, syncs, renames and syncs the directory before serving. Offsets and voter positions survive. Remember the additional space and restart time.
+* An append, sync or boundary failure stops that process and attempts to create and sync an empty `ratdis.failed` interlock. A damaged device may refuse even that. The independently recorded boundary is required in both cases. A fresh descriptor can miss an earlier writeback error, as described by [Rebello et al.](https://www.usenix.org/conference/atc20/presentation/rebello). Startup never promotes unmarked bytes by syncing the old file.
+* When the interlock is present, disable restarts. Preserve the data, diagnose the device and confirm the filesystem is healthy. For a standalone journal run `ratdis --dir DIR --recover` offline, then `ratdis --dir DIR --check`. For a voter supply its original voter identity and port to both commands. Recovery only clears the interlock after successfully replacing the validated generation. A missing or invalid committed prefix requires recovery from an authoritative source. Never reinitialize an existing member as a shortcut.
+* A backup must preserve the extended attribute with the same inode contents and include the original voter promise where applicable. Stop the process for an offline copy. An older image of a voter must never rejoin an active group. CRC32C detects accidental corruption with limited coverage. It cannot establish freshness or protect against hostile storage.
+
+Development logs from before this format lack the boundary. An automatic conversion would guess which bytes were committed. Refill a new cache from the authoritative store, or export keys through the old server after validating that data independently. Missing metadata always fails closed.

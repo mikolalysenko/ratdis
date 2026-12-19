@@ -1,12 +1,13 @@
 import ctypes
 from dataclasses import replace
 from pathlib import Path
+import os
 import socket
 import subprocess
 import tempfile
 import unittest
 
-from test_journal import fail_sync
+from test_journal import FRONTIER, boundary, fail_sync
 from test_recovery import encode
 from test_release import fail_rename
 from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, wal
@@ -96,7 +97,8 @@ class StorageProtocol(unittest.TestCase):
         with self.v.running("--init"):
             self.install()
             self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
-        for cut in (1, 27, 28, len(self.value)-1):
+        for cut in (1, 27, 28, len(self.value)-1, len(self.value)):
+            os.setxattr(self.replica, FRONTIER, boundary(16))
             with self.replica.open("r+b") as f:
                 f.truncate(HEAD.size+16)
                 f.seek(0, 2)
@@ -105,6 +107,18 @@ class StorageProtocol(unittest.TestCase):
             with self.v.running():
                 self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.base))
                 self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
+
+    def test_acknowledged_append_cannot_be_truncated(self):
+        with self.v.running("--init"):
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
+        original = self.replica.read_bytes()
+        for n in [16, 17, self.full[-1]-1]:
+            self.replica.write_bytes(original[:HEAD.size+n])
+            self.check(False)
+            recovery = subprocess.run([*self.v.args(), "--recover"], capture_output=True, timeout=4)
+            self.assertGreater(recovery.returncode, 0, recovery)
+            self.assertEqual(self.replica.read_bytes(), original[:HEAD.size+n])
 
     def test_storage_failures_send_no_vote(self):
         try:
@@ -120,5 +134,8 @@ class StorageProtocol(unittest.TestCase):
             with self.assertRaises((EOFError, ConnectionError)):
                 self.v.ask(APPEND, 1, self.base, self.value)
             self.assertGreater(proc.wait(timeout=4), 0)
+        self.check(False)
+        result = subprocess.run([*self.v.args(), "--recover"], capture_output=True, timeout=4)
+        self.assertEqual(result.returncode, 0, result)
         with self.v.running():
-            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.full))
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.base))

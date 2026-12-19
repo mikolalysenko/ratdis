@@ -179,3 +179,9 @@ Implemented the [storage protocol](replication.md) and a separate test client. F
 ## 2026-12-19 · Owner elections and recovery
 
 Connected normal Redis commands to three durable voters. The owner fetches the maximum accepted parent from its grants, verifies and installs it on a majority, and only then starts service. Every ready group now has a quorum barrier in this profile. Authority never comes from the owner's working copy. The application theorem passed. Seven [new drills](../tests/test_quorum.py) passed on a development build, including a paused old owner, same-port standby takeover, no majority, mixed identities, follower catch-up, working-copy loss and a compacted generation beating a longer stale log. This is process-level evidence on isolated loopback.
+
+## 2026-12-19 · Acknowledged boundaries
+
+The first replicated CI run hit an ephemeral client port during 64-owner startup. The [rerun](https://github.com/mikolalysenko/ratdis/actions/runs/50417669682) passed the full owner/slot matrix after reserving listeners outside that range.
+
+Storage review found two holes. A failed data sync can leave clean cache pages visible to a new descriptor. A complete-length tail can have missing sectors. Added an [independently synced boundary and recovery interlock](storage.md) to both append paths. Reopen copies only validated committed bytes to a new inode. The new four-call trace proof and application theorem passed locally. All 59 development tests passed, covering failures before acknowledgement, operator recovery, corruption of each marker byte, short committed prefixes, zero-filled tails and voter truncation. This costs an extra sync per write group and requires xattr-aware storage and backups. Old development logs lack the marker and require a refill.

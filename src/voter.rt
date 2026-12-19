@@ -4,7 +4,7 @@ use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
 use crate::net::{self, Clock};
-use crate::policy;
+use crate::frontier;
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
 use std::fs::File;
@@ -49,6 +49,7 @@ fn create(dir: &Directory, id: Identity) -> io::Result<()> {
     let mut file = dir.open(DATA, true)?;
     file.write_all(&Message::new(rpc::SNAPSHOT, 0, rpc::empty()).encode(id))?;
     file.write_all(&journal::signature(id.count, id.owner))?;
+    frontier::stamp(&file, journal::HEADER)?;
     file.sync_all()?;
     dir.sync()?;
     let mut meta = dir.open(META, true)?;
@@ -58,10 +59,11 @@ fn create(dir: &Directory, id: Identity) -> io::Result<()> {
 }
 
 impl Voter {
-    fn open(dir: Directory, id: Identity, init: bool, offline: bool, clock: Clock) -> io::Result<Self> {
+    fn open(dir: Directory, id: Identity, init: bool, offline: bool, recover: bool, clock: Clock) -> io::Result<Self> {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.mirror")? {
             return Err(rpc::invalid());
         }
+        dir.check_failure(recover)?;
         if init { create(&dir, id)?; }
         let mut meta = dir.open(META, false)?;
         if meta.metadata()?.len() != rpc::HEADER as u64 { return Err(rpc::invalid()); }
@@ -77,18 +79,17 @@ impl Voter {
             return Err(rpc::invalid());
         }
         let length = len - rpc::HEADER;
-        let end = journal::validate(&mut file, &mut Cache::new(), length, id.count, id.owner, &clock)?;
-        // An incomplete append can be repaired only outside the installed
-        // snapshot. Never shorten a state acknowledged by the install step.
-        if end < point.bytes || (end < length && offline) { return Err(rpc::invalid()); }
-        if end < length { file.set_len((rpc::HEADER + end) as u64)?; }
+        let end = frontier::read(&file, length)?;
+        if end < point.bytes || (end < length && offline && !recover) ||
+            journal::validate(&mut file, &mut Cache::new(), end, id.count, id.owner, &clock)? != end {
+            return Err(rpc::invalid());
+        }
         point.bytes = end;
-        if !offline {
-            meta.sync_all()?;
-            file.sync_all()?;
-            dir.sync()?;
+        if !init && (!offline || recover) {
             dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;
             dir.discard(DATA_NEXT, &id.tag(rpc::SNAPSHOT))?;
+            file = frontier::renew(&dir, &mut file, rpc::HEADER, end, DATA_NEXT, DATA)?;
+            if recover { dir.clear_failure()?; }
         }
         Ok(Self { id, clock, dir, file, promise, point, contact: None,
             buffer: vec![0u8; rpc::MAX_BATCH] })
@@ -142,6 +143,7 @@ impl Voter {
         let end = journal::validate(&mut file, &mut Cache::new(), next.bytes,
             self.id.count, self.id.owner, &self.clock)?;
         if end != next.bytes { return Err(rpc::invalid()); }
+        frontier::stamp(&file, next.bytes)?;
         self.dir.replace(&file, DATA_NEXT, DATA)?;
         self.file = file;
         self.point = next;
@@ -158,9 +160,7 @@ impl Voter {
             !journal::intact(self.point.bytes, body, self.id.count, self.id.owner) {
             return Ok(false);
         }
-        if !policy::persist(self.file.as_raw_fd() as u32, body) {
-            return Err(io::Error::new(ErrorKind::Other, "replica append or fdatasync failed"));
-        }
+        frontier::append(&self.dir, &self.file, self.point.bytes + request.size, body)?;
         self.point.bytes += request.size;
         Ok(true)
     }
@@ -191,9 +191,9 @@ impl Voter {
     }
 }
 
-pub fn run(dir: Directory, id: Identity, init: bool, offline: bool, clock: Clock,
+pub fn run(dir: Directory, id: Identity, init: bool, offline: bool, recover: bool, clock: Clock,
     address: (std::net::Ipv4Addr, u16)) -> io::Result<()> {
-    let mut voter = Voter::open(dir, id, init, offline, clock)?;
+    let mut voter = Voter::open(dir, id, init, offline, recover, clock)?;
     if offline {
         let term = voter.promise;
         let bytes = voter.point.bytes;

@@ -24,6 +24,14 @@ def crc32c(data):
     return state ^ 0xffffffff
 
 
+FRONTIER = "user.ratdis.frontier"
+
+
+def boundary(end):
+    marker = b"RDEND001" + struct.pack("<I", end)
+    return marker + struct.pack("<I", crc32c(marker))
+
+
 def fail_syscall(name):
     # Applied only in this test's child before exec. All other calls retain
     # their normal behavior.
@@ -70,6 +78,15 @@ class Journal(unittest.TestCase):
         self.assertGreater(result.returncode, 0, result)
         self.assertTrue(result.stderr)
 
+    def recover(self):
+        self.refuse()
+        before = self.path.stat().st_ino
+        self.assertTrue(self.path.with_suffix(".failed").is_file())
+        result = subprocess.run([SERVER, *self.args, "--recover"], capture_output=True, timeout=4)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertFalse(self.path.with_suffix(".failed").exists())
+        self.assertNotEqual(self.path.stat().st_ino, before)
+
     def test_exact_record_format(self):
         self.assertEqual(crc32c(b"123456789"), 0xe3069283)
         key = b"k\0\r\n"
@@ -90,6 +107,7 @@ class Journal(unittest.TestCase):
                                len(value), crc32c(body))
             expected += head + struct.pack("<I", crc32c(head)) + body
         self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual(os.getxattr(self.path, FRONTIER), boundary(len(expected)))
 
     def test_crash_binary_overwrite_delete_and_deadline(self):
         with server(*self.create) as (port, proc), Client(port) as client:
@@ -135,15 +153,47 @@ class Journal(unittest.TestCase):
             self.assertEqual(client.command("SET", "k", "after"), b"OK")
         full = self.path.read_bytes()
         self.assertGreater(len(full), len(prev))
-        for size in range(len(prev), len(full)):
+        for size in range(len(prev), len(full) + 1):
             with self.subTest(size=size):
                 self.path.write_bytes(full[:size])
+                # Crash before the boundary update, even for a full-length write.
+                os.setxattr(self.path, FRONTIER, boundary(len(prev)))
                 with server(*self.args) as (port, _), Client(port) as client:
                     self.assertEqual(client.command("GET", "k"), b"before")
                     self.assertEqual(self.path.read_bytes(), prev)
                     self.assertEqual(client.command("SET", "k", "resumed"), b"OK")
         with server(*self.args) as (port, _), Client(port) as client:
             self.assertEqual(client.command("GET", "k"), b"resumed")
+
+    def test_full_zeroed_tail_and_acked_truncation(self):
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "k", "keep"), b"OK")
+        data = self.path.read_bytes()
+        for suffix in (bytes(8192), data[16:], bytes(512) + data[16:]):
+            self.path.write_bytes(data + suffix)
+            self.refuse("--check")
+            with server(*self.args) as (port, _), Client(port) as c:
+                self.assertEqual(c.command("GET", "k"), b"keep")
+                self.assertEqual(self.path.read_bytes(), data)
+        for n in range(16, len(data)):
+            self.path.write_bytes(data[:n])
+            self.refuse()
+            self.refuse("--recover")
+            self.assertEqual(self.path.read_bytes(), data[:n])
+
+    def test_missing_bad_and_misaligned_boundary(self):
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "k", "v"), b"OK")
+        size = self.path.stat().st_size
+        os.removexattr(self.path, FRONTIER)
+        self.refuse()
+        self.refuse("--recover")
+        good = boundary(size)
+        corrupt = [good[:i] + bytes([good[i] ^ 1]) + good[i+1:] for i in range(len(good))]
+        for broken in [*corrupt, boundary(0), boundary(size+1), boundary(size-1), good[:-1], good+b"x"]:
+            os.setxattr(self.path, FRONTIER, broken)
+            self.refuse()
+            self.refuse("--recover")
 
     def test_complete_corruption_fails_closed(self):
         with server(*self.create) as (port, _), Client(port) as client:
@@ -232,14 +282,16 @@ class Journal(unittest.TestCase):
             c.sock.sendall(frame("SET", "after", "uncertain") + frame("GET", "after"))
             self.assertEqual(c.file.read(1), b"")
             self.assertGreater(proc.wait(timeout=3), 0)
-        # The successful write is in the kernel cache. Reopening in the same
-        # boot shows how an unacknowledged record can nevertheless survive.
+        # The bytes are visible through the kernel cache but the committed
+        # boundary must not have advanced. An automatic restart is refused.
         data = self.path.read_bytes()
         self.assertTrue(data.startswith(old))
         self.assertEqual(len(data) - len(old), 28 + len("afteruncertain"))
+        self.assertEqual(os.getxattr(self.path, FRONTIER), boundary(len(old)))
+        self.recover()
+        self.assertEqual(self.path.read_bytes(), old)
         with server(*self.args) as (port, _), Client(port) as c:
-            self.assertEqual(c.pipeline([("GET", "before"), ("GET", "after")]),
-                             [b"stable", b"uncertain"])
+            self.assertEqual(c.pipeline([("GET", "before"), ("GET", "after")]), [b"stable", None])
 
     def test_joint_short_write_releases_no_replies(self):
         port = port_number()
@@ -262,6 +314,7 @@ class Journal(unittest.TestCase):
                     self.assertEqual(c.file.read(1), b"")
                 except ConnectionResetError:
                     pass  # kernel discarded unread input when the owner exited
+        self.recover()
         with server(*self.args) as (port, _), Client(port) as c:
             self.assertIsNone(c.command("GET", "shared"))
 
@@ -303,6 +356,7 @@ class Journal(unittest.TestCase):
             self.assertEqual(c.file.read(1), b"")
             self.assertGreater(proc.wait(timeout=3), 0)
         self.assertEqual(self.path.stat().st_size, 32)
+        self.recover()
         with server(*self.args) as (port, _), Client(port) as c:
             self.assertIsNone(c.command("GET", "k"))
             self.assertEqual(c.command("SET", "k", "new"), b"OK")
