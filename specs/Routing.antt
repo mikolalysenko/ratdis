@@ -9,13 +9,13 @@ from Rattle.core.specs.Numbers.Decimal use of_natural, digits_within
 from Rattle.core.specs.Lemmas.Numbers.Decimal use few_digits
 from Rattle.std.specs.System.Net use IsIpv4, ipv4_text
 from Rattle.std.specs.System.NetRanges use is_private, is_loopback
-from RattleGenerated.Prelude use Some
+from RattleGenerated.Prelude use Some, ⊤
 from native.List use get_or, get_elem?, length, replicate, length-append, length-replicate
 from native.Bool use ltb
 from std.Bool use Bool, true, false, cond, ◌||◌
 from std.Logic use ◌⊎◌, ◌≢◌, inl
 from std.List use List, [], ◌∷◌, ◌++◌
-from std.Path use ◌≡◌
+from std.Path use ◌≡◌, refl
 
 abbrev pub hex : ℕ → ℕ
 hex n = cond (ltb n 10) (48 + n) (87 + n)
@@ -23,9 +23,44 @@ hex n = cond (ltb n 10) (48 + n) (87 + n)
 abbrev pub node : ℕ → List ℕ
 node p = replicate 36 48 ++ [ hex (p / 4096 % 16), hex (p / 256 % 16), hex (p / 16 % 16), hex (p % 16) ]
 
+-- Four trailing hexadecimal digits distinguish every usable port.
+-- This also separates rows when the hosts all share an address.
+digit : (a b : ℕ) → a < 16 → b < 16 → hex a ≡ hex b → a ≡ b
+digit a b small fit same = grind only (small, fit, same)
+
+pub ports : (a b : ℕ) → a < 65536 → b < 65536 → node a ≡ node b → a ≡ b
+unfolding replicate
+ports a b small fit same =
+    let high = digit (a / 4096 % 16) (b / 4096 % 16) (omega) (omega) (grind only same) in
+    let mid = digit (a / 256 % 16) (b / 256 % 16) (omega) (omega) (grind only same) in
+    let low = digit (a / 16 % 16) (b / 16 % 16) (omega) (omega) (grind only same) in
+    let last = digit (a % 16) (b % 16) (omega) (omega) (grind only same) in
+    omega only (small, fit, high, mid, low, last)
+
 -- Canonical dotted decimal is both the input and the wire spelling.
 abbrev pub Advertised : List ℕ → ℕ → Type 0
 Advertised text ip = IsIpv4 text ip × ((is_loopback (inl ip) || is_private ip) ≡ true)
+
+-- Every host is either a checked --advertise item or the same checked
+-- loopback spelling supplied by default. These forms may share storage.
+abbrev pub Hosts : List (List ℕ) → Type 0
+Hosts [] = ⊤
+Hosts (x ∷ xs) = ((ip : ℕ) × Advertised x ip) × Hosts xs
+
+pub localhost : Advertised [ 49, 50, 55, 46, 48, 46, 48, 46, 49 ] 2130706433
+unfolding ipv4_text
+localhost = ((omega, refl), refl)
+
+pub host_added : (xs : List (List ℕ)) (name : List ℕ) → Hosts xs →
+    ((ip : ℕ) × Advertised name ip) → Hosts (xs ++ [ name ])
+host_added [] name _ valid_ip = (valid_ip, _)
+host_added (x ∷ xs) name previous valid_ip = (previous.0, host_added xs name previous.1 valid_ip)
+
+pub host_at : (xs : List (List ℕ)) (i : ℕ) → Hosts xs → i < length xs →
+    (ip : ℕ) × Advertised (get_or xs i []) ip
+host_at [] i _ impossible = absurd (omega only impossible)
+host_at (x ∷ xs) zero ok _ = ok.0
+host_at (x ∷ xs) (suc i) ok bound = host_at xs i ok.1 (omega only bound)
 
 abbrev pub endpoint : List ℕ → ℕ → List ℕ
 endpoint host port = [ 32 ] ++ host ++ [ 58 ] ++ of_natural port ++ [ 13, 10 ]
@@ -61,7 +96,7 @@ digits_size : (fuel n : ℕ) → length (digits_within fuel n) ≤ suc fuel
 digits_size zero n = omega
 digits_size (suc fuel) n = grind only (digits_size fuel (n / 10), length-append)
 
-five : (n : ℕ) → n < 65536 → length (of_natural n) ≤ 5
+pub five : (n : ℕ) → n < 65536 → length (of_natural n) ≤ 5
 five n small = grind only (few_digits 4 n (omega only small), digits_size 4 n)
 
 octet : (n : ℕ) → n < 256 → length (of_natural n) ≤ 3
@@ -106,6 +141,15 @@ discovery_bound base count hosts (suc i) good ports inside ips =
 
 abbrev pub Configured : cluster-Topology → Type 0
 Configured t = (valid t.count ≡ true) × (t.owner < t.count) × (length t.destinations ≡ t.count)
+
+-- One owner in a fixed deployment. The port determines its row. The
+-- entire table determines both discovery and every redirect destination.
+abbrev pub RouteTable : cluster-Topology → ℕ → ℕ → List (List ℕ) → Type 0
+RouteTable t port base hosts =
+    Configured t × (0 < base) × (base + t.count ≤ 65536)
+    × (base + t.owner ≡ port) × (length hosts ≡ t.count)
+    × Destinations t.destinations hosts base t.count
+    × (t.slots ≡ rows base t.count hosts t.count)
 
 abbrev pub Target : ℕ → List ℕ → ℕ → ℕ → Type 0
 Target count key slot i =

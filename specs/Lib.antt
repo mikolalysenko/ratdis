@@ -12,8 +12,9 @@ pub mod Multiplex
 pub from Multiplex use event, token_at, Tokens, Register, Registered, Poll, Polled
 pub mod Batch
 pub from Batch use Seen, flagged, Extended, Admitted, Exhausted
+pub mod Discovery
 pub mod Routing
-pub from Routing use Local, Moved, Configured, Advertised, Destinations, rows, row, endpoint, hex, node
+pub from Routing use Local, Moved, Configured, RouteTable, Hosts, Advertised, Destinations, rows, row, endpoint, hex, node
 pub mod Options
 pub from Options use plain_flags, set_token, scanned_options, set_tail, SetOptions
 pub mod Short
