@@ -11,6 +11,17 @@ from votes import wal
 from wire import Client, SERVER, frame, reply, server
 
 
+def slot_map(base, hosts):
+    count = len(hosts)
+    wire = bytearray(b"*%d\r\n" % count)
+    for i, host in enumerate(hosts):
+        lo = (i * 16384 + count - 1) // count
+        hi = ((i + 1) * 16384 + count - 1) // count - 1
+        wire.extend(b"*3\r\n:%d\r\n:%d\r\n*3\r\n$%d\r\n%s\r\n:%d\r\n$40\r\n%040x\r\n"
+                    % (lo, hi, len(host), host.encode(), base + i, base + i))
+    return wire
+
+
 def resident_kib(process):
     for line in Path(f"/proc/{process.pid}/status").read_text().splitlines():
         if line.startswith("VmRSS:"):
@@ -42,18 +53,32 @@ class Wide(unittest.TestCase):
                 with server(*opts, "--dir", directory, port=port), Client(port) as c:
                     self.assertEqual(c.command("GET", keys[-1]), b"wide")
 
+    def test_exact_output_boundary(self):
+        # A four-digit ECHO payload gives nine bytes of bulk framing.
+        # Check the switch from copied to shared bytes and the resumption
+        # of unread commands when the final byte lands exactly at 64 KiB.
+        base = free_range(1, minimum=10000)
+        wire = slot_map(base, ["127.0.0.1"] * 690)
+        with server("--cluster", str(base), "690", port=base), Client(base) as c:
+            for size in (65535, 65536, 65537):
+                body = b"x" * (size - len(wire) - 9)
+                prefix = b"$%d\r\n" % len(body) + body + b"\r\n"
+                self.assertEqual(len(prefix) + len(wire), size)
+                c.sock.sendall(frame("ECHO", body) + frame("CLUSTER", "SLOTS") + frame("PING"))
+                self.assertTrue(c.file.read(size) == prefix + wire, size)
+                self.assertEqual(reply(c.file), b"PONG")
+
     def test_many_hosts_and_pipeline(self):
         # Split the host list below Linux's single-argument byte limit.
-        port = free_range(1)
-        hosts = [f"127.100.{i // 256}.{i % 256}" for i in range(16384)]
+        port = free_range(1, minimum=10000)
+        # Exercise full 15-byte addresses with five-digit ports.
+        hosts = [f"127.100.{100 + i // 128}.{100 + i % 128}" for i in range(16384)]
         hosts[0] = "127.0.0.1"
         options = ["--cluster", str(port), "16384"]
         for start in range(0, len(hosts), 4096):
             options.extend(["--advertise", ",".join(hosts[start:start + 4096])])
-        wire = bytearray(b"*16384\r\n")
-        for i, host in enumerate(hosts):
-            wire.extend(b"*3\r\n:%d\r\n:%d\r\n*3\r\n$%d\r\n%s\r\n:%d\r\n$40\r\n%040x\r\n"
-                        % (i, i, len(host), host.encode(), port + i, port + i))
+        wire = slot_map(port, hosts)
+        self.assertLessEqual(len(wire), 8 + 101 * len(hosts))
         keys = slot_keys()
         with tempfile.TemporaryDirectory() as directory:
             with server(*options, "--dir", directory, "--init", port=port), Client(port) as c:

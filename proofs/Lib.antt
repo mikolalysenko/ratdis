@@ -1,6 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use net-queue-loop-i-preserved-goal
+from Rattle.ratdis.specs.Emit use Ticket, Queued
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Prim.Native.Nat use ◌*◌
+from RattleGenerated.Prelude use None, Some
 from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal
 from Rattle.ratdis.specs.Replica use Verified
 from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
@@ -975,3 +980,32 @@ startup-tag-io-returns known =
         call = got.0.call; is_call = grind only got.0.is_call; is_next = got.0.is_next
     }, λ ok. (count,
         grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))) }
+
+pub net-queue-loop-i-preserved {𝓁} : net-queue-loop-i-preserved-goal {𝓁}
+net-queue-loop-i-preserved known =
+    let a = known.args in
+    let cur = known.loop-i in
+    let next = known.after-match-ticket in
+    let first = take cur.count cur.replies in
+    let output = take next.count next.replies in
+    let reply = known.ticket.result in
+    let choice : Ticket a.peers.now a.slots.now (get_or a.events.now (cur.i * 12 + 4) 0)
+            (get_or a.actions.now cur.i 0) reply = grind (default_tactic) in
+    let exact : output ≡ elim reply [ None ↦ first | Some r ↦ first ++ [ r ] ] =
+        elim next.branch [
+            inl present ↦
+                let r = present.in-Some.field-0 in
+                let in_bounds = at_bound cur.replies cur.count present.element-replies.is in
+                let appended = take_next (set cur.replies cur.count r) cur.count
+                    (at_set_same cur.replies cur.count r in_bounds) in
+                grind only (present.in-Some.is, present.replies-is, present.count-is, present.count.is,
+                    appended, take-set_of_le)
+          | inr absent ↦ grind only (absent.in-None.is, absent.count-is, absent.replies-is)
+        ] in
+    let more : Queued a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i) output =
+        (first, cur.invariant.2, reply, choice, exact) in
+    let step : suc cur.i ≡ known.i.result = omega only known.i.is in
+    (grind only (cur.invariant.0, next.branch, known.i.is),
+        omega only (known.loop-i-test.is, known.i.is),
+        subst (λ i. Queued a.peers.now a.slots.now a.events.now a.actions.now i output)
+            step more)

@@ -133,7 +133,8 @@ impl Peer {
             result.now ≡ take (length result.now) (drop self.now.sent bytes)
         }
         ensures progress {
-            self.now.sent < length (specs.queue self.now.output slots.now self.now.shared) → 0 < length result.now
+            let end = length (specs.queue self.now.output slots.now self.now.shared) in
+            (self.now.sent < end → 0 < length result.now) × (0 < length result.now → self.now.sent < end)
         }
     {
         if self.sent < self.output.len() { return &self.output[self.sent..]; }
@@ -399,6 +400,53 @@ fn merge(events: &mut [u8; 12 * EVENTS], mut n: usize, extra: &[u8; 12 * EVENTS]
     n
 }
 
+#[total]
+fn ticket<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], token: usize, action: u8) -> Option<Reply<'a>>
+    ensures { specs.Ticket peers.now slots.now token action result }
+{
+    if token >= peers.len() || action != FLUSH { return None; }
+    let Some(peer) = &peers[token] else { return None; };
+    let part = peer.segment(slots);
+    if part.is_empty() { return None; }
+    Some(Reply { fd: peer.fd, bytes: part })
+}
+
+// Build the send vector on the stack without allocating or copying bodies.
+#[total]
+fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[u8; 12 * EVENTS], actions: &[u8; EVENTS],
+    n: usize, replies: &mut [Reply<'a>; EVENTS]) -> usize
+    requires bound { n ≤ 64 }
+    ensures bound { result ≤ n }
+    ensures chosen { specs.Queued peers.now slots.now events.now actions.now n (take result replies.new) }
+{
+    let mut count = 0;
+    let mut i = 0;
+    while i < n {
+        let token = events[i * 12 + 4] as usize;
+        if let Some(r) = ticket(peers, slots, token, actions[i]) {
+            replies[count] = r;
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+#[never_panics]
+#[unconfined]
+fn flush(journal: &mut Option<crate::journal::Journal>, peers: &[Option<Peer>], slots: &[u8],
+    events: &[u8; 12 * EVENTS], actions: &[u8; EVENTS], n: usize, results: &mut [isize; EVENTS]) -> bool
+    requires bound { n ≤ 64 }
+    requires space { elim journal.old [ Some j ↦ length j.pending ≤ 772636 | None ↦ ⊤ ] }
+    ensures ready { result ≡ true → specs.Settled journal.new }
+    always io { specs.Own (specs.Flushing journal.old peers.now slots.now events.now actions.now n io.old) io.log }
+    ensures io { specs.Flushed journal.old peers.now slots.now events.now actions.now n results.new io.old io.new result }
+{
+    let mut replies = [Reply { fd: 0, bytes: b"" }; EVENTS];
+    let count = queue(peers, slots, events, actions, n, &mut replies);
+    delivery::issue(journal, &replies[..count], results)
+}
+
 #[unconfined]
 pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) -> io::Result<()>
     requires configured { specs.Configured store.old.topology }
@@ -475,28 +523,11 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
         // The whole group runs serially. Release no reply, including a read
         // dependent on another peer's write, until the joint barrier succeeds.
         let mut results = [0isize; EVENTS];
-        {
-            let mut replies = [Reply { fd: 0, bytes: b"" }; EVENTS];
-            let mut count = 0;
-            for j in 0..n {
-                let token = events[j * 12 + 4] as usize;
-                if token < CLIENTS && actions[j] == FLUSH {
-                    if let Some(peer) = &peers[token] {
-                        replies[count] = Reply {
-                            fd: peer.fd,
-                            bytes: peer.segment(&store.topology.slots),
-                        };
-                        count += 1;
-                    }
-                }
-            }
-            if let Some(log) = &mut store.journal {
-                if !log.commit(&replies[..count], &mut results) { return Err(log.failed()); }
-                log.maintain();
-            } else {
-                delivery::volatile(&store.journal, &replies[..count], &mut results);
-            }
+        if !flush(&mut store.journal, &peers, &store.topology.slots, &events, &actions, n, &mut results) {
+            if let Some(log) = &store.journal { return Err(log.failed()); }
+            return Err(ErrorKind::Other.into());
         }
+        if let Some(log) = &mut store.journal { log.maintain(); }
         let mut result = 0;
         for j in 0..n {
             let token = events[j * 12 + 4] as usize;
