@@ -166,9 +166,18 @@ Replicated delivery requires a majority result even for a read. Local read-only 
 
 The [storage protocol](storage.md) uses a separate synced end on the inode. Under those assumptions the durable end identifies a complete sequence S. Bytes after that end are ignored even if they form complete records. A group that reached the new boundary before losing its reply can supersede an earlier write.
 
+### Connection allocation and reuse
+
+The [serving loop](../src/net.rt) carries [Inventory](../specs/Sweep.antt) at the outer wait and at every loop over events. Every vacant index has a free-stack entry. Each stack entry points to a vacant index and is its sole copy. This holds even when the kernel reports repeated or out-of-range tokens.
+
+* [Pool.initial and admitted](../specs/Pool.antt) establish the reversed free stack and account for each pop. A failed setup returns the same token. A successful setup consumes it, advances the ID once and starts with empty input, output, metadata and a fresh RESP2 session.
+* [Handles](../specs/Handles.antt) projects each slot to its descriptor or an empty entry. Reading requests, extending the group, issuing replies and advancing cursors preserve this entire list. Rearming can update only the interest mask of a retained peer. Removing a live peer pushes precisely its token.
+* [Sweep.exact and preserved](../specs/Sweep.antt) cover the entire array. The sweep visits each slot once in index order. It removes every idle peer, preserves each other slot and maintains the inventory.
+
+This proves the array and stack accounting. Interpreting descriptors as sockets still depends on the kernel, registration lifetime and exclusive ownership. The [full-connection test](../tests/full_connections.py) checks the external behavior with repeated reuse.
+
 ## Further proof work
 
-* Prove the sweep visits every expired peer and returns each released slot to the free list exactly once.
 * Extend the single-group result over repeated waits, admissions, descriptor reuse and disconnections.
 * Connect successful replay to file selection, compaction and the full restart path. Exercise real filesystem and device faults separately.
 * The [election model](../specs/Consensus.antt) assumes legal voter traces and state-preserving transfers. Link the network and storage implementation to those premises. Membership remains static until an offline rebuild.
