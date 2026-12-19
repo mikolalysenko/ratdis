@@ -13,14 +13,15 @@ BUGS = [
     ("journal-impl-Journal-observe", "self.floor = now;\n        true", "self.floor = now; self.fd ^= 1;\n        true"),
     ("journal-impl-Journal-open", "end = verified.end();", "end = length;"),
     ("journal-impl-Journal-open", "floor = verified.floor();", "floor = 0;"),
-    ("startup-open-io", "let end = frontier::inspect(fd, size)?;",
-     "if size < 16 || size > 1073741824 { return None; } let end = size;"),
+    ("startup-open-io", "scan(fd, cache, scratch, base, end, count, owner)?;",
+     "scan(fd, cache, scratch, base, size, count, owner)?;"),
     ("startup-open-io", "frontier::inspect(fd, size)", "frontier::inspect(fd ^ 1, size)"),
     ("startup-open-io", "    let floor = scan(fd, cache, scratch, base, end, count, owner)?;",
      "    if end == 16 { return None; }\n    let floor = scan(fd, cache, scratch, base, end, count, owner)?;"),
     ("startup-scan-io", "journal::replay(fd, cache, scratch, base, end,",
      "journal::replay(fd, cache, scratch, base, 16,"),
-    ("startup-scan-io", "if !tag(fd, base, count, owner) { return None; }", ""),
+    ("startup-scan-io", "if !tag(fd, base, count, owner) { return None; }",
+     "if !tag(fd, base, count, owner) { return Some(0); }"),
     ("startup-tag-io", "linux::pread64(fd, &mut bytes, base)", "linux::pread64(fd, &mut bytes, 0)"),
     ("startup-tag-io", "policy::same(&bytes, &journal::signature(count, owner))",
      "policy::same(&bytes, &journal::signature(count, owner)) && count < 16384"),
@@ -285,6 +286,7 @@ def proof_failure(package, function, output):
     for error in re.split(r"(?m)^error: ", text)[1:]:
         if not any(phrase in error for phrase in (
                 "`grind` found no proof", "the goal fails", "the two types differ",
+                "the two types first differ where", "computed as far as they go, the two types are",
                 "expected type `", "expected a proof of `")):
             continue
         position = re.search(r"--> (?:[^\n]*?/)?proofs/Lib\.antt:(\d+):\d+", error)
@@ -397,7 +399,7 @@ def bazel(package, function=None, *, focused=False):
         result = subprocess.run(["bazel", "run", "--color=no", "--jobs=2", *flags,
                                  target + ".dev", "--", "--only", prefix, "--no-callees"],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if result.returncode and f"error: `{function}` has goals" in result.stdout:
+        if result.returncode and proof_failure(package, function, result.stdout):
             return result
         print(f"checking {function} again with a full build", flush=True)
     return subprocess.run(["bazel", "build", "--color=no", "--jobs=2", *flags, target],
