@@ -26,3 +26,7 @@ See [Linux extended attributes](https://man7.org/linux/man-pages/man7/xattr.7.ht
 * A backup must preserve the extended attribute with the same inode contents and include the original voter promise where applicable. Stop the process for an offline copy. An older image of a voter must never rejoin an active group. CRC32C detects accidental corruption with limited coverage. It cannot establish freshness or protect against hostile storage.
 
 Development logs from before this format lack the boundary. An automatic conversion would guess which bytes were committed. Refill a new cache from the authoritative store, or export keys through the old server after validating that data independently. Missing metadata always fails closed.
+
+## Testing below the filesystem
+
+The [unprivileged virtual disk experiment](../tests/disk/) boots a new Linux kernel for each recovery. It fails a selected block write or a cache flush below ext4 and checks the wire response, server exit and recovered bytes. It also tests power cuts on each distinct persistent image during a successful write. Keep testing the actual deployment storage separately. Its writeback cache and power failure semantics can differ.
