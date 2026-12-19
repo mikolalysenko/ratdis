@@ -141,11 +141,12 @@ synchronized length and signature across a successful replay. `resumed`
 connects new publications to that same committed prefix under the
 new descriptor until the next journal replacement. Finally, `again`
 covers another stop after any number of commands and commits ending
-at a clean boundary. With a valid, replayable starting image, the
-whole published prefix remains replayable. On a bounded, healthy
-device with that prefix, matching header and frontier, the next startup
-reader must succeed and return the final table and clock floor. Bytes
-after that frontier may be arbitrary, including part of a later write.
+at a clean boundary. The initial replay and consistent reads establish
+that every record belongs to this owner. The extended prefix remains
+replayable for this owner. Given a bounded, healthy device with that
+prefix, matching header and frontier, the next startup reader must
+succeed and return the final table and clock floor. Bytes after that
+frontier may be arbitrary, including part of a later write.
 
 The replay premises include a sound source table, clean standalone
 journals, unchanged topology, a matching commit marker and header,
