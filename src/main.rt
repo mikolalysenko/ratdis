@@ -36,17 +36,18 @@ After resolving a storage error, --recover rewrites the validated prefix offline
 Compact after 512 MiB by default. Set either limit to zero to disable it.";
 
 use std::io::{self, Write};
-use std::process::ExitCode;
 use std::net::{Ipv4Addr, TcpListener};
 
 #[unconfined]
-fn main() -> ExitCode {
+fn main() -> u8
+    spec { λ run. limited_to (λ _. specs.service) this-clauses run }
+{
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             // A full filesystem may also prevent writing diagnostics.
             let _ = writeln!(io::stderr(), "ratdis: {e}");
-            ExitCode::FAILURE
+            1
         }
     }
 }

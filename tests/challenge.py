@@ -8,6 +8,10 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("main", "    match run() {", "    let _ = std::os::linux::getuid(); match run() {"),
+    ("net-impl-Peer-prepare", "if self.sent < self.output.len() { return FLUSH; }",
+     'let _ = linux::sendto(self.stream.as_raw_fd() as u32, b"+OK\\r\\n", 0x4000, None, 0); if self.sent < self.output.len() { return FLUSH; }'),
+    ("journal-impl-Journal-next_offset", "Some(self.synced + self.pending.len())", "Some(self.synced)"),
     ("cache-impl-Cache-new", "while i < BUCKETS {\n            buckets.push",
      "while i + 1 < BUCKETS {\n            buckets.push"),
     ("cache-bucket", "h ^ (h >> 32)", "h ^ (h >> 31)"),
@@ -111,6 +115,20 @@ def challenge(run, source, scratch):
                 print(result.stdout[-3000:])
                 raise SystemExit(f"missing rejection for {fn}: {wrong!r}")
             print(f"rejected {fn}: {wrong!r}", flush=True)
+
+        entry = package / "src" / "main.rt"
+        original = entry.read_text()
+        clause = "    spec { λ run. limited_to (λ _. specs.service) this-clauses run }"
+        if original.count(clause) != 1:
+            raise SystemExit("stale program guarantee control")
+        entry.write_text(original.replace(clause, ""))
+        result = run(package)
+        if (result.returncode == 0 or "Guarantee.antt" not in result.stdout
+                or "entry = refl" not in result.stdout or "main-guarantee" not in result.stdout):
+            print(result.stdout[-3000:])
+            raise SystemExit("missing rejection for unrestricted main")
+        print("rejected deletion of main effect contract", flush=True)
+        entry.write_text(original)
 
         model = package / "specs" / "Recovery.antt"
         original = model.read_text()

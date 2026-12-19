@@ -2,6 +2,14 @@
 
 These were [the original proof obligations](https://github.com/mikolalysenko/ratdis/blob/aa22c86/docs/properties.md). They have three kinds of evidence. **Checked** means a property in the optimized Rattle build or an AnTT theorem about an explicit model. **Derived** is a paper argument below, conditional on the code, input limits and scheduling assumptions. **Tested** means specific executions passed. The [design](design.md) defines the supported protocol and fault model.
 
+## Executable contract
+
+The [entry point](../src/main.rt) has an explicit effect bound. [Guarantee.antt](../proofs/Guarantee.antt) checks the actual `main-guarantee` from Rattle against [that bound](../specs/Service.antt). Dropping it fails the witness. The [table](../specs/Allows.antt) gives the allowed Linux calls by Rattle name, including specific socket options and ioctls. It allows runtime allocation operations, heap exhaustion, panics and indefinite execution. Runtime setup, exit and panic diagnostics have the compiler's own rules.
+
+The preparation of a peer can read, and the command and pipeline loops can allocate but make no Linux calls of their own. The reply writer is limited to sendto. Local publication can additionally write, sync data, set the boundary and sync metadata. The standard library has [six additional effect restrictions](../tools/signal-effects.sh) checked on the original signal and thread functions. These limits apply to the call graph, including destructors.
+
+The top-level limit permits any operands of an allowed call. It does not prescribe their order or prove end-to-end durability. The more detailed IO contracts on the publisher, replay loop and reply writer are separate. The outer scheduler still has to choose the correct socket and file descriptors. A negative control adds a forbidden send during preparation. Others add a syscall to main and remove the limit entirely.
+
 ## Evidence and gaps
 
 | ID | What is checked | Where the evidence stops |
@@ -79,7 +87,7 @@ Limits on logical bytes exclude allocation slack, descriptors, metadata, runtime
 
 ### From a file to a cache
 
-The Rattle replay path uses a plain Rattle crate root. This makes IO permissions explicit on the functions that perform it. This change confines the pure paths called by the proof. The entry point still delegates to unconfined setup and scheduling code.
+The Rattle replay path uses a plain Rattle crate root. This makes IO permissions explicit on the functions that perform it. This change confines the pure paths called by the proof. The entry point delegates to effect-limited setup and scheduling code.
 
 * The checked record reader succeeds exactly when `passes` is true and returns the decoded fields. Its bytes re-encode identically. The cell update succeeds exactly under `Enabled`. An accepted change performs the physical table operation or advances the clock. A rejected cell update leaves both unchanged.
 * [Transition.Run](../specs/Transition.antt) witnesses the complete list of legal mutations. Its stream is required to equal the exact input bytes. Its final image must equal the left fold of the physical transition over the initial buckets and clock. `readback` proves that for bytes emitted by a legal list, both the witness list and the resulting image agree with that list.
@@ -107,6 +115,6 @@ The [storage protocol](storage.md) uses a separate synced end on the inode. Unde
 ## Further proof work
 
 * Bound the time an incomplete frame can hold a connection, including irreparable prefixes that receive no further bytes.
-* Prove that the command dispatcher constructs the right action for each frame, then connect that path to socket publication.
+* Connect the checked dispatcher and pipeline history to socket publication.
 * Connect successful replay to file selection, compaction and the full restart path. Exercise real filesystem and device faults separately.
 * The [election model](../specs/Consensus.antt) assumes legal voter traces and state-preserving transfers. Link the network and storage implementation to those premises. Membership remains static until an offline rebuild.

@@ -309,7 +309,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                             if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
                                 && interest(ep, stream.as_raw_fd(), i, READ, true) {
                                 peers[i] = Some(Peer::new(stream, now, next_id));
-                                if next_id == i64::MAX as u64 { return Err(ErrorKind::Other.into()); }
+                                if next_id >= i64::MAX as u64 { return Err(ErrorKind::Other.into()); }
                                 next_id += 1;
                             }
                         }

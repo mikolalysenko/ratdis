@@ -1,0 +1,20 @@
+-- A change to the compiler's actual executable claim must change this
+-- witness. In particular a missing entry point limit is a proof failure.
+from RattleGenerated.Prelude use ThisTarget
+mod Guarantee ⦃this_target : ThisTarget⦄ where
+from Rattle.ratdis.contracts use main-guarantee
+from Rattle.ratdis.specs.Service use service
+from RattleGuarantees.Guarantee use AnyIo
+from std.Bool use true
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+pub entry {𝓁} : main-guarantee {𝓁} ≡ λ _. record {
+  always = AnyIo;
+  ensures = λ _ _. Unit {0};
+  may_panic = true;
+  total = none;
+  detaches = true;
+  limit = some (service {0});
+}
+entry = refl

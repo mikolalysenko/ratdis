@@ -1,5 +1,6 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
+mod Guarantee
 
 from Rattle.ratdis.specs.Dispatch use ascii
 from Rattle.ratdis.specs.Pipeline use Parsed, dispatch

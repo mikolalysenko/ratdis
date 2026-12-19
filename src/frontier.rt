@@ -109,6 +109,7 @@ pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8],
 #[unconfined]
 pub fn renew(dir: &Directory, old: &mut File, prefix: usize, end: usize,
     stage: &str, target: &str) -> io::Result<File> {
+    if prefix > crate::replication::HEADER || end < HEADER || end > LIMIT { return Err(invalid()); }
     let mut next = dir.open(stage, true)?;
     old.seek(SeekFrom::Start(0))?;
     let mut left = prefix + end;

@@ -269,3 +269,9 @@ Added bounded command discovery with real arity and key positions for GET, SET a
 The first program-wide system call limit was rejected, including on startup, signal descriptor access, waiting and implicit close. The pinned standard library has a checked IO log for signal delivery but lacks the separate effect limit used at an unconfined entry point.
 
 Added [six restrictions](../tools/signal-effects.sh) to the pinned standard library's effect table in the disposable builder. The script checks the file digest before and after. It changes no Rattle source code, compiler, logic, axiom or bootstrap artifact. Each restriction adds obligations to the standard library build. The contract compilation passed locally. The next check is the hosted proof of the library bodies, with a separate cache key.
+
+## 2026-12-19 · The executable's effect limit
+
+Gave main a Linux call limit and checked the exact `main-guarantee` in [a separate proof](../proofs/Guarantee.antt). The application checker rejected the first version. Besides signals, it exposed unchecked offset arithmetic and overly broad effects on destructors and helper calls. A total next-offset check now precedes writes. The proof of peer preparation excludes sending anything. An IO trace of the complete scheduler remains open.
+
+The application theorem passed against the updated library contracts. The checker rejected an extra getuid at main, sending an early OK during preparation and deleting the program limit. The development build passed 77 integration tests. The [preceding client checks](https://github.com/mikolalysenko/ratdis/actions/runs/50431413106) passed on the hosted checked executable.

@@ -90,7 +90,7 @@ impl Voter {
         let base = read_metadata(&mut file, id, rpc::SNAPSHOT)?;
         let mut point = base.point;
         let len = file.metadata()?.len() as usize;
-        if point.term > promise || base.promise != point.term ||
+        if point.term > promise || base.promise != point.term || point.bytes > journal::LIMIT ||
             len < rpc::HEADER + point.bytes || len > rpc::HEADER + journal::LIMIT {
             return Err(rpc::invalid());
         }

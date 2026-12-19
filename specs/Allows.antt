@@ -1,0 +1,41 @@
+-- Program-level Linux call surface. Names are Rattle's individual table
+-- rows, including the exact ioctl, fcntl and socket option variants.
+mod Allows {𝓁} where
+from Prim.Native.String use String
+from RattleDescriptions.Mode {𝓁} use Allowance, allocations
+from RattleGenerated.Prelude.Allowed {𝓁} use calls_named
+from std.List use List, [], ◌∷◌
+
+abbrev pub allowances : List (String × Allowance)
+allowances = [
+  ("", calls_named [ "read", "write", "close", "pread64", "readv", "writev", "lseek", "fstat", "statx", "lstat", "newfstatat", "openat", "flock", "fstatfs", "fdatasync", "fsync", "fgetxattr", "fsetxattr", "renameat2", "unlinkat", "getrandom", "getpid", "geteuid", "clock_gettime", "nanosleep", "signalfd4", "rt_sigprocmask_block", "epoll_create1", "epoll_ctl_add", "epoll_ctl_mod", "epoll_wait", "poll", "socket", "bind", "listen", "accept4", "ioctl_fionbio", "setsockopt_reuseaddr", "setsockopt_nodelay", "setsockopt_rcvtimeo", "setsockopt_sndtimeo", "getsockopt_error", "sendto", "connect" ]),
+  ("cache", allocations),
+  ("command", allocations),
+  ("command::Store::impl-Drop", calls_named [ "close" ]),
+  ("policy", allocations),
+  ("policy::persist", calls_named [ "write", "fdatasync" ]),
+  ("journal::impl-Journal::bytes", allocations),
+  ("journal::impl-Journal::space", allocations),
+  ("journal::impl-Journal::observe", allocations),
+  ("journal::impl-Journal::stage", allocations),
+  ("journal::impl-Journal::next_offset", allocations),
+  ("journal::Journal::impl-Drop", calls_named [ "close" ]),
+  ("storage::Directory::impl-Drop", calls_named [ "close" ]),
+  ("quorum::Owner::impl-Drop", calls_named [ "close" ]),
+  ("quorum::Link::impl-Drop", calls_named [ "close" ]),
+  ("net::transient", allocations),
+  ("net::impl-Peer::prepare", calls_named [ "read" ]),
+  ("net::impl-Peer::finish", allocations),
+  ("net::consume", allocations),
+  ("journal::crc", allocations),
+  ("delivery", calls_named [ "sendto" ]),
+  ("delivery::local", calls_named [ "write", "fdatasync", "fsetxattr", "fsync", "sendto" ]),
+  ("frontier::publish", calls_named [ "write", "fdatasync", "fsetxattr", "fsync" ]),
+  ("journal::seal", allocations),
+  ("kv", allocations),
+  ("client", allocations),
+  ("cluster", allocations),
+  ("consensus", allocations),
+  ("discovery", allocations),
+  ("resp", allocations)
+]

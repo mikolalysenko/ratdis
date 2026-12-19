@@ -407,9 +407,28 @@ impl Journal {
         let after = self.synced;
         // Leave room for at least half an interval of new mutations even
         // when a small configured interval fits less than the live set.
-        self.threshold = self.compact.max(after + self.compact / 2);
+        self.threshold = self.compact.max(after.saturating_add(self.compact / 2));
         let _ = writeln!(io::stderr(), "ratdis: compacted {before} bytes to {after}");
         Ok(())
+    }
+
+    #[total]
+    fn next_offset(&self) -> Option<usize>
+        ensures sound {
+            elim result [
+                Some end ↦ (16 ≤ self.now.synced) × (end ≤ 1073741824)
+                    × (end ≡ self.now.synced + length self.now.pending)
+              | None ↦ ⊤
+            ]
+        }
+        ensures complete {
+            16 ≤ self.now.synced → self.now.synced + length self.now.pending ≤ 1073741824 → result ≢ None
+        }
+    {
+        if self.synced < HEADER || self.synced > LIMIT || self.pending.len() > LIMIT - self.synced {
+            return None;
+        }
+        Some(self.synced + self.pending.len())
     }
 
     #[unconfined]
@@ -422,8 +441,9 @@ impl Journal {
             ]
         }
     {
+        let end = self.next_offset().ok_or(invalid())?;
         file.write_all(&self.pending)?;
-        self.synced += self.pending.len();
+        self.synced = end;
         self.pending.clear();
         Ok(())
     }
@@ -440,6 +460,7 @@ impl Journal {
             ]
         }
     {
+        let end = self.next_offset().ok_or(invalid())?;
         if let Some(leader) = &mut self.leader {
             // The local mirror is disposable. Every reply depends on a
             // matching majority, even when the pending batch is empty.
@@ -449,10 +470,10 @@ impl Journal {
         } else if self.pending.is_empty() {
             crate::delivery::readonly(&self.pending, replies, results);
         } else {
-            frontier::append(&self.dir, &self.file, self.synced + self.pending.len(),
+            frontier::append(&self.dir, &self.file, end,
                 &self.pending, replies, results)?;
         }
-        self.synced += self.pending.len();
+        self.synced = end;
         self.pending.clear();
         Ok(())
     }

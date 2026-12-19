@@ -1,0 +1,7 @@
+mod Service {𝓁} where
+from Rattle.ratdis.specs.Allows {𝓁} use allowances
+from RattleDescriptions.Mode {𝓁} use Allowance, Effects, keeping_to, no_effects, no_more
+from std.List use List, [], ◌∷◌
+
+abbrev pub service : Effects
+service = keeping_to (elim allowances [ [] ↦ no_more | (h ∷ _) ↦ h.1 ]) no_effects (Unit {𝓁})

@@ -61,7 +61,7 @@ For failover, follow [three-voter setup](docs/replication.md#starting-a-three-vo
 
 ## Evidence
 
-* The Rattle verdict gives the executable a memory-safety guarantee within the compiler's threat model. The entry point still permits unrestricted IO.
+* The executable contract covers memory safety and [permitted system calls](specs/Allows.antt) under Rattle's threat model. A [separate witness](proofs/Guarantee.antt) checks the entry-point guarantee. The contract still allows panics, blocking and allocation failure.
 * [Checked functions and theorems](docs/properties.md) cover request completeness, bounded lookup, single-key operations, expiry, exact journal staging, replay from positional reads, publication barriers and routing. The quorum theorem assumes legal voter transitions and state-preserving transfers. End-to-end service correctness is still open.
 * [4,096 fault rounds](https://github.com/mikolalysenko/ratdis/actions/runs/50419600124) at `21d385f` checked 12,288 register histories with process loss, delayed votes, partitions and uncertain writes.
 * The [build diary](docs/log.md) records the design, benchmark target set before implementation, failures and fixes.
