@@ -66,5 +66,9 @@ pub from Rattle.std.specs.System.Io use Own
 pub mod Release
 pub from Release use Write, Sync, Attempt, Committed, Mark, Flush, Publishing, Published, Sent, Receipts, Sending,
     Releasing, Released, Marking, Marked, Appending, Appended, Renewing, Renewed, Quorum, Awaiting, Barrier
+pub mod Promise
+pub from Promise use Saving, SavedTerm, Granting, Granted
+pub mod Vote
+pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
 pub mod Commit
 pub from Commit use Mirrored, Deciding, Decided

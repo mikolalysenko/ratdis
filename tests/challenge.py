@@ -8,6 +8,17 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("voter-impl-Voter-append-io", "vote::record(peer, file, self.id, next, body)", "vote::SENT"),
+    ("voter-impl-Voter-append-io", "rpc::pull(peer, body)", "rpc::pull(peer ^ 1, body)"),
+    ("voter-impl-Voter-append-io", "journal::crc(body) != request.checksum", "false"),
+    ("voter-impl-Voter-append", "if answer != vote::FAILED", "if answer == vote::SENT"),
+    ("voter-impl-Voter-prepare-io", "if !vote::save(dir, file, self.id, next) { return vote::FAILED; }", ""),
+    ("voter-impl-Voter-prepare", "self.promise = next;", ""),
+    ("vote-save-io", "std::os::linux::write(file, &packet)", "std::os::linux::write(dir, &packet)"),
+    ("vote-save-io", 'b"ratdis.promise\\0"', 'b"ratdis.promisE\\0"'),
+    ("vote-reply-io", "Message::new(rpc::OK,", "Message::new(rpc::REFUSED,"),
+    ("vote-record-io", "if !body.is_empty() && !frontier::record(file, point.bytes, body)", "if false"),
+    ("frontier-record-io", "publish(fd, batch, &encode(end))", "publish(fd ^ 1, batch, &encode(end))"),
     ("journal-impl-Journal-copy_batch-io", "std::os::linux::write(fd, batch)",
      "std::os::linux::write(fd ^ 1, batch)"),
     ("journal-impl-Journal-commit-io", "if self.leader.is_some() && !Self::copy_batch(self.fd, &self.pending)", "if false"),

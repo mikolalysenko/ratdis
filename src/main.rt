@@ -19,6 +19,7 @@ mod replicate;
 mod replication;
 mod resp;
 mod storage;
+mod vote;
 mod voter;
 
 pub const VERSION: &str = "0.1.0";

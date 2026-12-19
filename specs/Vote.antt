@@ -1,0 +1,101 @@
+-- A storage voter accepts an APPEND at one exact predecessor. It must
+-- write the whole payload and publish the new boundary before sending OK.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position, voter-Voter
+from Rattle.ratdis.specs.Transfer use Push, Pull, Pushed, Pulled
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.ratdis.specs.Release use Publishing, Published
+from Rattle.ratdis.specs.Boundary use Marker
+from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.ratdis.specs.Replica use Verified
+from Rattle.ratdis.specs.Transition use start
+from Rattle.ratdis.specs.Election use position
+from Rattle.ratdis.specs.Consensus use step, Cell
+from Rattle.std.specs.System.Io use Exchange
+from native.List use length, take
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, inr, inl
+
+abbrev pub receipt : replication-Identity → ℕ → consensus-Position → List ℕ
+receipt id promise point = packet id record {
+    op = 6; promise = promise; point = point; size = 0; checksum = 0
+}
+
+abbrev pub Storing : ℕ → ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Storing fd end batch before log =
+    (mark : List ℕ) × Marker end mark × Publishing fd batch mark before log
+
+abbrev pub Stamped : ℕ → ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
+Stamped fd end batch before after ok =
+    (mark : List ℕ) × Marker end mark × Published fd batch mark before after ok
+
+abbrev pub OnDisk : ℕ → ℕ → List ℕ → List Exchange → List Exchange → Type 0
+OnDisk file end body before after =
+    ((length body ≡ 0) × (before ≡ after))
+    ⊎ ((0 < length body) × Stamped file end body before after true)
+
+abbrev pub Recording : ℕ → ℕ → replication-Identity → consensus-Position → List ℕ →
+    List Exchange → List Exchange → Type 0
+Recording peer file id p body before log =
+    Storing file p.bytes body before log
+    ⊎ ((ready : List Exchange) × OnDisk file p.bytes body before ready
+        × Push peer (receipt id p.term p) ready log)
+
+abbrev pub Replied : ℕ → List ℕ → List Exchange → List Exchange → ℕ → Type 0
+Replied peer bytes before after status =
+    ((status ≡ 3) × Pushed peer bytes before after false)
+    ⊎ ((status ≡ 4) × Pushed peer bytes before after true)
+
+abbrev pub StoredVote : ℕ → ℕ → replication-Identity → consensus-Position → List ℕ →
+    List Exchange → List Exchange → ℕ → Type 0
+StoredVote peer file id p body before after status =
+    ((status ≡ 2) × (0 < length body) × Stamped file p.bytes body before after false)
+    ⊎ ((ready : List Exchange) × OnDisk file p.bytes body before ready
+        × Replied peer (receipt id p.term p) ready after status)
+
+abbrev pub Permitted : voter-Voter → replication-Message → Type 0
+Permitted v m =
+    (m.op ≡ 5) × (m.promise ≡ v.promise) × (0 < v.promise)
+    × (v.point.term ≡ v.promise) × (m.point ≡ v.point)
+    × (16 ≤ v.point.bytes) × (m.size ≤ 1048576) × (v.point.bytes + m.size ≤ 1073741824)
+
+abbrev pub destination : voter-Voter → replication-Message → consensus-Position
+destination v m = record {
+    term = v.promise; generation = v.point.generation; bytes = v.point.bytes + m.size
+}
+
+abbrev pub Payload : ℕ → replication-Message → List ℕ → List Exchange → List Exchange → Type 0
+Payload peer m body before ready =
+    (length body ≡ m.size) × (crc32c body ≡ m.checksum)
+    × (((m.size ≡ 0) × (before ≡ ready)) ⊎ Pulled peer m.size body before ready true)
+
+abbrev pub Accepting : ℕ → ℕ → voter-Voter → replication-Message →
+    List Exchange → List Exchange → Type 0
+Accepting peer file v m before log =
+    Pull peer m.size before log
+    ⊎ (Permitted v m × (body : List ℕ) × (ready : List Exchange)
+        × Payload peer m body before ready
+        × Recording peer file v.id (destination v m) body ready log)
+
+abbrev pub Accepted : ℕ → ℕ → voter-Voter → voter-Voter → replication-Message →
+    List Exchange → List Exchange → ℕ → Type 0
+Accepted peer file v w m before after status =
+    (((status ≡ 0) ⊎ (status ≡ 1)) × ((before ≡ after) ⊎ Pull peer m.size before after))
+    ⊎ (Permitted v m × (body : List ℕ) × (ready : List Exchange)
+        × Payload peer m body before ready
+        × Verified v.id.count v.id.owner v.point.bytes (start v.cache.buckets v.floor)
+            body (start w.cache.buckets w.floor)
+        × StoredVote peer file v.id (destination v m) body ready after status)
+
+-- Candidate identity is the single writer selected for this promise.
+-- Appending never changes it. A zero-byte read can stutter.
+abbrev pub state : voter-Voter → ℕ → Cell
+state v leader = record { promise = v.promise; candidate = leader; latest = position v.point }
+
+pub append_step : (v w : voter-Voter) (m : replication-Message) (leader : ℕ) →
+    Permitted v m → w.promise ≡ v.promise → w.point ≡ destination v m →
+    step (state v leader) (state w leader)
+append_step v w m leader allowed same advanced =
+    inr (inl (grind only same, refl, grind only (same, advanced), grind only (allowed, advanced)))

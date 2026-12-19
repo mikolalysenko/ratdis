@@ -62,3 +62,31 @@ in member order. The three voters can flush in parallel.
 scripted voter. It varies one reply field at a time and recomputes the
 header checksum. A short reply and a failed read barrier are separate
 cases. Every case must terminate the owner without sending a client byte.
+
+## Storage-side proof obligations
+
+A storage voter must keep the accepted point when the network fails
+after publication. The outcome codes in `vote.rt` distinguish an invalid
+request (0), a rejected tentative state that requires reloading (1), a
+disk failure (2), a lost response after acceptance (3), and acceptance
+with a complete response (4). Only the last case keeps the socket.
+
+* [Vote.antt](../specs/Vote.antt) connects the incoming length and CRC,
+  the existing promise and predecessor, the verified replica transition,
+  the publication boundary and the bytes of the outgoing receipt. A
+  nonempty body requires a write, data sync, boundary change and inode
+  sync. A read can acknowledge its unchanged predecessor. The proof of
+  `append_step` uses a fixed writer for the current promise.
+* [Promise.antt](../specs/Promise.antt) specifies the 60-byte promise
+  record for this member, full write, file sync, directory-relative
+  rename to `ratdis.promise`, directory sync and response. Granting
+  increases the promise and preserves the accepted point. The promise
+  stays advanced even if transmitting its reply fails.
+* `tests/test_voter.py` tests both cases with real sockets. One test
+  queues the full request and resets the connection before the voter can
+  respond. Another forces a failed promise write and checks the old file
+  and the recovery interlock.
+
+These checks depend on an exclusive new staging file, the correct open
+descriptors, the high-level request dispatcher and the filesystem
+assumptions in [storage.md](storage.md).
