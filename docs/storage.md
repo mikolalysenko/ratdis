@@ -24,6 +24,9 @@ an explicit retry in the original new directory can discard a private,
 unlocked stage of at most 16 bytes matching a prefix of the expected
 signature. It refuses an existing active WAL or replacement stage.
 Ordinary restarts never create a missing journal or promote a staged file.
+A directory with another role's active or temporary files is also refused,
+including a voter retirement marker. Preserve the original role and files
+until recovery is complete.
 [Fault tests](../tests/test_initialization.py) cover short writes, ENOSPC,
 concurrent initializers, stale files and interrupted recovery.
 

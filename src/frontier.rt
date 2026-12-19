@@ -60,7 +60,7 @@ fn decode(data: &[u8; SIZE], length: usize) -> Option<usize>
 
 #[never_panics]
 #[unconfined]
-fn mark(fd: u32, end: usize) -> bool
+pub(crate) fn mark(fd: u32, end: usize) -> bool
     requires range { (16 ≤ end) × (end ≤ 1073741824) }
     always io { specs.Own (specs.Marking fd end io.old) io.log }
     ensures io { specs.Marked fd end io.old io.new result }
@@ -143,7 +143,14 @@ fn create(dir: u32, fd: u32, tag: &[u8; HEADER]) -> bool
     crate::storage::swap_with(dir, fd, b"ratdis.wal.init\0", b"ratdis.wal\0", 1)
 }
 
-pub const INITIAL: &str = "ratdis.wal.init";
+const INITIAL: &str = "ratdis.wal.init";
+
+// A new role must not reuse a directory with an interrupted transaction
+// from a different role, even when its live name is missing.
+#[unconfined]
+pub(crate) fn standalone(dir: &Directory) -> io::Result<bool> {
+    Ok(dir.exists("ratdis.wal")? || dir.exists(INITIAL)? || dir.exists("ratdis.wal.next")?)
+}
 
 #[unconfined]
 pub fn initialize(dir: &Directory, tag: &[u8; HEADER]) -> io::Result<File> {

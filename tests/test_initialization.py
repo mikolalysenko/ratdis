@@ -113,6 +113,28 @@ class Initialization(unittest.TestCase):
         self.assertEqual(saved.read_bytes(), wal()[:3])
         self.assertFalse(self.active.exists())
 
+    def test_other_roles_cannot_claim_an_interrupted_directory(self):
+        self.fresh()
+        for name in ("ratdis.replica.next", "ratdis.promise.next", "ratdis.retired",
+                     "ratdis.mirror.next"):
+            with self.subTest(name=name):
+                stale = self.active.with_name(name)
+                stale.touch(mode=0o600)
+                self.call("--init-only", False)
+                self.assertFalse(self.active.exists())
+                stale.unlink()
+        peers = [self.enterContext(tempfile.TemporaryDirectory()) for _ in range(2)]
+        for name in ("ratdis.wal.init", "ratdis.wal.next", "ratdis.mirror.next"):
+            with self.subTest(name=name):
+                stale = self.active.with_name(name)
+                stale.touch(mode=0o600)
+                proc = subprocess.run([SERVER, "--new-group", "0", "1", self.active.parent, *peers],
+                                      capture_output=True, timeout=5)
+                self.assertGreater(proc.returncode, 0, proc)
+                self.assertEqual(list(self.active.parent.iterdir()), [stale])
+                self.assertTrue(all(not os.listdir(path) for path in peers))
+                stale.unlink()
+
     def test_concurrent_initialization_has_one_winner(self):
         self.fresh()
         args = [SERVER, *self.args, "--init-only"]
