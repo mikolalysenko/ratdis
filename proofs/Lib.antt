@@ -61,6 +61,7 @@ from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-t
     replication-impl-Message-receive-io-returns-goal, replication-impl-Message-transmit-io-returns-goal
 
 from Rattle.ratdis.specs.Dispatch use ascii
+from Rattle.ratdis.crate.needs use command-plan-returns-else-extra-clause-complete-goal
 from Rattle.ratdis.specs.Rename use c_name
 from Rattle.ratdis.specs.Copy use exact, more
 from Rattle.ratdis.specs.Snapshot use zero_cells, push, wrote, ready, fresh, packed, flushed, finish
@@ -181,6 +182,10 @@ filter-advance-returns-clause-progress known =
 
 pub ruleset filter-impl-Bucket-mask-default_tactic = (default_tactic, every)
 pub ruleset policy-valid_bucket-default_tactic = (default_tactic, every)
+
+pub command-plan-returns-else-extra-clause-complete {𝓁} : command-plan-returns-else-extra-clause-complete-goal {𝓁}
+command-plan-returns-else-extra-clause-complete known q valid =
+    grind (default_tactic, valid, known.extra-view.ensures.complete q.view q.delete)
 
 pub ruleset command-word-default_tactic = (default_tactic, ascii)
 
@@ -308,6 +313,7 @@ pub ruleset resp-number-default_tactic = (default_tactic, same_element, prefix_v
 
 pub ruleset resp-decimal-default_tactic = (default_tactic, fewer, front_digit, next_digit, append-nil, drop_of_length-le)
 pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc)
+pub ruleset view-integer-default_tactic = (default_tactic, append_assoc)
 
 pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
 resp-decimal-returns-clause-exact known =

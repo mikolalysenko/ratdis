@@ -213,6 +213,25 @@ class Group(unittest.TestCase):
             self.assertIsNone(c.command("GET", "k"))
             self.assertEqual(self.position(1)[2], before + 28)
 
+    def test_getdel_needs_a_majority_and_survives_handoff(self):
+        with self.leader() as (port, p), Client(port) as c:
+            self.assertEqual(c.pipeline([("SET", "k", "value"), ("SET", "remove", "other", "EX", 600),
+                                         ("GETDEL", "remove")]), [b"OK", b"OK", b"other"])
+            self.kill(1)
+            self.kill(2)
+            try:
+                c.sock.sendall(frame("GETDEL", "k") + frame("TYPE", "k"))
+                self.assertEqual(c.file.read(1), b"")
+            except (ConnectionResetError, BrokenPipeError):
+                pass
+            self.assertGreater(p.wait(timeout=5), 0)
+        self.kill(0)
+        self.start(1)
+        self.start(2)
+        with self.leader(d=self.directory()) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("exists", "remove"), ("type", "k"), ("getdel", "k"),
+                                         ("exists", "k")]), [0, b"string", b"value", 0])
+
     def test_no_majority_no_mutation_or_read_reply(self):
         with self.leader() as (port, p), Client(port) as c:
             self.assertEqual(c.command("SET", "k", "good"), b"OK")

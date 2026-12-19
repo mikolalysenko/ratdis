@@ -109,14 +109,21 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(c.command("command", "info"), commands)
                 self.assertEqual(c.command("COMMAND", "INFO", "get", "unknown", "SeT"),
                                  [rows[b"get"], None, rows[b"set"]])
-                self.assertEqual({name for name, row in rows.items() if row[3:6] != [0, 0, 0]},
-                                 {b"get", b"set", b"del"})
-                for name, arity in [(b"get", 2), (b"set", -3), (b"del", 2)]:
+                flags = {
+                    **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime"], [b"RO", b"access"]),
+                    **dict.fromkeys([b"type", b"exists", b"strlen"], [b"RO"]),
+                    **dict.fromkeys([b"del", b"unlink"], [b"RM", b"delete"]),
+                    b"set": [b"OW", b"update"], b"getdel": [b"RW", b"access", b"delete"],
+                }
+                self.assertEqual({name for name, row in rows.items() if row[3:6] != [0, 0, 0]}, set(flags))
+                for name, keys in flags.items():
+                    arity = -3 if name == b"set" else 2
                     row = rows[name]
                     self.assertEqual(len(row), 10)
                     self.assertEqual(row[1], arity)
                     self.assertEqual(row[3:6], [1, 1, 1])
                     self.assertEqual(len(row[8]), 1)
+                    self.assertEqual(row[8][0][b"flags"] if mode == 3 else row[8][0][1], keys)
                     if mode == 3:
                         self.assertEqual(row[8][0][b"begin_search"][b"spec"], {b"index": 1})
                         self.assertEqual(row[8][0][b"find_keys"][b"spec"],

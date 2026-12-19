@@ -135,5 +135,6 @@ allowances = [
   ("resume::gap", allocations),
   ("resume::full", calls_named [ "pread64" ]),
   ("resume::forward", calls_named [ "pread64", "sendto", "recvfrom_no_address" ]),
+  ("view", allocations),
   ("resp", allocations)
 ]

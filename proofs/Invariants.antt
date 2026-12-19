@@ -274,14 +274,14 @@ client-printable = record {
 
 abbrev pub discovery-lookup {𝓁} : discovery-lookup-given {𝓁, _}
 discovery-lookup = record {
-  loop-i = λ cur. cur.i ≤ 12;
-  loop-i-measure = λ cur. 12 - cur.i;
+  loop-i = λ cur. cur.i ≤ 21;
+  loop-i-measure = λ cur. 21 - cur.i;
 }
 
 abbrev pub discovery-commands {𝓁} : discovery-commands-given {𝓁, _}
 discovery-commands = record {
-  loop-i = λ cur. cur.i ≤ 12;
-  loop-i-measure = λ cur. 12 - cur.i;
+  loop-i = λ cur. cur.i ≤ 21;
+  loop-i-measure = λ cur. 21 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
 }

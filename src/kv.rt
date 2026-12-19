@@ -3,17 +3,18 @@
 use crate::cache::{self, Cache, Entry, WAYS};
 use crate::journal::{Journal, RECORD};
 use crate::filter::Bucket;
-use crate::{policy, resp};
+use crate::{policy, view};
 ghost { from native.List use get_elem? };
 
 // A positive deadline is a SET, including MAX for a persistent string.
-// A zero deadline selects a GET or DEL and has no value.
+// A zero deadline reads the old value and optionally removes the key.
 #[derive(Clone, Copy)]
 pub struct Action<'a> {
     pub key: &'a [u8],
     pub value: &'a [u8],
     pub deadline: u64,
     pub delete: bool,
+    pub view: view::View,
 }
 
 // Reserve a whole operation before appending its optional clock and change.
@@ -127,19 +128,12 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
     if set {
         policy::install(entries, i, q.key, q.value, q.deadline, tag, hit);
         out.extend_from_slice(b"+OK\r\n");
-    } else if q.delete {
-        if hit {
-            policy::erase(entries, i);
-            out.extend_from_slice(b":1\r\n");
-        } else {
-            out.extend_from_slice(b":0\r\n");
-        }
     } else if hit {
-        resp::bulk(out, &entries.rows()[i].value);
-    } else if three {
-        out.extend_from_slice(b"_\r\n");
+        let e = &entries.rows()[i];
+        view::present(q.view, e.value.as_slice(), e.deadline, now, out);
+        if q.delete { policy::erase(entries, i); }
     } else {
-        out.extend_from_slice(b"$-1\r\n");
+        view::absent(q.view, three, out);
     }
     (i, hit)
 }

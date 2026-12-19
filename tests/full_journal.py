@@ -17,10 +17,11 @@ class Capacity(unittest.TestCase):
         with Client(port) as c:
             result = c.pipeline([
                 ("GET", "k"), ("SET", "k", "wrong"), ("SET", "x", "new"),
-                ("DEL", "k"), ("DEL", "x"), ("GET", "k"), ("GET", "x"), ("PING",)])
+                ("DEL", "k"), ("GETDEL", "k"), ("UNLINK", "k"), ("DEL", "x"), ("GETDEL", "x"),
+                ("GET", "k"), ("GET", "x"), ("STRLEN", "k"), ("TTL", "k"), ("PING",)])
         self.assertEqual(result[0], LAST)
-        self.assertEqual(result[4:], [0, LAST, None, b"PONG"])
-        for answer in result[1:4]:
+        self.assertEqual(result[6:], [0, None, LAST, None, len(LAST), -1, b"PONG"])
+        for answer in result[1:6]:
             self.assertIsInstance(answer, Error)
             self.assertEqual(answer, b"OOM journal full")
 

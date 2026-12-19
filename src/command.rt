@@ -3,6 +3,7 @@ use crate::cache::{Cache, MAX_KEY, MAX_VALUE};
 use crate::cluster::Topology;
 use crate::journal::Journal;
 use crate::kv::Action;
+use crate::view::View;
 use crate::resp::Frame;
 use crate::client::Session;
 
@@ -84,6 +85,51 @@ pub fn word(input: &[u8], keyword: &[u8]) -> bool
     input.eq_ignore_ascii_case(keyword)
 }
 
+// Keep the three common commands on the direct path. The remaining
+// supported words share key bounds, routing, staging and publication.
+#[total]
+fn extra(name: &[u8]) -> Option<(View, bool, &'static [u8])>
+    ensures sound {
+        elim result [
+            Some a ↦ (3 ≤ length name.now) × specs.Extra (specs.fold name.now) a.0 a.1
+          | None ↦ ⊤
+        ]
+    }
+    ensures complete {
+        (v : types.view-View) (d : Bool) → specs.Extra (specs.fold name.now) v d →
+            elim result [ Some a ↦ (a.0 ≡ v) × (a.1 ≡ d) | None ↦ ⊥ ]
+    }
+{
+    if word(name, b"TTL") {
+        return Some((View::Expiry(false, false), false, b"-ERR wrong number of arguments for 'ttl' command\r\n"));
+    }
+    if word(name, b"PTTL") {
+        return Some((View::Expiry(false, true), false, b"-ERR wrong number of arguments for 'pttl' command\r\n"));
+    }
+    if word(name, b"TYPE") {
+        return Some((View::Kind, false, b"-ERR wrong number of arguments for 'type' command\r\n"));
+    }
+    if word(name, b"EXISTS") {
+        return Some((View::Count, false, b"-ERR wrong number of arguments for 'exists' command\r\n"));
+    }
+    if word(name, b"STRLEN") {
+        return Some((View::Length, false, b"-ERR wrong number of arguments for 'strlen' command\r\n"));
+    }
+    if word(name, b"GETDEL") {
+        return Some((View::Value, true, b"-ERR wrong number of arguments for 'getdel' command\r\n"));
+    }
+    if word(name, b"UNLINK") {
+        return Some((View::Count, true, b"-ERR wrong number of arguments for 'unlink' command\r\n"));
+    }
+    if word(name, b"EXPIRETIME") {
+        return Some((View::Expiry(true, false), false, b"-ERR wrong number of arguments for 'expiretime' command\r\n"));
+    }
+    if word(name, b"PEXPIRETIME") {
+        return Some((View::Expiry(true, true), false, b"-ERR wrong number of arguments for 'pexpiretime' command\r\n"));
+    }
+    None
+}
+
 #[derive(Clone, Copy)]
 enum Plan<'a> {
     Reply(&'static [u8]),
@@ -125,7 +171,10 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     let set = !get && word(name, b"SET");
     let del = !get && !set && word(name, b"DEL");
     if !get && !set && !del {
-        return Plan::Control;
+        let Some((view, delete, wrong)) = extra(name) else { return Plan::Control; };
+        if count != 2 { return Plan::Reply(wrong); }
+        if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }
+        return Plan::Data(Action { key: args[1], value: b"", deadline: 0, delete, view });
     }
     if (set && count != 3 && count != 5) || (!set && count != 2) {
         if get { return Plan::Reply(b"-ERR wrong number of arguments for 'get' command\r\n"); }
@@ -151,6 +200,7 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
         value: if set { args[2] } else { b"" },
         deadline,
         delete: del,
+        view: if del { View::Count } else { View::Value },
     })
 }
 

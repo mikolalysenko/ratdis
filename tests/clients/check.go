@@ -36,7 +36,11 @@ func exercise(ctx context.Context, c redis.UniversalClient) {
 		if commands[i].(*redis.StatusCmd).Val() != "OK" ||
 			commands[i+n].(*redis.StringCmd).Val() != "value\r\n\x00"+key ||
 			commands[i+n+n].(*redis.IntCmd).Val() != 1 ||
-			c.Get(ctx, key).Err() != redis.Nil {
+			c.Get(ctx, key).Err() != redis.Nil ||
+			c.Set(ctx, key, key, 0).Err() != nil ||
+			c.StrLen(ctx, key).Val() != int64(len(key)) ||
+			c.GetDel(ctx, key).Val() != key ||
+			c.GetDel(ctx, key).Err() != redis.Nil {
 			panic(key)
 		}
 	}

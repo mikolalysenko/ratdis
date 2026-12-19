@@ -105,8 +105,16 @@ class Wide(unittest.TestCase):
     def test_stalled_readers_share_map(self):
         port = free_range(1)
         key = slot_keys()[0]
-        with server("--cluster", str(port), "16384", port=port) as (_, process), ExitStack() as stack:
-            normal = stack.enter_context(Client(port))
+        with server("--cluster", str(port), "16384", "--max-clients", "300",
+                    port=port) as (_, process), ExitStack() as stack:
+            # Map sends must go to high numbered tokens even when a live
+            # socket has the same low byte. Establish the low tokens first.
+            keepers = []
+            for _ in range(256):
+                c = stack.enter_context(Client(port))
+                self.assertEqual(c.command("PING"), b"PONG")
+                keepers.append(c)
+            normal = keepers[0]
             before = resident_kib(process)
             # Almost 100 MiB of logical replies per stalled reader. Each
             # still has a write in the input buffer after all those maps.
@@ -119,7 +127,8 @@ class Wide(unittest.TestCase):
                 sock.sendall(requests)
                 reader = stack.enter_context(sock.makefile("rb"))
                 self.assertEqual(reader.read(7), b"+PONG\r\n")
-            self.assertEqual(normal.command("PING"), b"PONG")
+            for i, c in enumerate(keepers[:12]):
+                self.assertEqual(c.command("ECHO", i), str(i).encode())
             self.assertIsNone(normal.command("GET", key))
             self.assertEqual(normal.command("SET", key, "now"), b"OK")
             self.assertEqual(normal.command("GET", key), b"now")
