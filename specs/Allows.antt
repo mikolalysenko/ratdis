@@ -10,6 +10,7 @@ abbrev pub allowances : List (String × Allowance)
 allowances = [
   ("", calls_named [ "read", "write", "close", "pread64", "readv", "writev", "lseek", "fstat", "statx", "lstat", "newfstatat", "openat", "flock", "fstatfs", "fdatasync", "fsync", "fgetxattr", "fsetxattr", "renameat2", "unlinkat", "getrandom", "getpid", "geteuid", "clock_gettime", "nanosleep", "signalfd4", "rt_sigprocmask_block", "epoll_create1", "epoll_ctl_add", "epoll_ctl_mod", "epoll_wait", "poll", "socket", "bind", "listen", "accept4", "ioctl_fionbio", "setsockopt_reuseaddr", "setsockopt_nodelay", "setsockopt_rcvtimeo", "setsockopt_sndtimeo", "getsockopt_error", "sendto", "recvfrom_no_address", "connect" ]),
   ("cache", allocations),
+  ("checksum", allocations),
   ("command", allocations),
   ("command::Store::impl-Drop", calls_named [ "close" ]),
   ("policy", allocations),

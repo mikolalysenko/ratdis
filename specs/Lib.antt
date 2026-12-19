@@ -53,6 +53,8 @@ pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map
 pub from Map use Unique, OnlyAt
 pub mod Hash
+pub mod Checksum
+pub from Checksum use word as four_crc
 pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, crc32c
 
 -- What Linux must report before a batch can be acknowledged. This describes

@@ -1,6 +1,12 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.specs.Hash use crc_state
+from Rattle.ratdis.specs.Checksum use word as crc_word
+from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checksum-four-returns-goal,
+    cluster-find-returns-clause-match_at-goal, cluster-find-returns-clause-skipped-goal
+from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced
+from Rattle.ratdis.specs.Hash use suffix_at
 from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-intact-loop-pos-preserved-goal,
     journal-intact-returns-clause-applied-goal
 from Rattle.ratdis.specs.Replica use next_checked, begin
@@ -672,3 +678,39 @@ journal-intact-returns-clause-applied known =
     let cur = known.loop-pos in
     let same : cur.pos ≡ length known.args.bytes.now = grind in
     grind only (same, cur.invariant, known.end-floor, known.end-cache, take-length known.args.bytes.now)
+
+pub ruleset cluster-find-default_tactic = (default_tactic, length-drop)
+
+pub cluster-find-returns-clause-match_at {𝓁} : cluster-find-returns-clause-match_at-goal {𝓁}
+cluster-find-returns-clause-match_at known found =
+    let start = known.args.start in
+    let result = known.match-find_byte.value in
+    let at = suffix_at known.args.key.now start result known.requires (grind (length-drop, at_bound)) in
+    grind (at, length-drop, at_bound)
+
+pub cluster-find-returns-clause-skipped {𝓁} : cluster-find-returns-clause-skipped-goal {𝓁}
+cluster-find-returns-clause-skipped known j after before =
+    let start = known.args.start in
+    let at = suffix_at known.args.key.now start j known.requires after in
+    grind (at, length-drop, at_bound)
+
+pub ruleset checksum-extend32-default_tactic = (default_tactic, byte32)
+pub ruleset checksum-extend16-default_tactic = (default_tactic, byte16)
+
+pub checksum-four-returns {𝓁} : checksum-four-returns-goal {𝓁}
+checksum-four-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let third : q.s / 256 / 256 ≡ q.s / 65536 = omega in
+    let fourth : q.s / 256 / 256 / 256 ≡ q.s / 16777216 = omega in
+    let eq = sliced q.s q.a q.b q.c q.d r.s r.a r.b r.c r.d in
+    grind (default_tactic, eq, third, fourth)
+
+pub journal-crc-loop-bytes-preserved {𝓁} : journal-crc-loop-bytes-preserved-goal {𝓁}
+journal-crc-loop-bytes-preserved known =
+    let xs = known.args.bytes.now in
+    let i = known.loop-bytes.pos in
+    let expanded : crc_state xs (suc (suc (suc (suc i)))) ≡
+        crc_word (crc_state xs i) (get_or xs i 0) (get_or xs (suc i) 0)
+            (get_or xs (suc (suc i)) 0) (get_or xs (suc (suc (suc i))) 0) = refl in
+    grind (default_tactic, expanded)

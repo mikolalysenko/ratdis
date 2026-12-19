@@ -2,13 +2,13 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.crate.given use
-    cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-positive-given,
+    cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-bucket-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Verified, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
-from Prim.Native.Nat use bit_xor, ◌^◌
+from Rattle.ratdis.specs use Verified, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, xmodem, fnv, crc_state
+from Prim.Native.Nat use ◌^◌
 from std.List use ◌++◌
 from std.Bool use cond
 from native.Bool use ltb
@@ -106,35 +106,21 @@ cluster-impl-Topology-new = record {
   loop-i-measure = λ now. now.count - now.i;
 }
 
-abbrev pub cluster-hash_input {𝓁} : cluster-hash_input-given {𝓁, _}
-cluster-hash_input = record {
-  loop-i = λ now. (now.i ≤ length now.key.now)
-    × ((j : ℕ) → j < now.i → get_elem? now.key.now j ≢ Some 123);
-  loop-i-measure = λ now. length now.key - now.i;
-  loop-end = λ now. (now.start ≤ now.end) × (now.end ≤ length now.key.now)
-    × ((j : ℕ) → now.start ≤ j → j < now.end → get_elem? now.key.now j ≢ Some 125);
-  loop-end-measure = λ now. length now.key - now.end;
-}
-
 abbrev pub cluster-key_slot {𝓁} : cluster-key_slot-given {𝓁, _}
 cluster-key_slot = record {
   loop-i = λ now. (now.i ≤ length now.tag.now)
     × (now.crc ≡ xmodem now.tag.now now.i);
   loop-i-measure = λ now. length now.tag - now.i;
-  loop-bit = λ now. (now.bit ≤ 8)
-    × (now.crc ≡ bits16 (mix16 (xmodem now.tag.now now.i) (get_or now.tag.now now.i 0)) now.bit);
-  loop-bit-measure = λ now. 8 - now.bit;
 }
 
 abbrev pub journal-crc {𝓁} : journal-crc-given {𝓁, _}
 journal-crc = record {
+  loop-bytes = λ now. (now.pos ≤ length now.bytes.now)
+    × (now.state ≡ crc_state now.bytes.now now.pos);
+  loop-bytes-measure = λ now. length now.bytes - now.pos;
   loop-i = λ now. (now.i ≤ length now.bytes.now)
     × (now.state ≡ crc_state now.bytes.now now.i);
   loop-i-measure = λ now. length now.bytes - now.i;
-  loop-bit = λ now. (now.bit ≤ 8)
-    × (now.state ≡ bits32
-        (bit_xor (crc_state now.bytes.now now.i) (get_or now.bytes.now now.i 0)) now.bit);
-  loop-bit-measure = λ now. 8 - now.bit;
 }
 
 abbrev pub journal-intact {𝓁} : journal-intact-given {𝓁, _}

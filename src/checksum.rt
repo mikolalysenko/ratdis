@@ -1,0 +1,77 @@
+#![dialect(Rust)]
+ghost { from Prim.Native.Nat use bit_xor };
+// The compiler evaluates these builders once. The proof checks the resulting
+// tables against the independent, bit-at-a-time specifications in Hash.antt.
+const fn castagnoli(rounds: usize) -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut x = i as u32;
+        let mut j = 0;
+        while j < rounds {
+            if x & 1 == 0 { x >>= 1; }
+            else { x = (x >> 1) ^ 0x82f63b78; }
+            j += 1;
+        }
+        table[i] = x;
+        i += 1;
+    }
+    table
+}
+
+const fn xmodem() -> [u16; 256] {
+    let mut table = [0u16; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut x = (i as u16) << 8;
+        let mut j = 0;
+        while j < 8 {
+            let high = x & 0x8000;
+            x <<= 1;
+            if high != 0 { x ^= 0x1021; }
+            j += 1;
+        }
+        table[i] = x;
+        i += 1;
+    }
+    table
+}
+
+static C0: [u32; 256] = castagnoli(8);
+static X0: [u16; 256] = xmodem();
+
+#[inline]
+#[total]
+pub fn extend32(state: u32, byte: u8) -> u32
+    ensures { result ≡ specs.bits32 (bit_xor state byte) 8 }
+{
+    let x = state ^ byte as u32;
+    (x >> 8) ^ C0[(x % 256) as usize]
+}
+
+#[inline]
+#[total]
+pub fn extend16(state: u16, byte: u8) -> u16
+    ensures { result ≡ specs.bits16 (specs.mix16 state byte) 8 }
+{
+    let x = state ^ ((byte as u16) << 8);
+    (x << 8) ^ X0[(x >> 8) as usize]
+}
+
+// Each successive slice accounts for one more byte after its input. All
+// four loads are independent even though they describe one serial CRC.
+static C1: [u32; 256] = castagnoli(16);
+static C2: [u32; 256] = castagnoli(24);
+static C3: [u32; 256] = castagnoli(32);
+
+#[inline]
+#[total]
+pub fn four(s: u32, a: u8, b: u8, c: u8, d: u8) -> u32
+    ensures { result ≡ specs.four_crc s a b c d }
+{
+    let a0 = ((s ^ a as u32) % 256) as usize;
+    let b0 = (((s >> 8) ^ b as u32) % 256) as usize;
+    let c0 = (((s >> 16) ^ c as u32) % 256) as usize;
+    let d0 = (((s >> 24) ^ d as u32) % 256) as usize;
+    C0[d0] ^ (C1[c0] ^ (C2[b0] ^ C3[a0]))
+}
