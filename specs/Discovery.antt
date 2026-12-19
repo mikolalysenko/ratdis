@@ -1,0 +1,157 @@
+-- A fixed table ties the discovery reply, the redirect, and the
+-- destination's local decision to the same port and slot interval.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use resp-Frame, client-Session, kv-Action
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Key use cluster-Topology
+from Rattle.ratdis.specs.Partition use edge, interval
+from Rattle.ratdis.specs.Routing use same_tag, node, ports, RouteTable, Moved, Target, Local, Configured, unique, exclusive,
+    row, rows, endpoint, Hosts, host_at, host_bound, endpoint_bound, discovery_bound, five
+from Rattle.ratdis.specs.Dispatch use Command, arg, name, fold
+from Rattle.ratdis.specs.View use number_reply
+from Rattle.ratdis.specs.Pipeline use Effect, Discovery
+from Rattle.ratdis.specs.Store use Served
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from RattleGenerated.Prelude use Some
+from native.List use length, get_or, get_elem?, get_elem?-eq-get_or, length-append
+from std.Bool use Bool
+from std.Path use ◌≡◌, ap, ◌∙◌
+from std.Logic use ◌≢◌, inl, inr
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
+
+-- Both the copied and the deferred SLOTS paths satisfy Effect.
+pub response : (base port : ℕ) (hosts : List (List ℕ)) (f : resp-Frame) (now : ℕ)
+    (a b : command-Store) (first last : client-Session) (prior output : List ℕ) →
+    RouteTable a.topology port base hosts → Discovery f a.topology →
+    Effect f now a b first last prior output →
+    output ≡ prior ++ rows base a.topology.count hosts a.topology.count
+response base port hosts f now a b first last prior output plan request effect =
+    let bytes = effect.5.2.5 request.2 request.1 request.3 request.0 in
+    grind only (effect.5.1, bytes, plan.6)
+
+-- A KEYSLOT answer by this member agrees with its MOVED slot, even
+-- when the key contains hash tags, delimiters, or embedded NUL bytes.
+pub keyslot : (f : resp-Frame) (now : ℕ) (a b : command-Store)
+    (first last : client-Session) (prior output prefix redirect : List ℕ) →
+    Configured a.topology → (m : Moved a.topology (arg f 2) prefix redirect) →
+    name f ≡ [ 99, 108, 117, 115, 116, 101, 114 ] → f.count ≡ 3 →
+    fold (arg f 1) ≡ [ 107, 101, 121, 115, 108, 111, 116 ] →
+    Effect f now a b first last prior output →
+    output ≡ prior ++ number_reply m.0
+keyslot f now a b first last prior output prefix redirect good m cluster count request effect =
+    let many : a.topology.count ≢ 1 = λ one. m.3 (omega only (good.1, m.2.1, one)) in
+    let reply = effect.5.2.6 cluster count request many in
+    let same = same_tag (arg f 2) reply.0 m.2.3 reply.1 m.2.4 in
+    grind only (effect.5.1, reply.2, same, m.2.5)
+
+-- Equal node identifiers in one table force equal indices. Repeated
+-- addresses are common when several owners run on the same machine.
+pub distinct : (t : cluster-Topology) (port base : ℕ) (hosts : List (List ℕ))
+    (i j : ℕ) → RouteTable t port base hosts → i < t.count → j < t.count →
+    node (base + i) ≡ node (base + j) → i ≡ j
+distinct t port base hosts i j plan left right same =
+    let eq = ports (base + i) (base + j) (omega only (plan.2, left)) (omega only (plan.2, right)) same in
+    omega only eq
+
+-- Isolate row i without interpreting any separator bytes inside a host.
+split : (base n : ℕ) (hosts : List (List ℕ)) (i size : ℕ) → i < size →
+    (later : List ℕ) × (rows base n hosts size ≡ rows base n hosts (suc i) ++ later)
+split base n hosts i zero impossible = absurd (omega only impossible)
+split base n hosts i (suc j) inside =
+    elim (same_or_not i j) [
+        inl final ↦ ([], grind only (final, append-nil (rows base n hosts (suc j))))
+      | inr earlier ↦
+            let rest = split base n hosts i j (omega only (inside, earlier)) in
+            let next = row (edge n j) (edge n (j + 1) - 1) (get_or hosts j []) (base + j) in
+            (rest.0 ++ next, ap (λ (p : List ℕ). p ++ next) rest.1
+                ∙ append_assoc (rows base n hosts (suc i)) rest.0 next)
+    ]
+
+-- A mistaken destination for a well-formed data command cannot mutate
+-- either the source cache or the journal, even for a writing command.
+pub redirect : (f : resp-Frame) (now : ℕ) (q : kv-Action) (slot i : ℕ)
+    (a b : command-Store) (first last : client-Session) (prior output : List ℕ) →
+    Configured a.topology → Target a.topology.count q.key.now slot i → i ≢ a.topology.owner →
+    Command f now q → Effect f now a b first last prior output →
+    (a ≡ b) × Moved a.topology q.key.now prior output
+redirect f now q slot i a b first last prior output good target other command effect =
+    let t = a.topology in
+    elim (effect.1 q command) [
+        inl moved ↦ moved
+      | inr home ↦ elim home.0 [
+            inl one ↦ absurd (other (omega only (one, target.1, good.1)))
+          | inr here ↦ absurd (other (unique t.count q.key.now slot here.0 i t.owner good.0 target here.1).1)
+        ]
+    ]
+
+-- The source can be any member. Its exact bytes identify a single
+-- destination in the original ordered host list and in the SLOTS reply.
+pub agrees : (t : cluster-Topology) (port base : ℕ) (hosts : List (List ℕ))
+    (key prior output : List ℕ) → RouteTable t port base hosts →
+    (m : Moved t key prior output) →
+    let i = m.1 in
+    let host = get_or hosts i [] in
+    let lo = edge t.count i in
+    let hi = edge t.count (i + 1) - 1 in
+    (get_elem? hosts i ≡ Some host) × (0 < base + i) × (base + i < 65536) × (base + i ≢ port)
+    × (lo ≤ m.0) × (m.0 ≤ hi)
+    × (output ≡ prior ++ [ 45, 77, 79, 86, 69, 68, 32 ] ++ of_natural m.0 ++ endpoint host (base + i))
+    × (later : List ℕ) × (t.slots ≡ (rows base t.count hosts i ++ row lo hi host (base + i)) ++ later)
+agrees t port base hosts key prior output plan m =
+    let i = m.1 in
+    let small = m.2.1 in
+    let stored : i < length hosts = omega only (plan.4, small) in
+    let ready : i < length t.destinations = omega only (plan.0.2, small) in
+    let present = get_elem?-eq-get_or hosts [] stored in
+    let found = get_elem?-eq-get_or t.destinations [] ready in
+    let range = (interval t.count i m.0 (grind only plan.0.0)).1 m.2.2 in
+    let cut = split base t.count hosts i t.count small in
+    (present, omega only plan.1, omega only (small, plan.2), λ same. m.3 (omega only (same, plan.3)),
+        range.0, omega only range.1,
+        grind only (plan.5.1 i small, found, m.4), cut.0, plan.6 ∙ cut.1)
+
+-- A retry may use a different connection, mode and clock sample. Any
+-- valid command for this key reaches the local handler on the advertised
+-- port, including when its local result is a capacity error.
+pub retry : (source : cluster-Topology) (base port : ℕ) (hosts : List (List ℕ))
+    (prior output : List ℕ) (f : resp-Frame) (now : ℕ) (q : kv-Action)
+    (a b : command-Store) (first last : client-Session) (before after : List ℕ) →
+    RouteTable source port base hosts → (m : Moved source q.key.now prior output) →
+    RouteTable a.topology (base + m.1) base hosts →
+    Command f now q → Effect f now a b first last before after →
+    (a.topology.owner ≡ m.1) × (a.topology.slots ≡ source.slots)
+    × (i : ℕ) × (hit : Bool) × Served a.cache.buckets b.cache.buckets a.journal b.journal
+        q now first.three before after i hit
+retry source base port hosts prior output f now q a b first last before after plan m destination command effect =
+    let t = a.topology in
+    let same : t.owner ≡ m.1 = omega only destination.3 in
+    let width : t.count ≡ source.count = grind only (plan.4, destination.4) in
+    let table : t.slots ≡ source.slots = grind only (width, plan.6, destination.6) in
+    let local : Local t q.key.now = inr (m.0, grind only (same, width, m.2)) in
+    elim (effect.1 q command) [
+        inl moved ↦ absurd (exclusive t q.key.now before after destination.0 local moved.1)
+      | inr home ↦ (same, table, home.1, home.2, home.3)
+    ]
+
+-- Bounds on the complete reply and on the added bytes of any redirect.
+-- The hosts come from options(), including its default loopback entries.
+pub sizes : (t : cluster-Topology) (base port : ℕ) (hosts : List (List ℕ)) →
+    RouteTable t port base hosts → Hosts hosts →
+    (length t.slots ≤ 8 + 101 * t.count)
+    × ((i : ℕ) → i < t.count → length (get_or t.destinations i []) ≤ 24)
+    × ((key prior answer : List ℕ) → Moved t key prior answer → length answer ≤ length prior + 36)
+sizes t base port hosts plan checked =
+    let short : (i : ℕ) → i < t.count → length (get_or hosts i []) ≤ 15 =
+        λ i inside.
+            let one = host_at hosts i checked (omega only (plan.4, inside)) in
+            host_bound (get_or hosts i []) one.0 one.1 in
+    let endpoint_size : (i : ℕ) → i < t.count → length (get_or t.destinations i []) ≤ 24 =
+        λ i inside.
+            let fit : i < length t.destinations = omega only (inside, plan.0.2) in
+            let bound = endpoint_bound (get_or hosts i []) (base + i) (short i inside)
+                (omega only (plan.2, inside)) in
+            grind only (bound, plan.5.1 i inside, get_elem?-eq-get_or t.destinations [] fit) in
+    let bounded = discovery_bound base t.count hosts t.count plan.0.0 plan.2 (omega) short in
+    (grind only (plan.6, bounded), endpoint_size, λ key prior answer m.
+        grind only (m.4, endpoint_size m.1 m.2.1, five m.0 (omega only m.2.0), length-append))

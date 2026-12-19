@@ -65,9 +65,7 @@ impl Topology {
         ensures configured { elim result [ Some t ↦ specs.Configured t | None ↦ ⊤ ] }
         ensures exact {
             elim result [
-                Some t ↦ (t.count ≡ count) × (base + t.owner ≡ port)
-                    × specs.Destinations t.destinations hosts base count
-                    × (t.slots ≡ specs.rows base count hosts count)
+                Some t ↦ (t.count ≡ count) × specs.RouteTable t port base hosts
               | None ↦ ⊤
             ]
         }

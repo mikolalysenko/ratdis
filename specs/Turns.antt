@@ -1,0 +1,210 @@
+-- Connect successful event groups in one journal generation. The
+-- scheduler supplies the actual wait/admission gaps, the clock calls,
+-- the completed turns and the post-publication maintenance boundaries.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use journal-Journal, clock-Clock, startup-Origin
+from Rattle.ratdis.specs.Key use cluster-Topology, cache-Entry as Entry
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Group use Log, Peers, State, state
+from Rattle.ratdis.specs.GroupKeys use Trace, clients, audit
+from Rattle.ratdis.specs.Finish use CompletedGroup
+from Rattle.ratdis.specs.Observation use Report
+from Rattle.ratdis.specs.Identity use JournalTarget, Maintained
+from Rattle.ratdis.specs.Clock use Started, Measured, current, elapsed
+from Rattle.ratdis.specs.Transition use Table
+from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Bindings use Observe
+from Rattle.ratdis.specs.KeyHistory use age, advance, binding
+from Rattle.ratdis.specs.Cycle use Ready, opened, group, restart
+from Rattle.ratdis.specs.Read use Consistent, Healthy, Retains
+from Rattle.ratdis.specs.Startup use Opened, Signature
+from Rattle.ratdis.specs.Restart use Attribute
+from Rattle.ratdis.specs.Partition use valid
+from RattleIntegers.Integer use ℤ
+from RattleGenerated.Prelude use Option, Some, None
+from native.List use length, drop, take
+from std.Bool use true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, subst, sym
+
+-- Values from a successful net::turn. The initial peer arrays may
+-- change between turns. The command store can change only via maintain.
+pub record Round : Type 0 where
+    pub ep : ℕ
+    pub before : Log
+    pub sampled : Log
+    pub clock : clock-Clock
+    pub input : State
+    pub events : List ℕ
+    pub count : ℕ
+    pub masks : List ℕ
+    pub final : command-Store
+    pub peers : Peers
+    pub positions : List ℕ
+    pub results : List ℤ
+    pub after : Log
+    pub room : length input.actions ≡ 64
+    pub bound : count ≤ 64
+    pub done : CompletedGroup ep clock.epoch input events count masks final peers positions results after true
+    pub admitted : Retains sampled input.log
+    pub next : command-Store
+    pub cache : final.cache ≡ next.cache
+    pub topology : final.topology ≡ next.topology
+    pub repair : (j : journal-Journal) → final.journal ≡ Some j →
+        (k : journal-Journal) × (next.journal ≡ Some k) × Maintained j k
+
+abbrev pub Series : command-Store → clock-Clock → Log → List Round → command-Store → clock-Clock → Log → Type 0
+Series a c first [] b d last = (a ≡ b) × (c ≡ d) × (first ≡ last)
+Series a c first (r ∷ rs) b d last =
+    (a ≡ r.input.store) × Retains first r.before × Measured c r.clock r.before r.sampled (Some r.clock.epoch)
+    × Series r.next r.clock r.after rs b d last
+
+abbrev pub batch : Option journal-Journal → List ℕ
+batch None = []
+batch (Some j) = j.pending
+
+-- The exact incremental body submitted to the publication path.
+abbrev pub body : List ℕ → List Round → List ℕ
+body prior [] = prior
+body prior (r ∷ rs) = body (prior ++ batch r.done.2.1.journal) rs
+
+pub record Base : Type 0 where
+    pub initial : Table
+    pub top : cluster-Topology
+    pub target : journal-Journal
+    pub boot : clock-Clock
+    pub key : List ℕ
+
+pub record At (base : Base) (stable : List ℕ) (a : command-Store) (c : clock-Clock) (old : Option Entry) : Type 0 where
+    pub sound : Sound a.cache.buckets
+    pub topology : a.topology ≡ base.top
+    pub journal : journal-Journal
+    pub durable : a.journal ≡ Some journal
+    pub target : JournalTarget base.target journal
+    pub ready : Ready base.top.count base.top.owner base.initial stable a.cache.buckets journal
+    pub seen : Observe a.cache.buckets base.key c.epoch old
+    pub later : base.boot.boot ≤ c.boot
+    pub time : c.epoch ≡ current base.boot c.boot
+
+-- Each group projects to a single-key transcript at the clock reading
+-- of this turn, after expiry of the previous value. The sender report
+-- and the transcript refer to the very same prepared peers and log.
+abbrev pub Step : Base → clock-Clock → Option Entry → Round → Option Entry → Type 0
+Step base c old r new =
+    let h = r.done in
+    let now = r.clock.epoch in
+    let end = clients (state r.events r.count h.1 h.2.1 h.0 h.2.0) in
+    (c.epoch ≤ now) × (now ≡ current base.boot r.clock.boot)
+    × Trace r.ep now base.top base.key (age old now) (clients r.input) r.count new end
+    × Report now base.top.slots h.2.1.journal h.2.0 r.after r.events r.count h.0 h.1 r.peers r.masks r.positions
+
+abbrev pub History : Base → clock-Clock → Option Entry → List Round → Option Entry → Type 0
+History _ _ old [] new = old ≡ new
+History base c old (r ∷ rs) new =
+    (mid : Option Entry) × Step base c old r mid × History base r.clock mid rs new
+
+repair : (base : Base) (stable : List ℕ) (a b : command-Store) (c : clock-Clock)
+    (old : Option Entry) → At base stable a c old →
+    a.cache ≡ b.cache → a.topology ≡ b.topology →
+    ((j : journal-Journal) → a.journal ≡ Some j →
+        (k : journal-Journal) × (b.journal ≡ Some k) × Maintained j k) →
+    At base stable b c old
+repair base stable a b c old h same unchanged link =
+    let k = link h.journal h.durable in
+    let keep = k.2 in
+    record {
+        sound = grind only (h.sound, same);
+        topology = grind only (h.topology, unchanged);
+        journal = k.0; durable = k.1;
+        target = grind only (h.target, keep.0);
+        ready = (record {
+            offset = grind only (h.ready.0.offset, keep.2);
+            witness = grind only (h.ready.0.witness, same, keep.1, keep.3)
+        }, h.ready.1, grind only (h.ready.2, keep.3));
+        seen = grind only (h.seen, same);
+        later = h.later; time = h.time
+    }
+
+one : (base : Base) (stable : List ℕ) (c : clock-Clock) (old : Option Entry) (r : Round) →
+    At base stable r.input.store c old →
+    Measured c r.clock r.before r.sampled (Some r.clock.epoch) →
+    (new : Option Entry) × Step base c old r new
+        × At base (stable ++ batch r.done.2.1.journal) r.next r.clock new
+one base stable c old r h tick =
+    let a = r.input.store in
+    let b = r.final in
+    let now = r.clock.epoch in
+    let when : now ≡ current base.boot r.clock.boot =
+        grind only (tick.4, elapsed base.boot c r.clock.boot h.later tick.1 h.time) in
+    let prior = advance a.cache.buckets base.key c.epoch now old h.seen tick.2 in
+    let observed = audit r.ep now r.input r.events r.count r.masks b r.peers r.positions r.results
+        r.after base.key (age old now) r.room r.bound h.sound prior r.done in
+    let durable = group r.ep now r.input r.events r.count r.masks b r.peers r.positions r.results
+        r.after base.initial stable h.journal r.done h.durable h.sound (grind only (h.ready, h.topology)) in
+    let committed : At base (stable ++ batch r.done.2.1.journal) b r.clock observed.0 = record {
+        sound = durable.8;
+        topology = grind only (h.topology, durable.6);
+        journal = durable.1; durable = durable.3;
+        target = grind only (h.target, durable.9);
+        ready = grind only (durable.7, durable.2, durable.6, h.topology);
+        seen = observed.1; later = omega only (h.later, tick.1); time = when
+    } in
+    (observed.0, (tick.2, when, grind only (h.topology, observed.2), grind only (committed.topology, observed.3)),
+        repair base _ b r.next r.clock observed.0 committed r.cache r.topology r.repair)
+
+-- Every finite sequence within this generation has the recorded register
+-- trace and is recoverable through exactly the new submitted prefix.
+pub history : (base : Base) (stable : List ℕ) (a : command-Store) (c : clock-Clock) (first : Log)
+    (old : Option Entry) (rs : List Round) (b : command-Store) (d : clock-Clock) (last : Log) →
+    At base stable a c old → Series a c first rs b d last →
+    (new : Option Entry) × History base c old rs new × At base (body stable rs) b d new
+history base stable a c first old [] b d last h series = (old, refl, grind only (h, series))
+history base stable a c first old (r ∷ rs) b d last h series =
+    let prev = subst (λ s. At base stable s c old) series.0 h in
+    let next = one base stable c old r prev series.2 in
+    let rest = history base (stable ++ batch r.done.2.1.journal) r.next r.clock r.after next.0
+        rs b d last next.2 series.3 in
+    (rest.0, (next.0, next.1, rest.1), rest.2)
+
+-- Initialize the theorem from a successful recovery, without asking
+-- the caller for a logical binding or a pre-crash command history.
+pub begin : (fd offset : ℕ) (disk : List ℕ) (base : Base) (a : command-Store)
+    (before after wall started : Log) (origin : startup-Origin) →
+    (read : Opened fd offset (length disk) base.top.count base.top.owner base.initial
+        a.cache.buckets before after (Some origin)) →
+    Consistent fd offset (length read.2.0) disk after →
+    a.journal ≡ Some base.target → a.topology ≡ base.top → Sound a.cache.buckets →
+    base.target.synced ≡ origin.end → base.target.floor ≡ origin.floor → base.target.pending ≡ [] →
+    Started origin.floor wall started (Some base.boot) → base.boot.epoch ≤ 9223372036854775807 →
+    (old : Option Entry) × At base (drop 16 (take origin.end disk)) a base.boot old
+        × (origin.floor ≤ base.boot.epoch)
+begin fd offset disk base a before after wall started origin read consistent durable topology
+        sound synced floor clean tick bound =
+    let visible = binding a.cache.buckets base.key base.boot.epoch sound in
+    let ready = opened fd offset base.top.count base.top.owner base.initial a.cache.buckets disk
+        base.target origin before after read synced floor clean consistent in
+    (visible.0, record {
+        sound = sound; topology = topology; journal = base.target; durable = durable;
+        target = (refl, refl, refl, refl, refl); ready = ready;
+        seen = visible.1; later = omega; time = omega only bound
+    }, grind only tick)
+
+-- Visibility across boots additionally needs a time no earlier than
+-- the last observation. Physical replay needs no such clock premise.
+pub reopen : (fd offset : ℕ) (base : Base) (stable : List ℕ) (a : command-Store)
+    (c : clock-Clock) (old : Option Entry) (disk : List ℕ) (t : Table)
+    (before after : Log) (origin : Option startup-Origin) →
+    (h : At base stable a c old) → valid base.top.count ≡ true → base.top.owner < base.top.count →
+    h.journal.synced ≤ length disk → drop 16 (take h.journal.synced disk) ≡ stable →
+    length disk ≤ 1073741824 → Signature base.top.count base.top.owner (take 16 disk) →
+    Healthy fd offset (length before) disk after → Attribute fd h.journal.synced before after →
+    Opened fd offset (length disk) base.top.count base.top.owner base.initial t before after origin →
+    (r : startup-Origin) × (origin ≡ Some r) × (r.end ≡ h.journal.synced)
+        × (r.floor ≡ h.journal.floor) × (t ≡ a.cache.buckets)
+        × ((future : ℕ) → c.epoch ≤ future → Observe t base.key future (age old future))
+reopen fd offset base stable a c old disk t before after origin h count owner fits bytes limit sig good attr answer =
+    let result = restart fd offset base.top.count base.top.owner base.initial a.cache.buckets t
+        stable disk h.journal before after origin h.ready count owner fits bytes limit sig good attr answer in
+    (result.0, result.1, result.2, result.3, result.4, λ future later.
+        subst (λ u. Observe u base.key future (age old future)) (sym result.4)
+            (advance a.cache.buckets base.key c.epoch future old h.seen later))
