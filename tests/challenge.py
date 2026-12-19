@@ -75,6 +75,8 @@ BUGS = [
     ("journal-intact", "while pos < bytes.len() {", "while pos + 1 < bytes.len() {",
      "let same : cur.pos ≡ length known.args.bytes.now = grind in"),
     ("journal-belongs", "count <= 1 || policy::owner", "count <= 2 || policy::owner"),
+    ("journal-belongs", "if owner >= count || count > crate::cluster::MAX_OWNERS",
+     "if owner >= count || count >= crate::cluster::MAX_OWNERS"),
     ("replication-pull-io", "fd, bytes, 0x100, 0", "fd, bytes, 0, 0"),
     ("replication-push-io", "fd, bytes, 0x4000, None", "fd, bytes, 0, None"),
     ("replication-impl-Message-receive-io", "if !pull(fd, &mut bytes)", "if !pull(fd ^ 1, &mut bytes)"),

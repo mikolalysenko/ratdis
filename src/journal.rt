@@ -820,6 +820,10 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
 fn belongs(x: &Change<'_>, count: u16, owner: u16) -> bool
     requires location { x.now.loc.0 ≡ specs.bucket x.now.key.now }
     ensures correct { result ≡ true → specs.Assigned count owner x.now.cell x.now.key.now }
+    ensures complete {
+        specs.valid count ≡ true → owner < count →
+        specs.Assigned count owner x.now.cell x.now.key.now → result ≡ true
+    }
 {
     if owner >= count || count > crate::cluster::MAX_OWNERS { return false; }
     x.cell == TIME || (x.loc.0 == x.cell / WAYS &&
