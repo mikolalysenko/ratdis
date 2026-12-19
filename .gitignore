@@ -7,3 +7,11 @@ __pycache__/
 # Plaintext owner state and copies
 ratdis.wal
 ratdis.wal.*
+ratdis.failed
+ratdis.retired
+ratdis.promise
+ratdis.promise.next
+ratdis.replica
+ratdis.replica.next
+ratdis.mirror
+ratdis.mirror.next

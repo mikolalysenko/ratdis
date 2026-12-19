@@ -1,12 +1,12 @@
 # ratdis
 
-A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). One process owns a bounded in-memory table. Optional synchronous journaling supports restart. Static Redis hash slots let clients reach up to 16 independent owners.
+A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2. Use a single process or divide the 16,384 Redis hash slots among up to 64 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
 
-**Research MVP for trusted local clients.** x86-64 Linux with AVX2 only. Loopback TCP, binary RESP2 and ordered pipelines. No authentication, replication, live migration or automatic failover.
+**Release work in progress.** Linux x86-64-v3 only. Keep Ratdis behind an authenticated network boundary. It defaults to loopback, has no built-in authentication or encryption, and stores plaintext. Use it for replaceable cache data with a fallback to an authoritative source. See the [release criteria](docs/release-plan.md) and [proof ledger](docs/properties.md).
 
 ## Measured throughput
 
-**2.82× Redis 8.12.2 on the planned in-memory mix.** Seven paired loopback trials gave median rates of 5.18M vs 1.83M ops/s for 90% GET hits and 10% SET overwrites, 16,384 keys, 64-byte values, 16 clients and depth 128. With those 16 clients at depth 1, Redis was faster (120k vs 131k ops/s). Synchronous journaling at depth 128 gave 1.42× Redis AOF always.
+The [original MVP](https://github.com/mikolalysenko/ratdis/tree/50f455f) reached **2.82× Redis 8.12.2** on the planned pipelined in-memory mix. Seven paired loopback trials gave median rates of 5.18M vs 1.83M ops/s for 90% GET hits and 10% SET overwrites, 16,384 keys, 64-byte values, 16 clients and depth 128. With those 16 clients at depth 1, Redis was faster (120k vs 131k ops/s). The durable protocol has since changed. Its previous measurements do not describe the current two-barrier implementation.
 
 Two balanced owners on separate cores served 1.73× as many requests as the same two sharing a CPU in a separate experiment. [All results, trial data and limitations](docs/performance.md) are public.
 
@@ -42,7 +42,7 @@ bazel-bin/ratdis --dir state --init
 bazel-bin/ratdis --dir state
 ```
 
-The owner syncs all staged mutations in a ready group before releasing any replies. Missing or corrupt journals can stop recovery. A crash can preserve complete changes whose replies never arrived. The 1 GiB plaintext log has no compaction. Keep an authoritative store and protect old data in the journal.
+The owner persists the pending records and then the committed length before releasing dependent replies. Use a local filesystem that supports user extended attributes and durable syncs. Missing or corrupt committed data stops recovery. A crash can preserve changes whose replies never arrived. The 1 GiB log compacts at 512 MiB by default. Budget for an extra copy on restart and during compaction. Read the [storage and recovery instructions](docs/storage.md) before enabling this mode.
 
 For two volatile owners run one command per terminal, then use a cluster-aware client.
 
@@ -53,11 +53,15 @@ redis-cli -2 -c -p 7000 SET foo bar
 redis-cli -2 -c -p 7000 GET foo
 ```
 
-Clients use `CLUSTER SLOTS` and `MOVED`. Use 2, 4, 8 or 16 owners on consecutive ports. If one owner is lost, its slots are unavailable and the others keep serving. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
+Clients use `CLUSTER SLOTS` and `MOVED`. Use 2, 4, 8, 16, 32 or 64 owners on consecutive ports. A failed shard leaves its own slots unavailable. Use \`--bind\` and the same ordered \`--advertise\` list on each owner for multiple hosts.
+
+For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
 
 ## Evidence
 
-* [Proofs and bounds](docs/properties.md) cover accepted RESP2 frames, exact live-key lookup, at most 16 candidates, replacement, expiry, routing, journal encoding and the write/sync contract. A separate theorem models crash recovery after a byte cut. Network scheduling, physical storage and the complete service have additional assumptions.
+* The Rattle verdict gives the executable a memory-safety guarantee within the compiler's threat model. The entry point still permits unrestricted IO.
+* [Checked functions and theorems](docs/properties.md) cover request completeness, bounded lookup, single-key operations, expiry, exact journal staging, replay from positional reads, publication barriers and routing. The quorum theorem assumes legal voter transitions and state-preserving transfers. End-to-end service correctness is still open.
+* [4,096 fault rounds](https://github.com/mikolalysenko/ratdis/actions/runs/50419600124) at \`21d385f\` checked 12,288 register histories with process loss, delayed votes, partitions and uncertain writes.
 * The [build diary](docs/log.md) records the design, benchmark target set before implementation, failures and fixes.
 * [Benchmark instructions](bench/README.md) describe the one-core Redis comparison and its controls.
 
@@ -69,6 +73,6 @@ make test REDIS_SERVER="$PWD/../redis-8.12.2/src/redis-server" REDIS_CLI="$PWD/.
 make challenge
 ```
 
-For an optional full-capacity recovery test, run `python3 tests/full_journal.py /path/to/scratch` with a free 1 GiB plus filesystem overhead on the scratch volume. It creates a temporary journal, fills it using the client protocol, checks refusal at capacity, restarts and tests a file one byte over the limit. The temporary directory is removed on completion.
+For an optional full-capacity recovery test, run `python3 tests/full_journal.py /path/to/scratch` with at least 2 GiB free plus filesystem overhead on the scratch volume. It creates a temporary journal, fills it using the client protocol, checks refusal at capacity, restarts and tests a file one byte over the limit. The temporary directory is removed on completion.
 
 `make challenge` checks that deliberately broken implementations fail the intended proofs. `make dev` and `make fast` skip proof checking for local iteration. Only use `make check` for proof evidence.
