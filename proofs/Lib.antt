@@ -232,6 +232,8 @@ filter-impl-Bucket-remove-invariant_of-self known =
     grind (default_tactic, remove_indexed old.cells old.tags known.args.i old.until)
 
 pub ruleset filter-candidate-default_tactic = (default_tactic, skipped)
+pub ruleset cache-impl-Key-new-default_tactic = (default_tactic, length-take)
+pub ruleset cache-impl-Key-as_slice-default_tactic = (default_tactic, length-take)
 pub filter-first-returns {𝓁} : filter-first-returns-goal {𝓁}
 filter-first-returns known =
     let n = known.trailing_zeros.result in
@@ -1458,8 +1460,13 @@ net-queue-loop-i-preserved known =
     let first = take cur.count cur.replies in
     let output = take next.count next.replies in
     let reply = known.ticket.result in
+    let event = known.element-events.is in
+    let action = known.element-actions.is in
     let choice : Ticket a.peers.now a.slots.now (get_or a.events.now cur.i 0)
-            (get_or a.actions.now cur.i 0) reply = grind (default_tactic) in
+            (get_or a.actions.now cur.i 0) reply =
+        grind only (known.ticket.ensures.value, event, action,
+            get_elem?-eq-get_or a.events.now 0 (at_bound a.events.now cur.i event),
+            get_elem?-eq-get_or a.actions.now 0 (at_bound a.actions.now cur.i action)) in
     let exact : output ≡ elim reply [ None ↦ first | Some r ↦ first ++ [ r ] ] =
         elim next.branch [
             inl present ↦

@@ -1,0 +1,7 @@
+-- The cache, journal and proofs share this logical byte-string entry.
+from Rattle.ratdis.types use cache-Entry as Entry
+from Prim.Native.Nat use ℕ
+from std.List use List
+
+abbrev pub cache-Entry : Type 0
+cache-Entry = Entry (List ℕ)

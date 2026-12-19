@@ -2,7 +2,8 @@
 -- arbitrary key. The abstract register stores only a value and deadline,
 -- never a bucket, an index, a peer or a journal offset.
 from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use cache-Entry as Entry, kv-Action
+from Rattle.ratdis.specs.Key use cache-Entry as Entry
+from Rattle.ratdis.types use kv-Action
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Transition use Table
 from Rattle.ratdis.specs.Store use Sound, Empty

@@ -243,9 +243,13 @@ pub fn bulk(out: &mut Vec<u8>, payload: &[u8])
     } else if n < 100 {
         out.extend_from_slice(&[b'$', b'0' + (n / 10) as u8, b'0' + (n % 10) as u8, b'\r', b'\n']);
     } else if n < 1000 {
+        // Reserve the entire bulk once. Otherwise a large payload can
+        // fill a new allocation exactly and the trailing CRLF doubles it.
+        out.reserve(n + 8);
         out.extend_from_slice(&[b'$', b'0' + (n / 100) as u8,
             b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, b'\r', b'\n']);
     } else if n < 10000 {
+        out.reserve(n + 9);
         out.extend_from_slice(&[b'$', b'0' + (n / 1000) as u8, b'0' + (n / 100 % 10) as u8,
             b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, b'\r', b'\n']);
     } else {

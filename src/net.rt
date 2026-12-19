@@ -68,7 +68,8 @@ impl Peer {
             session: Session::new(id),
             input: vec![0; INPUT],
             used: 0,
-            output: Vec::with_capacity(16384),
+            // Enough for any one- or two-digit bulk reply including framing.
+            output: Vec::with_capacity(128),
             sent: 0,
             shared: false,
             closing: false,
@@ -95,6 +96,7 @@ impl Peer {
             (self.now.sent < length self.now.output → result.now ≡ drop self.now.sent self.now.output)
             × (length self.now.output ≤ self.now.sent → length result.now ≤ 65536)
         }
+        ensures offer { 0 < length result.now → specs.MapOffer slots.now self.now (length result.now) }
         ensures ordered {
             let bytes = specs.queue self.now.output slots.now self.now.shared in
             result.now ≡ take (length result.now) (drop self.now.sent bytes)
@@ -232,6 +234,7 @@ impl Peer {
 fn chunk(bytes: &[u8], at: usize) -> &[u8]
     requires { at < length bytes.now }
     ensures bound { (0 < length result.now) × (length result.now ≤ 65536) × (at + length result.now ≤ length bytes.now) }
+    ensures offer { length result.now ≡ min (length bytes.now - at) 65536 }
     ensures exact { result.now ≡ take (length result.now) (drop at bytes.now) }
 {
     let tail = &bytes[at..];

@@ -4,8 +4,77 @@ pub const BUCKETS: usize = 4096;
 pub const MAX_KEY: usize = 512;
 pub const MAX_VALUE: usize = 4096;
 
+use core::marker::Model;
+ghost { from native.List use take };
+
+// A short key, its length and the enum tag fit in four words. A row
+// including the value vector and deadline occupies 64 bytes on x86-64.
+const INLINE: usize = 30;
+
+pub enum Key {
+    Inline([u8; INLINE], u8),
+    Long(Vec<u8>),
+}
+
+impl Model for Key {
+    ghost Value = { List ℕ };
+    ghost Inline = { λ bytes n. take n bytes };
+    ghost Long = { λ bytes. bytes };
+}
+
+impl Key {
+    #[total]
+    pub fn new(bytes: &[u8]) -> Self
+        ensures { result ≡ bytes.now }
+    {
+        if bytes.len() <= INLINE {
+            let mut data = [0u8; INLINE];
+            data[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline(data, bytes.len() as u8)
+        } else {
+            Self::Long(bytes.to_vec())
+        }
+    }
+
+    #[total]
+    pub fn replace(&mut self, bytes: &[u8])
+        ensures { self.new ≡ bytes.now }
+    {
+        if let Self::Long(old) = self {
+            if bytes.len() > INLINE {
+                old.clear();
+                old.extend_from_slice(bytes);
+                return;
+            }
+        }
+        *self = Self::new(bytes);
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn as_slice(&self) -> &[u8]
+        ensures { result.now ≡ self.now }
+    {
+        match self {
+            Self::Inline(bytes, n) => &bytes[..(*n as usize).min(INLINE)],
+            Self::Long(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+impl core::ops::DerefSlice for Key {
+    type Elem = u8;
+    ghost has_elements = { λ key elements. elements ≡ key };
+
+    #[total]
+    #[inline(always)]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 pub struct Entry {
-    pub key: Vec<u8>,
+    pub key: Key,
     pub value: Vec<u8>,
     pub deadline: u64,
 }
@@ -67,7 +136,7 @@ impl Cache {
         ensures unique { specs.Sound result.buckets }
         ensures count { length result.buckets ≡ 4096 }
         ensures empty {
-            (i : ℕ) (es : List types.cache-Entry) →
+            (i : ℕ) (es : List specs.cache-Entry) →
             get_elem? result.buckets i ≡ Some es → length es ≡ 0
         }
     {
@@ -83,7 +152,7 @@ impl Cache {
     #[total]
     pub fn valid_at(&self, b: usize) -> bool
         ensures checked {
-            result ≡ true → (es : List types.cache-Entry) × (get_elem? self.now.buckets b ≡ Some es)
+            result ≡ true → (es : List specs.cache-Entry) × (get_elem? self.now.buckets b ≡ Some es)
                 × (length es ≤ 16) × specs.Unique es 0 × specs.Placed es b
         }
         ensures complete { b < length self.now.buckets → specs.Sound self.now.buckets → result ≡ true }

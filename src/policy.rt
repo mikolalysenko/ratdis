@@ -36,7 +36,7 @@ pub fn owner(slot: u16, count: u16) -> u16
 }
 
 use crate::filter::{self, Bucket};
-use crate::cache::{Entry, MAX_KEY, MAX_VALUE, WAYS};
+use crate::cache::{Entry, Key, MAX_KEY, MAX_VALUE, WAYS};
 use crate::journal::{HEADER, RECORD, LIMIT};
 ghost { from native.List use get_elem? };
 ghost { from native.Bits use test_bit };
@@ -47,17 +47,17 @@ ghost { from native.Bits use test_bit };
 #[total]
 pub fn probe(entries: &[Entry], key: &[u8], now: u64, mask: u64) -> (usize, bool)
     requires skipped {
-        (j : ℕ) (e : types.cache-Entry) → j < 16 → get_elem? entries.now j ≡ Some e →
+        (j : ℕ) (e : specs.cache-Entry) → j < 16 → get_elem? entries.now j ≡ Some e →
             test_bit mask j ≡ false → (now < e.deadline) × (e.key ≢ key.now)
     }
     ensures bound { result.0 ≤ 16 }
     ensures length_bound { result.0 ≤ length entries.now }
     ensures full {
-        result.0 ≡ 16 → (j : ℕ) (e : types.cache-Entry) →
+        result.0 ≡ 16 → (j : ℕ) (e : specs.cache-Entry) →
         j < 16 → get_elem? entries.now j ≡ Some e → now < e.deadline
     }
     ensures first {
-        result.1 ≡ true → (j : ℕ) (e : types.cache-Entry) → j < result.0 →
+        result.1 ≡ true → (j : ℕ) (e : specs.cache-Entry) → j < result.0 →
         get_elem? entries.now j ≡ Some e → now < e.deadline → e.key ≢ key.now
     }
     ensures durable_target {
@@ -68,11 +68,11 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64, mask: u64) -> (usize, bool
     ensures present { result.1 ≡ true → result.0 < length entries.now }
     ensures hit {
         result.1 ≡ true →
-        (e : types.cache-Entry) × (get_elem? entries.now result.0 ≡ Some e)
+        (e : specs.cache-Entry) × (get_elem? entries.now result.0 ≡ Some e)
             × (e.key ≡ key.now) × (now < e.deadline)
     }
     ensures miss {
-        result.1 ≡ false → (j : ℕ) (e : types.cache-Entry) →
+        result.1 ≡ false → (j : ℕ) (e : specs.cache-Entry) →
         j < 16 → get_elem? entries.now j ≡ Some e → now < e.deadline → e.key ≢ key.now
     }
     ensures sole {
@@ -80,11 +80,11 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64, mask: u64) -> (usize, bool
         specs.OnlyAt entries.now key.now now result.0
     }
     ensures safe_target {
-        (e : types.cache-Entry) → result.0 < 16 →
+        (e : specs.cache-Entry) → result.0 < 16 →
         get_elem? entries.now result.0 ≡ Some e → now < e.deadline → e.key ≡ key.now
     }
     ensures vacant {
-        result.1 ≡ false → result.0 < 16 → (e : types.cache-Entry) →
+        result.1 ≡ false → result.0 < 16 → (e : specs.cache-Entry) →
         get_elem? entries.now result.0 ≡ Some e → e.deadline ≤ now
     }
 {
@@ -157,13 +157,13 @@ pub fn deadline(now: u64, amount: u64, seconds: bool) -> Option<u64>
 }
 
 // Probe and replay must *both* establish these preconditions. A replacement
-// reuses the old allocation but must forget its previous bytes and TTL.
+// can reuse storage but must forget its previous bytes and TTL.
 #[total]
 pub fn install(entries: &mut Bucket, i: usize, key: &[u8], value: &[u8], deadline: u64,
     tag: u8, hit: bool)
     requires fingerprint { tag ≡ specs.fingerprint key.now }
     requires reuse {
-        hit ≡ true → (e : types.cache-Entry) → get_elem? entries.old i ≡ Some e → e.key ≡ key.now
+        hit ≡ true → (e : specs.cache-Entry) → get_elem? entries.old i ≡ Some e → e.key ≡ key.now
     }
     requires position { i ≤ length entries.old }
     requires capacity { i < 16 }
@@ -179,7 +179,7 @@ pub fn install(entries: &mut Bucket, i: usize, key: &[u8], value: &[u8], deadlin
         specs.OnlyAt entries.old key.now now i → specs.Unique entries.new now
     }
     ensures stored {
-        (e : types.cache-Entry) × (get_elem? entries.new i ≡ Some e)
+        (e : specs.cache-Entry) × (get_elem? entries.new i ≡ Some e)
             × (e.key ≡ key.now) × (e.value ≡ value.now) × (e.deadline ≡ deadline)
     }
     ensures others {
@@ -190,12 +190,11 @@ pub fn install(entries: &mut Bucket, i: usize, key: &[u8], value: &[u8], deadlin
     entries.tags[i] = filter::control(tag, deadline);
     entries.until = entries.until.min(deadline);
     if i == entries.cells.len() {
-        entries.cells.push(Entry { key: key.to_vec(), value: value.to_vec(), deadline });
+        entries.cells.push(Entry { key: Key::new(key), value: value.to_vec(), deadline });
     } else {
         let e = &mut entries.cells[i];
         if !hit {
-            e.key.clear();
-            e.key.extend_from_slice(key);
+            e.key.replace(key);
         }
         if e.value.len() == value.len() {
             e.value.copy_from_slice(value);
@@ -217,14 +216,14 @@ pub fn erase(entries: &mut Bucket, i: usize)
         (now : ℕ) → specs.Unique entries.old now → specs.Unique entries.new now
     }
     ensures cleared {
-        (e : types.cache-Entry) × (get_elem? entries.new i ≡ Some e) × (e.deadline ≡ 0)
+        (e : specs.cache-Entry) × (get_elem? entries.new i ≡ Some e) × (e.deadline ≡ 0)
     }
     ensures others {
         (j : ℕ) → j ≢ i → get_elem? entries.new j ≡ get_elem? entries.old j
     }
 {
     entries.tags[i] = 0;
-    entries.cells[i] = Entry { key: Vec::new(), value: Vec::new(), deadline: 0 };
+    entries.cells[i] = Entry { key: Key::new(b""), value: Vec::new(), deadline: 0 };
 }
 
 // This is the only persistence barrier for mutation batches. Stop on every

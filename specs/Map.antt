@@ -1,5 +1,5 @@
 from Prim.Native.Nat use ℕ, ◌<◌
-from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry
 from RattleGenerated.Prelude use Some, ◌≡◌
 from native.List use get_elem?
 from std.List use List

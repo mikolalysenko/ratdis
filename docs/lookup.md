@@ -11,6 +11,14 @@ The table has 4,096 buckets of at most 16 entries. Each bucket carries 16 contro
 * A hit needs full byte equality and a live deadline. If all 16 lanes collide, the normal bounded search still decides the result. At the maximum representable clock, even the persistent sentinel has expired and every lane is eligible.
 * A SET that hits leaves the key bytes in place. Same-size values can be copied directly. Mismatched lengths still replace the entire value.
 
+### Keeping short keys in the entry
+
+[Umbra](https://www.vldb.org/cidrdb/papers/2020/p29-neumann-cidr20.pdf#page=5) and [DuckDB](https://www.duckdb.org/2026/10/02/dimension-tables) put short strings directly in a fixed-size header. Ratdis uses the same idea for binary keys. A [key](../src/cache.rt) of at most 30 bytes lives beside the value vector and deadline. A candidate hit can check all those bytes without following a separate key pointer. Longer keys still use a vector, which can be reused when an expired position takes another long key.
+
+On the current x86-64 target an entry occupies 64 bytes, up from 56. This costs eight extra bytes per allocated position, including unused vector capacity. It avoids a heap allocation for each nonempty short key. Actual memory use depends on key lengths, bucket occupancy and allocator rounding.
+
+Both representations have the same [logical type](../specs/Key.antt). The inline model takes exactly the recorded prefix, so zero padding is invisible and trailing zero bytes within the prefix remain significant. Construction and replacement must produce the supplied byte list. Reading the key must return that full list. Bucket choice, comparisons, compaction and journal encoding all use those same bytes. The [boundary tests](../tests/test_filter.py) also exercise an expired position that changes from a long key to a short one and back before replay.
+
 ### Avoiding a scan of live leases
 
 Redis's [field expiration design](https://redis.io/blog/hash-field-expiration-architecture-and-benchmarks/) collects expiration times into intervals. Ratdis has a different constraint. A journal position fixes the home bucket and its 16-entry limit. A single lower bound per bucket is enough to reject unexpired, unrelated keys during lookup.

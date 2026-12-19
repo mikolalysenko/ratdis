@@ -119,7 +119,7 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
         out.new ≡ out.old ++ specs.Answer entries.old b result.0 result.1 chosen now log.old three
     }
     ensures unrelated {
-        (j : ℕ) (e : types.cache-Entry) → now < e.deadline → e.key ≢ request.now.key.now →
+        (j : ℕ) (e : specs.cache-Entry) → now < e.deadline → e.key ≢ request.now.key.now →
         (get_elem? entries.old j ≡ Some e → get_elem? entries.new j ≡ Some e)
         × (get_elem? entries.new j ≡ Some e → get_elem? entries.old j ≡ Some e)
     }
@@ -127,14 +127,14 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
         let chosen = specs.effective request.now entries.old result.0 result.1 in
         0 < chosen.deadline → result.0 < 16 →
         specs.allowed entries.old b result.0 result.1 chosen now log.old ≡ true →
-        (e : types.cache-Entry) × (get_elem? entries.new result.0 ≡ Some e)
+        (e : specs.cache-Entry) × (get_elem? entries.new result.0 ≡ Some e)
             × (e.key ≡ chosen.key.now) × (e.value ≡ chosen.value.now) × (e.deadline ≡ chosen.deadline)
     }
     ensures removed {
         let chosen = specs.effective request.now entries.old result.0 result.1 in
         length entries.old ≤ 16 → specs.Unique entries.old 0 →
         chosen.delete ≡ true → specs.allowed entries.old b result.0 result.1 chosen now log.old ≡ true →
-        (j : ℕ) (e : types.cache-Entry) → get_elem? entries.new j ≡ Some e → now < e.deadline →
+        (j : ℕ) (e : specs.cache-Entry) → get_elem? entries.new j ≡ Some e → now < e.deadline →
             e.key ≢ chosen.key.now
     }
     ensures durable_expiry {
@@ -145,7 +145,7 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
         (before after : types.journal-Journal) → log.old ≡ Some before → log.new ≡ Some after →
         (before.floor ≤ after.floor)
         × (0 < chosen.deadline → chosen.deadline < 18446744073709551615 → now ≤ after.floor)
-        × ((j : ℕ) (e : types.cache-Entry) → get_elem? entries.old j ≡ Some e →
+        × ((j : ℕ) (e : specs.cache-Entry) → get_elem? entries.old j ≡ Some e →
             e.key ≡ chosen.key.now → e.deadline ≤ now → e.deadline ≤ after.floor)
     }
     ensures placement {
