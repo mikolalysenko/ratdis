@@ -197,6 +197,7 @@ BUGS = [
     ("net-deferred", "f.used == remaining", "f.used <= remaining"),
     ("net-deferred", "t.slots.len() >= 16384", "t.slots.len() > 16384"),
     ("net-impl-Peer-segment", "let at = self.sent - self.output.len();", "let at = self.sent;"),
+    ("net-chunk", "tail.len().min(OUTPUT)", "tail.len().min(OUTPUT - 1)"),
     ("net-consume", "let mut pos = 0;", "if bytes.len() == 44 { return (0, false, false); } let mut pos = 0;"),
     ("net-impl-Peer-process", "if pos != 0 { self.active = now; }", "if pos != 8192 { self.active = now; }"),
     ("net-pool", "free.push(cap - 1 - i);", "free.push(cap - 1);"),

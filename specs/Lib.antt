@@ -141,6 +141,6 @@ pub from Finish use Finished, Resolved, Resolutions, CompletedGroup
 pub mod Group
 pub from Group use Polling, Visiting, Visited, GroupPrefix, state, Gathering, Gathered, Serving, ServedGroup
 pub mod Emit
-pub from Emit use Ticket, Queued, TicketOrder, Issuing, Issued, Flushing, Flushed
+pub from Emit use MapOffer, Ticket, Queued, TicketOrder, Issuing, Issued, Flushing, Flushed
 pub mod Commit
 pub from Commit use Mirrored, Deciding, Decided

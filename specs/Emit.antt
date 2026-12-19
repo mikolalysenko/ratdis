@@ -1,7 +1,7 @@
 -- The epoll token identifies a peer. Only queued output is selected and
 -- every send starts at that peer's own unsent byte offset. A private
 -- prefix is offered in full before any shared map segment.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌, min
 from Rattle.ratdis.types use net-Peer, journal-Journal, delivery-Reply
 from Rattle.ratdis.specs.Release use Sending
 from Rattle.ratdis.specs.Pipeline use queue
@@ -19,6 +19,13 @@ Pending peers slots token action peer =
     (action ≡ 2) × (token < length peers) × (get_elem? peers token ≡ Some (Some peer))
     × (peer.sent < length (queue peer.output slots peer.shared))
 
+-- A shared send always offers the full turn budget or the exact
+-- remaining suffix, even when this is the only ready socket.
+abbrev pub MapOffer : List ℕ → net-Peer → ℕ → Type 0
+MapOffer slots peer size =
+    length peer.output ≤ peer.sent →
+        (peer.shared ≡ true) × (size ≡ min (length slots - (peer.sent - length peer.output)) 65536)
+
 abbrev pub Ticket : List (Option net-Peer) → List ℕ → ℕ → ℕ → Option delivery-Reply → Type 0
 Ticket peers slots token action it =
     elim it [
@@ -28,6 +35,7 @@ Ticket peers slots token action it =
             × (r.bytes.now ≡ take (length r.bytes.now) (drop peer.sent (queue peer.output slots peer.shared)))
             × (peer.sent < length peer.output → r.bytes.now ≡ drop peer.sent peer.output)
             × (length peer.output ≤ peer.sent → length r.bytes.now ≤ 65536)
+            × MapOffer slots peer (length r.bytes.now)
     ]
 
 abbrev pub Queued : List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ → List delivery-Reply → Type 0

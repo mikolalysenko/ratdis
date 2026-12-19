@@ -2,13 +2,43 @@
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.types use delivery-Reply
 from Rattle.ratdis.specs.Group use Peers
-from Rattle.ratdis.specs.Emit use TicketOrder, Ticket
+from Rattle.ratdis.specs.Emit use TicketOrder, Ticket, Queued
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, at_bound, same_or_not
 from RattleGenerated.Prelude use Some, None, Option
 from native.List use length, length-append, get_elem?, get_or
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, subst
+
+-- Recover each concrete reply's source without assuming unique tokens.
+locate : (first out : List delivery-Reply) (it : Option delivery-Reply) →
+    out ≡ elim it [ None ↦ first | Some reply ↦ first ++ [ reply ] ] →
+    (k : ℕ) (r : delivery-Reply) → get_elem? out k ≡ Some r →
+    (get_elem? first k ≡ Some r) ⊎ (it ≡ Some r)
+locate first out None unchanged k r at = inl (grind only (unchanged, at))
+locate first out (Some v) appended k r at =
+    let compare : (k < length first) ⊎ (length first ≤ k) = omega in
+    elim compare [
+        inl before ↦ inl (grind only (appended, at, at_front first [ v ] k before))
+      | inr later ↦
+            let here : k ≡ length first = grind only
+                (later, at_bound out k at, appended, length-append first [ v ]) in
+            inr (grind only (appended, at, here, at_end first v))
+    ]
+
+pub offered : (ps : Peers) (slots events actions : List ℕ) (m : ℕ) (rs : List delivery-Reply) →
+    Queued ps slots events actions m rs →
+    (k : ℕ) (r : delivery-Reply) → get_elem? rs k ≡ Some r →
+    (i : ℕ) × (i < m) × Ticket ps slots (get_or events i 0) (get_or actions i 0) (Some r)
+offered ps slots events actions zero rs empty k r at = absurd (grind only (empty, at_bound rs k at))
+offered ps slots events actions (suc m) rs step k r at =
+    elim (locate step.0 rs step.2 step.4 k r at) [
+        inl before ↦
+            let found = offered ps slots events actions m step.0 step.1 k r before in
+            (found.0, omega only found.1, found.2)
+      | inr here ↦ (m, omega, subst (λ choice.
+            Ticket ps slots (get_or events m 0) (get_or actions m 0) choice) here step.3)
+    ]
 
 abbrev pub Match : Peers → List ℕ → List ℕ → List ℕ → ℕ → List delivery-Reply → ℕ → Type 0
 Match ps slots events actions i rs k =

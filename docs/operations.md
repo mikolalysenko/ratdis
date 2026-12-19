@@ -138,10 +138,12 @@ resident set was 202,660 KiB. This run used short keys and responses with
 an almost empty cache. It excludes client and kernel memory.
 
 Size memory for the cache, the current journal group and per-connection
-buffers. At 16,384 sessions, 8 KiB input and the initial 16 KiB output
-capacity per peer already reserve 384 MiB. The logical input and private
-output queues together can reach 80 KiB per session, or 10 MiB at the
-default limit and 1,280 MiB at the maximum. Each owner keeps one encoded
+buffers. At 16,384 sessions, 8 KiB input and the initial 128 bytes of
+output capacity per peer reserve 130 MiB. Private output retains capacity
+after serving replies. Large values and deep pipelines can increase
+resident memory after admission. Logical input and private output queues
+together can reach 80 KiB per session, or 10 MiB at the default limit and
+1,280 MiB at the maximum. Each owner keeps one encoded
 slot map of at most 1.58 MiB. Isolated discovery requests, replies that
 reach the output threshold and final maps of at least 16 KiB share this
 map even when a client stalls. Other pipelined maps can use the private

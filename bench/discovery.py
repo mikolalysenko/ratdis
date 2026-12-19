@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import selectors
 import socket
 from statistics import median
 import time
@@ -28,13 +29,16 @@ def connect(stack, port):
     return sock
 
 
-def receive(sock, scratch, expected):
-    pos = 0
+def checked_chunk(sock, scratch, expected, pos):
+    n = sock.recv_into(scratch, min(len(scratch), len(expected) - pos))
+    if n == 0 or not expected.startswith(scratch[:n], pos):
+        raise ValueError(f"unexpected response at offset {pos}")
+    return pos + n
+
+
+def receive(sock, scratch, expected, pos=0):
     while pos < len(expected):
-        n = sock.recv_into(scratch, min(len(scratch), len(expected) - pos))
-        if n == 0 or not expected.startswith(scratch[:n], pos):
-            raise ValueError(f"unexpected response at offset {pos}")
-        pos += n
+        pos = checked_chunk(sock, scratch, expected, pos)
 
 
 def retained(proc, port, peers, scratch, reply):
@@ -102,11 +106,82 @@ def timed(proc, sock, scratch, reply, depth, mib):
                 maps_per_s=round(1e9 * maps / elapsed, 1))
 
 
+def concurrent_get(port, probe, scratch, expected, readers, samples):
+    """One small GET in flight alongside a fixed outstanding depth per map reader."""
+    # Two zero bytes have CRC16 zero and always route to owner zero.
+    key = b"\x00\x00"
+    query = frame("GET", key)
+    result = b"$3\r\nhit\r\n"
+    probe.sendall(frame("SET", key, b"hit"))
+    receive(probe, scratch, b"+OK\r\n")
+    window = 4
+    with ExitStack() as stack:
+        selector = stack.enter_context(selectors.DefaultSelector())
+        selector.register(probe, selectors.EVENT_READ)
+        clients = [connect(stack, port) for _ in range(readers)]
+        for sock in clients:
+            sock.sendall(SLOTS * window)
+        for i, sock in enumerate(clients):
+            receive(sock, scratch, expected)
+            sock.sendall(SLOTS)
+            selector.register(sock, selectors.EVENT_READ, data=i)
+        offsets = [0] * readers
+        total = 0
+        times = []
+        started = sent = time.monotonic_ns()
+        probe.sendall(query)
+        while len(times) < samples:
+            ready = selector.select(timeout=15)
+            if not ready:
+                raise TimeoutError("no discovery or GET progress")
+            # Handle a readable probe before draining another map chunk.
+            ready.sort(key=lambda item: item[0].data is not None)
+            for event, _ in ready:
+                if event.data is None:
+                    receive(probe, scratch, result)
+                    now = time.monotonic_ns()
+                    times.append(now - sent)
+                    if len(times) == samples:
+                        break
+                    sent = time.monotonic_ns()
+                    probe.sendall(query)
+                else:
+                    sock = event.fileobj
+                    i = event.data
+                    at = offsets[i]
+                    end = checked_chunk(sock, scratch, expected, at)
+                    total += end - at
+                    if end == len(expected):
+                        sock.sendall(SLOTS)
+                        end = 0
+                    offsets[i] = end
+            if time.monotonic_ns() - sent > 15_000_000_000:
+                raise TimeoutError("no GET progress")
+        elapsed = now - started
+        # Verify every outstanding byte after timing. Each reader always
+        # has exactly window replies including its current partial map.
+        for sock, offset in zip(clients, offsets, strict=True):
+            receive(sock, scratch, expected, offset)
+            for _ in range(window - 1):
+                receive(sock, scratch, expected)
+            sock.sendall(PING)
+            receive(sock, scratch, PONG)
+        probe.sendall(PING)
+        receive(probe, scratch, PONG)
+        times.sort()
+        return dict(readers=readers, outstanding_per_reader=window, samples=samples,
+                    map_bytes=total, seconds=round(elapsed / 1e9, 6),
+                    p50_us=round(median(times) / 1e3, 3),
+                    p95_us=round(times[(95 * samples - 1) // 100] / 1e3, 3),
+                    p99_us=round(times[(99 * samples - 1) // 100] / 1e3, 3),
+                    maximum_us=round(times[-1] / 1e3, 3))
+
+
 def trial(opts, binary, count, include_memory):
     # All ports have five decimal digits so serialized lengths agree.
     base = free_range(1, minimum=10000)
     args = [binary, "--port", str(base), "--cluster", str(base), str(count),
-            "--max-clients", str(opts.peers + 4)]
+            "--max-clients", str(opts.peers + sum(opts.readers) + 4)]
     expected = slot_map(base, ["127.0.0.1"] * count)
     scratch = memoryview(bytearray(131072))
     with ExitStack() as stack:
@@ -117,6 +192,9 @@ def trial(opts, binary, count, include_memory):
         row = dict(costs=costs)
         if include_memory and opts.peers:
             row["retained"] = retained(proc, base, opts.peers, scratch, expected)
+        if opts.readers:
+            row["get"] = [concurrent_get(base, sock, scratch, expected, readers, opts.probes)
+                          for readers in [0, *opts.readers]]
         return row
 
 
@@ -129,6 +207,9 @@ def main():
     parser.add_argument("--depths", type=int, nargs="+", default=[1, 4])
     parser.add_argument("--mib", type=int, default=16, help="approximate payload budget per timing")
     parser.add_argument("--peers", type=int, default=32, help="sample retained memory on first trial")
+    parser.add_argument("--readers", type=int, nargs="+", default=[],
+                        help="also measure small GET latency with this many active discovery clients")
+    parser.add_argument("--probes", type=int, default=256, help="GET samples per reader count")
     parser.add_argument("--cpus", type=int, nargs=2, metavar=("SERVER", "CLIENT"))
     args = parser.parse_args()
     available = sorted(os.sched_getaffinity(0))
@@ -137,6 +218,9 @@ def main():
         parser.error("need two available CPUs")
     if args.trials < 1 or args.mib < 1 or not 0 <= args.peers <= 512:
         parser.error("use positive trials and payload budget and at most 512 extra peers")
+    if (args.probes < 1 or args.probes > 65536 or any(n < 1 or n > 32 for n in args.readers)
+            or len(set(args.readers)) != len(args.readers)):
+        parser.error("use distinct reader counts from 1 to 32 and 1 through 65,536 probes")
     if any(n < 2 or n > 16384 for n in args.counts) or any(d < 1 or d > 128 for d in args.depths):
         parser.error("use 2 through 16,384 owners and depths 1 through 128")
     os.sched_setaffinity(0, {args.cpus[1]})
@@ -147,7 +231,7 @@ def main():
                   if l.startswith("model name")), "unknown")
     print(json.dumps(dict(cpus=args.cpus, model=model, kernel=platform.release(),
                           python=platform.python_version(), trials=args.trials,
-                          peers=args.peers, depths=args.depths, mib=args.mib,
+                          peers=args.peers, depths=args.depths, mib=args.mib, readers=args.readers, probes=args.probes,
                           sha256={k: sha256(v.read_bytes()).hexdigest() for k, v in bins.items()})), flush=True)
     for count in args.counts:
         rows = []
