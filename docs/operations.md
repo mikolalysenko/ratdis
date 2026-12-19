@@ -134,8 +134,9 @@ buffers. At 16,384 sessions, 8 KiB input and the initial 16 KiB output
 capacity per peer already reserve 384 MiB. The logical input and private
 output queues together can reach 80 KiB per session, or 10 MiB at the
 default limit and 1,280 MiB at the maximum. Each owner keeps one encoded
-slot map of at most 1.58 MiB. A discovery reply that reaches the output
-threshold shares this map even when a client stalls. Include vector growth,
+slot map of at most 1.58 MiB. Isolated discovery requests and replies
+that reach the output threshold share this map even when a client stalls.
+Smaller pipelined maps can use the private queue. Include vector growth,
 allocator slack, kernel socket buffers and a transient replacement file
 in capacity tests. Use [the work model](scaling.md) to check the most
 heavily loaded owner.

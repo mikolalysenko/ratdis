@@ -274,12 +274,13 @@ fn chunk(bytes: &[u8], at: usize) -> &[u8]
 
 #[total]
 #[inline]
-fn deferred(t: &Topology, f: &Frame<'_>, used: usize) -> bool
+fn deferred(t: &Topology, f: &Frame<'_>, used: usize, remaining: usize) -> bool
     requires { used < 65536 }
-    ensures valid { result ≡ true → specs.Deferred f.now t.now used }
-    ensures complete { specs.Deferred f.now t.now used → result ≡ true }
+    ensures valid { result ≡ true → specs.Deferred f.now t.now used remaining }
+    ensures complete { specs.Deferred f.now t.now used remaining → result ≡ true }
 {
-    t.count != 1 && t.slots.len() >= OUTPUT - used && f.count == 2
+    t.count != 1 && f.count == 2
+        && (t.slots.len() >= OUTPUT - used || (used == 0 && f.used == remaining && !t.slots.is_empty()))
         && word(f.args[0], b"CLUSTER") && word(f.args[1], b"SLOTS")
 }
 
@@ -306,16 +307,19 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
     ensures stopped {
         session.new.close ≡ false → specs.Stopped bytes.now result.0 (specs.queue out.new store.new.topology.slots result.2)
     }
-    ensures shared { result.2 ≡ true → (length out.new < 65536) × (65536 ≤ length out.new + length store.new.topology.slots) }
+    ensures shared {
+        result.2 ≡ true → (length out.new < 65536) × (0 < length store.new.topology.slots)
+            × ((65536 ≤ length out.new + length store.new.topology.slots) ⊎ (result.0 ≡ length bytes.now))
+    }
 {
     let mut pos = 0;
     while pos < bytes.len() && out.len() < OUTPUT && !session.close {
         // Borrow the decoded frame so dispatch needn't copy spare argument slots.
         match &resp::parse(&bytes[pos..]) {
             Ok(request) => {
-                // A shared map fills this output group. Resume the
-                // remaining pipeline on EPOLLOUT after its last segment.
-                if deferred(&store.topology, request, out.len()) {
+                // Borrow the map for a lone query or when it fills the
+                // group. In the second case EPOLLOUT resumes any suffix.
+                if deferred(&store.topology, request, out.len(), bytes.len() - pos) {
                     return (pos + request.used, false, true);
                 }
                 store.execute(request, session, now, out);

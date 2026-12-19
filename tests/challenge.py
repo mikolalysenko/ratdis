@@ -174,6 +174,7 @@ BUGS = [
     ("net-merge", "while j < m && n < EVENTS", "while j + 1 < m && n < EVENTS"),
     ("net-impl-Peer-finish", "let full = total >= OUTPUT;", "let full = self.output.len() >= OUTPUT;"),
     ("net-deferred", 'word(f.args[1], b"SLOTS")', 'word(f.args[1], b"STATS")'),
+    ("net-deferred", "f.used == remaining", "f.used <= remaining"),
     ("net-impl-Peer-segment", "let at = self.sent - self.output.len();", "let at = self.sent;"),
     ("net-consume", "let mut pos = 0;", "if bytes.len() == 44 { return (0, false, false); } let mut pos = 0;"),
     ("net-impl-Peer-process", "if pos != 0 { self.active = now; }", "if pos != 8192 { self.active = now; }"),
