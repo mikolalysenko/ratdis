@@ -435,29 +435,76 @@ def proof_failure(package, function, output):
     return False
 
 
-def challenge(run, source, scratch):
+def batches(bugs, limit=8):
+    """Balance independent modules over the minimum number of batches."""
+    modules = {}
+    for bug in bugs:
+        modules.setdefault(bug[0].split("-")[0], []).append(bug)
+    if not modules:
+        return []
+    count = max(max(map(len, modules.values())), (len(bugs) + limit - 1) // limit)
+    groups = [[] for _ in range(count)]
+    for items in sorted(modules.values(), key=len, reverse=True):
+        # Distinct files per pass. Mutations never see another mutation
+        # of their own source file or reuse a diagnostic from that file.
+        groups.sort(key=len)
+        for batch, bug in zip(groups, items):
+            batch.append(bug)
+    return groups
+
+
+def trial(run, package, bugs):
+    originals = {}
+    try:
+        for fn, old, wrong, *_ in bugs:
+            path = package / "src" / (fn.split("-")[0] + ".rt")
+            if path in originals:
+                raise ValueError(f"duplicate module in one trial: {path}")
+            clean = originals[path] = path.read_text()
+            if clean.count(old) != 1:
+                raise SystemExit(f"stale negative control: {old!r}")
+            path.write_text(clean.replace(old, wrong))
+        targets = [b[0] for b in bugs]
+        return run(package, targets if len(targets) > 1 else targets[0])
+    finally:
+        for path, clean in originals.items():
+            path.write_text(clean)
+
+
+def check_code(run, package, bugs, *, focused):
+    failures = []
+    for batch in batches(bugs) if focused else ([bug] for bug in bugs):
+        result = trial(run, package, batch)
+        for bug in batch:
+            fn, _, wrong, *where = bug
+            answer = result
+            if len(batch) > 1:
+                # --no-callees uses the other functions' unchanged contracts.
+                # Require a separate named witness for every body. A failed
+                # command, a type error elsewhere or a truncated log cannot
+                # stand in for an individual rejection.
+                if (not answer.returncode or not proof_failure(package, fn, answer.stdout)
+                        or (where and where[0] not in answer.stdout)):
+                    print(f"checking {fn} again in isolation", flush=True)
+                    answer = trial(run, package, [bug])
+            matched = where[0] in answer.stdout if where else proof_failure(package, fn, answer.stdout)
+            if answer.returncode == 0 or not matched:
+                print(answer.stdout[-5000:])
+                failures.append(f"missing rejection for {fn}: {wrong!r}")
+                print(failures[-1], flush=True)
+                continue
+            print(f"rejected {fn}: {wrong!r}", flush=True)
+    return failures
+
+
+def challenge(run, source, scratch, *, focused=False):
     with tempfile.TemporaryDirectory(dir=scratch, prefix="check_") as directory:
         package = Path(directory)
         for name in ["src", "proofs", "specs"]:
             if (source / name).is_dir():
                 shutil.copytree(source / name, package / name)
         shutil.copy(source / "BUILD.bazel", package)
-        failures = []
-        for fn, old, wrong, *where in BUGS:
-            path = package / "src" / (fn.split("-")[0] + ".rt")
-            clean = path.read_text()
-            if clean.count(old) != 1:
-                raise SystemExit(f"stale negative control: {old!r}")
-            path.write_text(clean.replace(old, wrong))
-            result = run(package, fn)
-            path.write_text(clean)
-            matched = where[0] in result.stdout if where else proof_failure(package, fn, result.stdout)
-            if result.returncode == 0 or not matched:
-                print(result.stdout[-5000:])
-                failures.append(f"missing rejection for {fn}: {wrong!r}")
-                print(failures[-1], flush=True)
-                continue
-            print(f"rejected {fn}: {wrong!r}", flush=True)
+        failures = check_code(run, package, BUGS, focused=focused)
 
         entry = package / "src" / "main.rt"
         original = entry.read_text()
@@ -559,11 +606,12 @@ def bazel(package, function=None, *, focused=False):
         # The positive build always checks the full verdict first. For the
         # mutant, ask the same solver to reject the specific changed item.
         # Model mutations and any ambiguous diagnostic get a full rebuild.
-        prefix = function.removesuffix("-io")
+        names = function if isinstance(function, list) else [function]
+        selectors = [arg for name in names for arg in ("--only", name.removesuffix("-io"))]
         result = subprocess.run(["bazel", "run", "--color=no", "--jobs=2", *flags,
-                                 target + ".dev", "--", "--only", prefix, "--no-callees"],
+                                 target + ".dev", "--", *selectors, "--no-callees"],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if result.returncode and proof_failure(package, function, result.stdout):
+        if isinstance(function, list) or (result.returncode and proof_failure(package, function, result.stdout)):
             return result
         print(f"checking {function} again with a full build", flush=True)
     return subprocess.run(["bazel", "build", "--color=no", "--jobs=2", *flags, target],
@@ -573,6 +621,6 @@ def bazel(package, function=None, *, focused=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--focused", action="store_true",
-                        help="first try a focused theorem check on each code mutation")
+                        help="group code trials by distinct module and retry ambiguous results in isolation")
     args = parser.parse_args()
-    challenge(lambda *params: bazel(*params, focused=args.focused), Path.cwd(), Path.cwd())
+    challenge(lambda *params: bazel(*params, focused=args.focused), Path.cwd(), Path.cwd(), focused=args.focused)
