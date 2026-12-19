@@ -5,7 +5,7 @@ from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
 from Rattle.ratdis.specs.Resume use EqualPrefix
 from Rattle.ratdis.specs.Replay use CanRead
 from Rattle.ratdis.specs.Read use Retains
-from Rattle.ratdis.specs.Emit use Indexed
+from Rattle.ratdis.specs.Emit use TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
 from Rattle.ratdis.crate.given use net-settle-given
 from Rattle.ratdis.crate.given use
@@ -262,7 +262,7 @@ abbrev pub net-queue {𝓁} : net-queue-given {𝓁, _}
 net-queue = record {
   loop-i = λ now. (now.count ≤ now.i) × (now.i ≤ now.n)
     × Queued now.peers.now now.slots.now now.events.now now.actions.now now.i (take now.count now.replies.old)
-    × Indexed now.peers.now now.slots.now now.events.now now.actions.now now.i
+    × TicketOrder now.peers.now now.slots.now now.events.now now.actions.now now.i
         (take now.count now.replies.old) (take now.i now.positions.old);
   loop-i-measure = λ now. now.n - now.i;
 }

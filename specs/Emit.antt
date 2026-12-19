@@ -40,11 +40,11 @@ Queued peers slots events actions (suc i) out =
 
 -- Compaction can skip events without replies. A real ticket uses the
 -- next dense result index, while an absent ticket uses the sentinel 64.
-abbrev pub Indexed : List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ →
+abbrev pub TicketOrder : List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ →
     List delivery-Reply → List ℕ → Type 0
-Indexed _ _ _ _ zero out positions = (out ≡ []) × (positions ≡ [])
-Indexed peers slots events actions (suc i) out positions =
-    (first : List delivery-Reply) × (prior : List ℕ) × Indexed peers slots events actions i first prior
+TicketOrder _ _ _ _ zero out positions = (out ≡ []) × (positions ≡ [])
+TicketOrder peers slots events actions (suc i) out positions =
+    (first : List delivery-Reply) × (prior : List ℕ) × TicketOrder peers slots events actions i first prior
     × (r : Option delivery-Reply)
     × Ticket peers slots (get_or events i 0) (get_or actions i 0) r
     × (out ≡ elim r [ None ↦ first | Some reply ↦ first ++ [ reply ] ])
@@ -74,5 +74,5 @@ abbrev pub Flushed : Option journal-Journal → List (Option net-Peer) → List 
     List ℕ → List ℤ → List Exchange → List Exchange → Bool → Type 0
 Flushed log peers slots events actions n positions results before after ok =
     (replies : List delivery-Reply) × Queued peers slots events actions n replies
-    × Indexed peers slots events actions n replies (take n positions)
+    × TicketOrder peers slots events actions n replies (take n positions)
     × Issued log replies results before after ok

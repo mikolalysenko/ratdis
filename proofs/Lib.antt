@@ -12,7 +12,7 @@ from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-tur
 from Rattle.ratdis.specs.Group use state
 from native.List use set-get_or
 from Rattle.ratdis.crate.needs use net-queue-loop-i-preserved-goal
-from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing, Indexed
+from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing, TicketOrder
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Prim.Native.Nat use ◌*◌
 from RattleGenerated.Prelude use None, Some
@@ -1267,7 +1267,7 @@ net-queue-loop-i-preserved known =
                 present.count.is, known.slot_for.ensures.value, len)
           | inr absent ↦ grind only (absent.in-None.is, absent.count-is, known.slot_for.ensures.value)
         ] in
-    let mapped : Indexed a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i)
+    let mapped : TicketOrder a.peers.now a.slots.now a.events.now a.actions.now (suc cur.i)
         output (take (suc cur.i) placed) =
         (first, prior, cur.invariant.3, reply, choice, exact,
             grind only (correct, wrote, take-set_of_le)) in
@@ -1276,7 +1276,7 @@ net-queue-loop-i-preserved known =
         omega only (known.loop-i-test.is, known.i.is),
         subst (λ i. Queued a.peers.now a.slots.now a.events.now a.actions.now i output)
             step more,
-        subst (λ i. Indexed a.peers.now a.slots.now a.events.now a.actions.now i output (take i placed))
+        subst (λ i. TicketOrder a.peers.now a.slots.now a.events.now a.actions.now i output (take i placed))
             step mapped)
 
 pub net-visit-io-returns-else-peers {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
