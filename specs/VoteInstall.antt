@@ -1,0 +1,32 @@
+-- An uploaded and validated snapshot can only receive an OK after
+-- marking the frontier, syncing the stage, renaming and syncing the directory.
+from Prim.Native.Nat use ℕ
+from Rattle.ratdis.types use replication-Identity, consensus-Position
+from Rattle.ratdis.specs.Vote use receipt, Replied
+from Rattle.ratdis.specs.Promote use replica_stage, replica_name
+from Rattle.ratdis.specs.Release use Marking, Marked
+from Rattle.ratdis.specs.Rename use Replacing, Replaced
+from Rattle.ratdis.specs.Transfer use Push
+from Rattle.std.specs.System.Io use Exchange
+from std.Bool use true, false
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+abbrev pub PublishingVote : ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → Type 0
+PublishingVote peer dir fd id next before log =
+    Marking fd next.bytes before log
+    ⊎ ((mark : List Exchange) × Marked fd next.bytes before mark true
+        × (Replacing dir fd replica_stage replica_name mark log
+          ⊎ ((ready : List Exchange) × Replaced dir fd replica_stage replica_name mark ready true
+             × Push peer (receipt id next.term next) ready log)))
+
+abbrev pub PublishedVote : ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → ℕ → Type 0
+PublishedVote peer dir fd id next before after status =
+    ((status ≡ 2) × Marked fd next.bytes before after false)
+    ⊎ ((mark : List Exchange) × Marked fd next.bytes before mark true
+        × (((status ≡ 2) × Replaced dir fd replica_stage replica_name mark after false)
+          ⊎ ((ready : List Exchange) × Replaced dir fd replica_stage replica_name mark ready true
+             × Replied peer (receipt id next.term next) ready after status)))

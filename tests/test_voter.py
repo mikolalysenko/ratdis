@@ -223,6 +223,38 @@ class StorageProtocol(unittest.TestCase):
             self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.full))
             self.assertEqual(self.v.ask(INSTALL, 1, target, wal() + self.value)[:3], (OK, 1, target))
 
+    def test_failed_install_rename_withholds_receipt_and_requires_recovery(self):
+        # Force renameat2 to reject a directory at the destination. Keep
+        # the accepted inode intact and restore it before offline recovery.
+        original = wal() + self.value
+        target = (1, 1, len(original))
+        saved = self.replica.with_suffix(".saved")
+        marker = self.replica.with_name("ratdis.failed")
+        with self.v.running() as proc:
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[:3], (OK, 1, self.full))
+            self.replica.rename(saved)
+            self.replica.mkdir()
+            try:
+                with socket.create_connection(("127.0.0.1", self.v.port), timeout=4) as client:
+                    client.sendall(self.v.packet(INSTALL, 1, target, original))
+                    self.assertEqual(client.recv(1), b"")
+                self.assertEqual(proc.wait(timeout=4), 1)
+                self.assertTrue(marker.is_file())
+            finally:
+                self.replica.rmdir()
+                saved.rename(self.replica)
+        self.check(False)
+        recovery = subprocess.run([*self.v.args(), "--recover"], capture_output=True, timeout=4)
+        self.assertEqual(recovery.returncode, 0, recovery)
+        self.check(True)
+        with self.v.running():
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.full))
+            self.assertEqual(self.v.ask(FETCH, 1, self.full)[-1], original)
+            self.assertEqual(self.v.ask(INSTALL, 1, target, original)[:3], (OK, 1, target))
+        with self.v.running():
+            self.assertEqual(self.v.ask(FETCH, 1, target)[-1], original)
+
     def test_full_disk_staging_install_recovers_the_previous_generation(self):
         try:
             ctypes.CDLL("libseccomp.so.2")
@@ -378,25 +410,44 @@ class StorageProtocol(unittest.TestCase):
             self.assertGreater(recovery.returncode, 0, recovery)
             self.assertEqual(self.replica.read_bytes(), original[:HEAD.size+n])
 
+    def lose_response(self, proc, packet):
+        # Open a real stream and establish that the server accepted it.
+        with socket.create_connection(("127.0.0.1", self.v.port), timeout=3) as s:
+            s.sendall(self.v.packet(INSPECT))
+            header = HEAD.unpack(s.recv(HEAD.size, socket.MSG_WAITALL))
+            self.assertEqual(header[5:10], (OK, 1, *self.base))
+            proc.send_signal(signal.SIGSTOP)
+            _, status = os.waitpid(proc.pid, os.WUNTRACED)
+            self.assertTrue(os.WIFSTOPPED(status))
+            try:
+                # Queue the entire command in the accepted socket, then
+                # reset it before the voter can send its response.
+                s.sendall(packet)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                s.close()
+            finally:
+                proc.send_signal(signal.SIGCONT)
+
+    def test_losing_install_reply_keeps_the_new_generation(self):
+        target = (1, 1, self.full[-1])
+        original = wal() + self.value
+        with self.v.running() as proc:
+            self.install()
+            self.lose_response(proc, self.v.packet(INSTALL, 1, target, original))
+            until = time.monotonic() + 3
+            while self.v.ask(INSPECT)[2] != target:
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.01)
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], REFUSED)
+            self.assertEqual(self.v.ask(FETCH, 1, target)[-1], original)
+        with self.v.running():
+            self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, target))
+            self.assertEqual(self.v.ask(FETCH, 1, target)[-1], original)
+
     def test_losing_ack_keeps_the_durable_accept(self):
         with self.v.running() as proc:
             self.install()
-            # Open a real stream and establish that the server accepted it.
-            with socket.create_connection(("127.0.0.1", self.v.port), timeout=3) as s:
-                s.sendall(self.v.packet(INSPECT))
-                header = HEAD.unpack(s.recv(HEAD.size, socket.MSG_WAITALL))
-                self.assertEqual(header[5:10], (OK, 1, *self.base))
-                proc.send_signal(signal.SIGSTOP)
-                _, status = os.waitpid(proc.pid, os.WUNTRACED)
-                self.assertTrue(os.WIFSTOPPED(status))
-                try:
-                    # Queue the entire APPEND in the accepted socket, then
-                    # reset it before the voter can send its response.
-                    s.sendall(self.v.packet(APPEND, 1, self.base, self.value))
-                    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                    s.close()
-                finally:
-                    proc.send_signal(signal.SIGCONT)
+            self.lose_response(proc, self.v.packet(APPEND, 1, self.base, self.value))
             until = time.monotonic() + 3
             while self.v.ask(INSPECT)[2] != self.full:
                 self.assertLess(time.monotonic(), until)

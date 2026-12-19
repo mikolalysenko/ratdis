@@ -40,6 +40,8 @@ from Rattle.ratdis.specs.Replica use Verified
 from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
     vote-save-io-returns-then-write-ne60-goal, vote-save-io-swap-always-goal, vote-save-io-returns-goal,
     voter-impl-Voter-append-io-record-answer-always-goal, voter-impl-Voter-append-io-returns-goal
+from Rattle.ratdis.crate.needs use vote-install-io-returns-then-not-swap-goal,
+    vote-install-io-reply-always-goal, vote-install-io-returns-goal
 from Rattle.ratdis.specs.Vote use receipt, Permitted, Payload
 from Rattle.ratdis.specs.Promise use promise
 from Rattle.ratdis.specs.Transfer use Pushed
@@ -1835,3 +1837,31 @@ net-resolve-returns-else-peers-clause-sockets _ known =
     let cell = known.element-peers in
     let found = get_elem?-eq-get_or a.peers.old cell.value (at_bound a.peers.old a.token cell.is) in
     grind only (cell.is, found, known.end-value, known.end-peers, set-get_or a.peers.old a.token cell.value)
+
+pub vote-install-io-returns-then-not-swap {𝓁} : vote-install-io-returns-then-not-swap-goal {𝓁}
+vote-install-io-returns-then-not-swap known =
+    let a = known.args in
+    let marked = subst (λ ok. Marked a.fd a.next.bytes known.io.old known.mark.io ok)
+        known.if-not-mark.is known.mark.ensures.io in
+    let failed = subst (λ ok. Replaced a.dir a.fd replica_stage replica_name known.mark.io known.swap.io ok)
+        known.if-not-swap.is known.swap.ensures.io in
+    record { plain = grind (default_tactic); io = inr (known.mark.io, marked, inl (refl, failed)) }
+
+pub vote-install-io-reply-always {𝓁} : vote-install-io-reply-always-goal {𝓁}
+vote-install-io-reply-always known =
+    let a = known.args in
+    let marked = subst (λ ok. Marked a.fd a.next.bytes known.io.old known.mark.io ok)
+        known.if-not-mark.is known.mark.ensures.io in
+    let published = subst (λ ok. Replaced a.dir a.fd replica_stage replica_name known.mark.io known.swap.io ok)
+        known.if-not-swap.is known.swap.ensures.io in
+    own_steps λ _ send. inr (known.mark.io, marked, inr (known.swap.io, published, send))
+
+pub vote-install-io-returns {𝓁} : vote-install-io-returns-goal {𝓁}
+vote-install-io-returns known =
+    let a = known.args in
+    let marked = subst (λ ok. Marked a.fd a.next.bytes known.io.old known.mark.io ok)
+        known.if-not-mark.is known.mark.ensures.io in
+    let published = subst (λ ok. Replaced a.dir a.fd replica_stage replica_name known.mark.io known.swap.io ok)
+        known.if-not-swap.is known.swap.ensures.io in
+    record { plain = grind (default_tactic); io = inr (known.mark.io, marked, inr
+        (known.swap.io, published, grind only (known.reply.ensures.io, known.if-reply.branch))) }
