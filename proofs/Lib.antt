@@ -107,7 +107,8 @@ from Rattle.ratdis.crate.needs use command-short-returns-goal
 from Rattle.ratdis.crate.needs use command-plan-returns-else-extra-clause-complete-goal,
     command-plan-returns-in-Err-clause-complete-goal
 from Rattle.ratdis.specs.Rename use c_name
-from Rattle.ratdis.specs.Relay use more as relay_more
+from Rattle.ratdis.specs.Read use LoadedFor
+from Rattle.ratdis.specs.Relay use Page as RelayPage, more as relay_more
 from Rattle.ratdis.crate.needs use transport-copy-io-loop-at-preserved-goal
 from Rattle.ratdis.specs.Copy use exact, more
 from Rattle.ratdis.specs.Snapshot use zero_cells, push, wrote, ready, fresh, fresh_size, packed, flushed, finish
@@ -401,10 +402,14 @@ journal-replay-io-loop-at-init known =
 
 pub journal-replay-io-returns {𝓁} : journal-replay-io-returns-goal {𝓁}
 journal-replay-io-returns known =
+    let a = known.args in
     let cur = known.loop-at in
-    let last : cur.at ≡ known.args.end = omega only (cur.invariant.1, known.loop-at-test.is) in
+    let last : cur.at ≡ a.end = omega only (cur.invariant.1, known.loop-at-test.is) in
+    let done = subst (λ end_at. LoadedFor a.fd a.base (length known.io.old) end_at a.count a.owner
+        a.cache.old.buckets (start cur.cache.buckets cur.floor) cur.io) last cur.invariant.3 in
     record { plain = _; io = (omega only (last, cur.invariant.5), cur.invariant.6,
-        grind only (last, known.end-cache, cur.invariant.3)) }
+        subst (λ c. LoadedFor a.fd a.base (length known.io.old) a.end a.count a.owner
+            a.cache.old.buckets (start c.buckets cur.floor) cur.io) (sym known.end-cache) done) }
 
 pub journal-replay-io-loop-at-preserved {𝓁} : journal-replay-io-loop-at-preserved-goal {𝓁}
 journal-replay-io-loop-at-preserved known =
@@ -1016,7 +1021,8 @@ transport-copy-io-loop-at-preserved known =
     let bound = inv.3 known.loop-at-test.is in
     let part = known.page-status.ensures.io.1 known.if-status-ne0.is in
     let next = relay_more a.file a.peer a.receive a.base cur.at n known.io.old cur.io known.page-status.io inv.2
-        (omega only (bound, inv.2.length_ok)) fit.0 fit.1 (grind only (size, part)) in
+        (omega only (bound, inv.2.length_ok)) fit.0 fit.1
+        (subst (λ m. RelayPage a.file a.peer a.receive (a.base + cur.at) m cur.io known.page-status.io) size part) in
     (grind only (fit.2, known.at.is),
         grind only (known.borrow-index.length, inv.1),
         grind only (known.at.is, next),
