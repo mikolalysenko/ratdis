@@ -68,7 +68,8 @@ impl Peer {
             session: Session::new(id),
             input: vec![0; INPUT],
             used: 0,
-            output: Vec::with_capacity(16384),
+            // Enough for any one- or two-digit bulk reply including framing.
+            output: Vec::with_capacity(128),
             sent: 0,
             shared: false,
             closing: false,
