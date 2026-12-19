@@ -29,7 +29,7 @@ pub from Bridge use Delta, Recorded
 pub mod Store
 pub from Store use SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod Request
-pub from Request use Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
+pub from Request use Lead, Payload, Decoded, Sizes, Positive, Signed, decimal, Digits, Header, Prefix, Future, Layout, Frame, Matches, Arguments
 pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible

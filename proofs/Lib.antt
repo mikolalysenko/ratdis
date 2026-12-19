@@ -94,7 +94,9 @@ from Rattle.ratdis.crate.needs use cluster-impl-Topology-new-loop-i-preserved-go
 from native.List use replicate
 from Rattle.ratdis.specs.Recovery use seal_form, Mutation
 from Rattle.ratdis.crate.needs use resp-decimal-returns-clause-exact-goal
-from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive
+from Rattle.ratdis.specs.Request use same_element, prefix_value, grows, positive, decoded2, decoded3, agreement
+from Rattle.ratdis.crate.needs use resp-common-returns-then-count-eq2-goal, resp-common-returns-goal,
+    resp-parse-returns-in-Some-clause-complete-goal
 from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
     resp-parse-returns-in_err-len-clause-complete-goal
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
@@ -285,6 +287,31 @@ pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc)
 pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
 resp-decimal-returns-clause-exact known =
     grind (front_digit known.loop-n.n known.i.result known.loop-n.buf, with_elements, with_exact_clones)
+
+pub resp-common-returns-then-count-eq2 {𝓁} : resp-common-returns-then-count-eq2-goal {𝓁}
+resp-common-returns-then-count-eq2 known =
+    let key = known.in_ok-key.field-0 in
+    decoded2 known.args.bytes.now known.checked_subslice-name.result key.0 record { now = [] } key.1
+        (grind only (known.lead-count.ensures.value, known.in_ok-count.is, known.if-count-eq2.is))
+        known.checked_subslice-name.ensures.picks
+        (grind only (known.payload-key.ensures.value, known.in_ok-key.is))
+
+pub resp-common-returns {𝓁} : resp-common-returns-goal {𝓁}
+resp-common-returns known =
+    let key = known.in_ok-key.field-0 in
+    let value = known.in_ok-value.field-0 in
+    decoded3 known.args.bytes.now known.checked_subslice-name.result key.0 value.0 record { now = [] } key.1 value.1
+        (grind only (known.lead-count.ensures.value, known.in_ok-count.is, known.if-count-eq2.is))
+        known.checked_subslice-name.ensures.picks
+        (grind only (known.payload-key.ensures.value, known.in_ok-key.is))
+        (grind only (known.payload-value.ensures.value, known.in_ok-value.is))
+
+pub resp-parse-returns-in-Some-clause-complete {𝓁} : resp-parse-returns-in-Some-clause-complete-goal {𝓁}
+resp-parse-returns-in-Some-clause-complete known tail x valid =
+    let f = known.in-Some.field-0 in
+    let got = agreement known.args.bytes.now f.args f.count f.used
+        (grind only (known.common.ensures.value, known.in-Some.is)) tail x valid in
+    (sym got.0, got.1 ∙ ap x.pos (sym got.0), λ j r h same. got.2 j r (omega only (got.0, h)) same)
 
 pub resp-parse-returns-in_err-count-clause-complete {𝓁} : resp-parse-returns-in_err-count-clause-complete-goal {𝓁}
 resp-parse-returns-in_err-count-clause-complete known tail x frame =
