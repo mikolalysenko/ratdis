@@ -2,6 +2,31 @@
 
 Use a private 0700 directory on a local filesystem that supports user extended attributes, advisory locks, atomic rename, crash-atomic xattr updates and durable file and directory sync. Keep its ancestors stable and reserve enough space for two generations per process. The maximum logical journal length is 1 GiB. A voter adds a 60-byte header. Network and userspace mounts with known incompatible filesystem types are refused. The type check alone cannot establish persistence. A memory-backed mount is useful only for testing.
 
+## Creating a standalone journal
+
+The first `--init` or `--init-only` writes a 16-byte signature to a locked
+private `ratdis.wal.init` file. Ratdis sets its frontier to 16, syncs the
+file, publishes it as `ratdis.wal` with [RENAME_NOREPLACE](https://man7.org/linux/man-pages/man2/rename.2.html)
+and syncs the directory. The filesystem must support that flag. It
+prevents an initial publication from overwriting a target even if the
+target appears just before the rename. The
+[creation contract](../src/frontier.rt) binds all five calls to the
+supplied descriptor and signature, both fixed filenames and the exclusive
+rename flag. File selection and the filesystem's persistence guarantees
+remain external assumptions. The [directory lock](https://man7.org/linux/man-pages/man2/flock.2.html)
+coordinates cooperating processes. Keep all ancestors stable and prevent
+other writers from bypassing this lock.
+
+After a failed first creation, inspect the volume before retrying. A failed
+final directory sync can leave a complete journal visible. Check that
+journal and reopen without `--init`. If creation stopped before publication,
+an explicit retry in the original new directory can discard a private,
+unlocked stage of at most 16 bytes matching a prefix of the expected
+signature. It refuses an existing active WAL or replacement stage.
+Ordinary restarts never create a missing journal or promote a staged file.
+[Fault tests](../tests/test_initialization.py) cover short writes, ENOSPC,
+concurrent initializers, stale files and interrupted recovery.
+
 ## Selecting the recovery prefix
 
 [The restart reader](../src/startup.rt) requests the committed boundary for the recorded file size. It reads the 16-byte signature with `pread64` at offset zero for a standalone owner or 60 for a voter. It then replays through that exact boundary. The private `Origin` value carries the end and reconstructed time floor together. A non-initializing `Journal::open` must return the corresponding end and floor. The size from file metadata bounds the boundary and detects an uncommitted tail.

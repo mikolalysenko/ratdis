@@ -136,6 +136,7 @@ pub ruleset journal-impl-Journal-snapshot-default_tactic = (default_tactic, read
 pub ruleset journal-impl-Journal-pack-default_tactic = (default_tactic, zero_cells, length-take)
 pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
 pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
+pub ruleset storage-recognized-default_tactic = (default_tactic, take_of_length-le)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)

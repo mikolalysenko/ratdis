@@ -5,7 +5,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::linux;
 use std::os::fd::AsRawFd;
-ghost { from native.List use get_elem? };
+ghost { from native.List use get_elem?, take };
 const FAILURE: &str = "ratdis.failed";
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -118,12 +118,18 @@ impl Directory {
     // private file with the expected format, including a cut within its tag.
     #[unconfined]
     pub fn discard(&self, name: &str, prefix: &[u8]) -> io::Result<()> {
+        self.discard_bounded(name, prefix, usize::MAX)
+    }
+
+    #[unconfined]
+    pub fn discard_bounded(&self, name: &str, prefix: &[u8], limit: usize) -> io::Result<()> {
         if !self.exists(name)? { return Ok(()); }
         let mut file = self.open(name, false)?;
-        let n = prefix.len().min(file.metadata()?.len() as usize);
+        let len = file.metadata()?.len() as usize;
+        let n = prefix.len().min(len);
         let mut actual = vec![0u8; n];
         file.read_exact(&mut actual)?;
-        if actual.as_slice() != &prefix[..n] { return Err(ErrorKind::InvalidData.into()); }
+        if !recognized(len, limit, prefix, &actual) { return Err(ErrorKind::InvalidData.into()); }
         fs::remove_file(self.name(name).as_str())?;
         self.sync()
     }
@@ -139,6 +145,22 @@ impl Directory {
         }
         Ok(())
     }
+}
+
+// A torn tag is recognizable only when every byte present matches.
+// Initial creation additionally caps the entire stage at one signature.
+#[total]
+fn recognized(size: usize, limit: usize, prefix: &[u8], observed: &[u8]) -> bool
+    ensures sound {
+        result ≡ true → (size ≤ limit) × (observed.now ≡ take size prefix.now)
+    }
+    ensures complete {
+        size ≤ limit → observed.now ≡ take size prefix.now → result ≡ true
+    }
+{
+    if size > limit { return false; }
+    if size >= prefix.len() { return crate::policy::same(observed, prefix); }
+    crate::policy::same(observed, &prefix[..size])
 }
 
 // Only nonempty, non-dot, single directory components may be installed.
@@ -176,7 +198,18 @@ pub(crate) fn swap(dir: u32, file: u32, stage: &[u8], target: &[u8]) -> bool
     always io { specs.Own (specs.Replacing dir file stage.now target.now io.old) io.log }
     ensures io { specs.Replaced dir file stage.now target.now io.old io.new result }
 {
+    swap_with(dir, file, stage, target, 0)
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn swap_with(dir: u32, file: u32, stage: &[u8], target: &[u8], flags: u32) -> bool
+    requires paths { specs.Normal stage.now × specs.Normal target.now }
+    requires mode { flags ≤ 1 }
+    always io { specs.Own (specs.ReplacingWith dir file stage.now target.now flags io.old) io.log }
+    ensures io { specs.ReplacedWith dir file stage.now target.now flags io.old io.new result }
+{
     if linux::fsync(file) != 0 { return false; }
-    if linux::renameat2(dir, stage, dir, target, 0) != 0 { return false; }
+    if linux::renameat2(dir, stage, dir, target, flags) != 0 { return false; }
     linux::fsync(dir) == 0
 }

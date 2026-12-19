@@ -31,22 +31,28 @@ c_name xs small clean = grind only (length-append xs [ 0 ], small, ends xs clean
 abbrev pub Sync : ℕ → List Exchange → List Exchange → Type 0
 Sync fd = Appends (request "fsync" [ fd ] [])
 
-abbrev pub Move : ℕ → List ℕ → List ℕ → List Exchange → List Exchange → Type 0
-Move dir x y = Appends (request "renameat2" [ dir, dir, 0 ] [ x, y ])
+abbrev pub Move : ℕ → List ℕ → List ℕ → ℕ → List Exchange → List Exchange → Type 0
+Move dir x y flags = Appends (request "renameat2" [ dir, dir, flags ] [ x, y ])
 
-abbrev pub Replacing : (dir fd : ℕ) → List ℕ → List ℕ → List Exchange → List Exchange → Type 0
-Replacing dir fd x y before after =
+abbrev pub ReplacingWith : (dir fd : ℕ) → List ℕ → List ℕ → ℕ → List Exchange → List Exchange → Type 0
+ReplacingWith dir fd x y flags before after =
     Sync fd before after ⊎
     ((ready : List Exchange) × (f : Sync fd before ready) × (f.call.result ≡ pos 0)
-        × (Move dir x y ready after ⊎
-            ((moved : List Exchange) × (r : Move dir x y ready moved)
+        × (Move dir x y flags ready after ⊎
+            ((moved : List Exchange) × (r : Move dir x y flags ready moved)
                 × (r.call.result ≡ pos 0) × Sync dir moved after)))
 
-abbrev pub Replaced : (dir fd : ℕ) → List ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
-Replaced dir fd x y before after ok =
+abbrev pub ReplacedWith : (dir fd : ℕ) → List ℕ → List ℕ → ℕ → List Exchange → List Exchange → Bool → Type 0
+ReplacedWith dir fd x y flags before after ok =
     ((f : Sync fd before after) × (f.call.result ≢ pos 0) × (ok ≡ false))
     ⊎ ((ready : List Exchange) × (f : Sync fd before ready) × (f.call.result ≡ pos 0)
-        × (((m : Move dir x y ready after) × (m.call.result ≢ pos 0) × (ok ≡ false))
-            ⊎ ((moved : List Exchange) × (r : Move dir x y ready moved) × (r.call.result ≡ pos 0)
+        × (((m : Move dir x y flags ready after) × (m.call.result ≢ pos 0) × (ok ≡ false))
+            ⊎ ((moved : List Exchange) × (r : Move dir x y flags ready moved) × (r.call.result ≡ pos 0)
                 × (d : Sync dir moved after)
                 × (((d.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((d.call.result ≢ pos 0) × (ok ≡ false))))))
+
+abbrev pub Replacing : (dir fd : ℕ) → List ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Replacing dir fd x y = ReplacingWith dir fd x y 0
+
+abbrev pub Replaced : (dir fd : ℕ) → List ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
+Replaced dir fd x y = ReplacedWith dir fd x y 0

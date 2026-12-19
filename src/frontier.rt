@@ -130,6 +130,36 @@ pub fn record(fd: u32, end: usize, batch: &[u8]) -> bool
     publish(fd, batch, &encode(end))
 }
 
+// Publish a new WAL only after a full signature, a frontier and a file
+// sync. RENAME_NOREPLACE is checked by the kernel at the rename itself.
+#[never_panics]
+#[unconfined]
+fn create(dir: u32, fd: u32, tag: &[u8; HEADER]) -> bool
+    always io { specs.Own (specs.Creating dir fd tag.now io.old) io.log }
+    ensures io { specs.Created dir fd tag.now io.old io.new result }
+{
+    if linux::write(fd, tag) != HEADER as isize { return false; }
+    if !mark(fd, HEADER) { return false; }
+    crate::storage::swap_with(dir, fd, b"ratdis.wal.init\0", b"ratdis.wal\0", 1)
+}
+
+pub const INITIAL: &str = "ratdis.wal.init";
+
+#[unconfined]
+pub fn initialize(dir: &Directory, tag: &[u8; HEADER]) -> io::Result<File> {
+    if dir.exists("ratdis.wal")? || dir.exists("ratdis.wal.next")? {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    // Only explicit initialization may retry an interrupted initial write.
+    // Never delete a longer file, a different signature or a live target.
+    dir.discard_bounded(INITIAL, tag, HEADER)?;
+    let file = dir.open(INITIAL, true)?;
+    if !create(dir.descriptor(), file.as_raw_fd() as u32, tag) {
+        return Err(io::Error::new(ErrorKind::Other, "failed to initialize journal"));
+    }
+    Ok(file)
+}
+
 // Never try to cure a writeback failure by syncing an old inode through a
 // new descriptor. Copy only the independently validated prefix, then sync
 // and replace. This keeps all old offsets, including voter snapshot metadata.

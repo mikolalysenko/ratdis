@@ -243,7 +243,8 @@ impl Owner {
             ]
         }
     {
-        if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
+        if dir.exists("ratdis.wal")? || dir.exists(crate::frontier::INITIAL)? ||
+            dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
             return Err(rpc::invalid());
         }
         let (mut active, _, choice) = loop {
