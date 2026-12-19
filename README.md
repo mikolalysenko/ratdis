@@ -77,4 +77,6 @@ make challenge
 
 For an optional full-capacity recovery test, run `python3 tests/full_journal.py /path/to/scratch` with at least 2 GiB free plus filesystem overhead on the scratch volume. It creates a temporary journal, fills it using the client protocol, checks refusal at capacity, restarts and tests a file one byte over the limit. The temporary directory is removed on completion.
 
+Run `python3 -B tests/full_table.py /path/to/scratch` with 1 GiB free and 1 GiB RAM to fill all 65,536 cells with maximum-size keys and values. It checks the exact snapshot ceiling, deadline preservation and every value after compaction and another restart. Both capacity tests run on the checked executable when the extended CI checks are selected.
+
 `make challenge` checks that deliberately broken implementations fail the intended proofs. `make dev` and `make fast` skip proof checking for local iteration. Only use `make check` for proof evidence.

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       soak:
-        description: Run 4096 additional process and network failure rounds
+        description: Run capacity tests and 4096 additional process and network failure rounds
         type: boolean
         default: false
       measure_shards:
@@ -117,6 +117,27 @@ jobs:
           name: fault-history
           path: build/history.jsonl
           retention-days: 14
+  capacity:
+    if: inputs.soak
+    needs: prove
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ratdis-checked
+          path: build
+      - name: Check the maximum snapshot and log on the checked executable
+        run: |
+          (cd build && tar xzf ratdis-linux-x86_64.tar.gz ratdis SHA256SUMS && sha256sum -c SHA256SUMS)
+          export RATDIS="$PWD/build/ratdis"
+          python3 -B tests/full_table.py "$RUNNER_TEMP"
+          # This checks size arithmetic and recovery. Device faults have a separate harness.
+          test "$(df -B1 --output=avail /dev/shm | tail -1)" -ge 2684354560
+          python3 -B tests/full_journal.py /dev/shm
   clients:
     needs: prove
     runs-on: ubuntu-24.04

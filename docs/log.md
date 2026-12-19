@@ -309,3 +309,13 @@ Injected EIO on the second block read, second block write, attribute update, fil
 ## 2026-12-19 · Compaction filtering
 
 Separated removal of expired entries from journal emission. Proved that compaction keeps exactly the entries visible at the compaction sample, in order and without duplicating a cell. The original and filtered table have the same visible entries at every future time. This holds for arbitrary entry contents and includes empty keys and binary values. The full application theorem passed on the extracted routines.
+
+## 2026-12-19 · Recovery build under block faults
+
+Repeated the guest ext4 tests against the [e19b5fc artifact](https://github.com/mikolalysenko/ratdis/actions/runs/50436883628), SHA256 `559f54530fdfa98be0c95182168db032d2dfb5cf2d590496a23c950b77eb06e8`. Both block write and flush EIO withheld all the dependent replies. Restart retained the acknowledged state. The five crash images gave old, old, old, old and new in persistence order. A cut after the successful acknowledgement recovered the new value.
+
+## 2026-12-19 · Snapshot emission and capacity
+
+Proved the replacement writer reconstructs the filtered table and clock from its exact output bytes. A partial write cannot yield success. The bound is 4,098 calls with up to 139,711 bytes per call, and 303,824,940 bytes total. The full application check passed. The solver rejected four mutations to packing, clock reset, flushing and write order.
+
+Filled all 65,536 cells on ext4 through the client protocol with 512-byte keys and 4,096-byte values on a development build. The snapshot reached the bound exactly. The first restart including compaction took 5.443 s, the next took 2.830 s. Both preserved every value and the absolute deadline. Added both capacity workloads to the extended workflow for repetition on the checked executable.

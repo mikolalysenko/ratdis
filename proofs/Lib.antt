@@ -5,6 +5,15 @@ mod Guarantee
 from Rattle.ratdis.specs.Dispatch use ascii
 from Rattle.ratdis.specs.Rename use c_name
 from Rattle.ratdis.specs.Copy use exact, more
+from Rattle.ratdis.specs.Snapshot use zero_cells, push, wrote, ready, fresh, packed, flushed, finish
+from Rattle.ratdis.crate.needs use journal-impl-Journal-snapshot-pack-requires-clause-ready-goal,
+    journal-impl-Journal-snapshot-io-pack-requires-clause-ready-goal,
+    journal-impl-Journal-snapshot-io-loop-b-init-goal, journal-impl-Journal-snapshot-io-loop-b-preserved-goal,
+    journal-impl-Journal-snapshot-io-returns-goal
+from Rattle.ratdis.crate.needs use journal-impl-Journal-spill-io-returns-then-n-eq0-goal, journal-impl-Journal-spill-io-returns-goal
+from native.List use length-eq-zero_iff
+from std.Path use refl
+from Rattle.ratdis.crate.needs use journal-impl-Journal-pack-loop-i-preserved-goal
 from Rattle.ratdis.specs.Projection use move, shorter, next, selected, sound
 from Rattle.ratdis.crate.needs use journal-vacuum-returns-clause-selected-goal, journal-vacuum-returns-clause-sound-goal
 from Rattle.ratdis.crate.needs use frontier-copy-io-loop-at-preserved-goal
@@ -73,6 +82,8 @@ pub ruleset default_tactic = (
     at_take, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, beyond)
 
+pub ruleset journal-impl-Journal-snapshot-default_tactic = (default_tactic, ready, length-eq-zero_iff)
+pub ruleset journal-impl-Journal-pack-default_tactic = (default_tactic, zero_cells, length-take)
 pub ruleset journal-vacuum-default_tactic = (default_tactic, next)
 pub ruleset journal-trim-default_tactic = (default_tactic, move, shorter, take-length, drop_of_length-le, append-nil, length-append, length-take)
 pub ruleset storage-component-default_tactic = (default_tactic, c_name)
@@ -501,3 +512,111 @@ pub journal-vacuum-returns-clause-sound {𝓁} : journal-vacuum-returns-clause-s
 journal-vacuum-returns-clause-sound known =
     let a = known.args in
     sound a.cache.old.buckets a.cache.new.buckets a.now (grind)
+
+pub journal-impl-Journal-pack-loop-i-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-pack-loop-i-preserved-goal {𝓁}
+journal-impl-Journal-pack-loop-i-preserved _ known =
+    let args = known.args in
+    let cur = known.loop-i in
+    let e = known.element-entries in
+    let step = known.stage.ensures in
+    let accepted = known.if-not-stage.is in
+    let packed = push args.entries.now args.b cur.i e.value args.self.old cur.self known.borrow-stage.new
+        known.requires.ready e.is cur.invariant.1 step.offset step.clock
+        (grind only (step.encoded accepted, known.deref.ensures, known.deref-2.ensures, with_elements))
+        (grind only (step.legal accepted, known.deref.ensures, known.deref-2.ensures, with_elements)) in
+    let within = at_bound args.entries.now cur.i e.is in
+    (omega only (within, known.i.is), grind only (packed, known.i.is), packed.offset, packed.clock,
+        omega only (known.i.is, packed.bound, length-take (cur.i + 1) args.entries.now))
+
+pub journal-impl-Journal-spill-io-returns-then-n-eq0 {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-spill-io-returns-then-n-eq0-goal {𝓁}
+journal-impl-Journal-spill-io-returns-then-n-eq0 _ known =
+    let none = (length-eq-zero_iff known.args.self.old.pending).0 (grind) in
+    record { plain = grind only (known.end-self, none); io =
+        (omega, omega, inl (refl, record {
+            calls = []; history = append-nil known.io.old; valid = refl; content = grind only none
+        })) }
+
+pub journal-impl-Journal-spill-io-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-spill-io-returns-goal {𝓁}
+journal-impl-Journal-spill-io-returns _ known =
+    let args = known.args in
+    let eq : known.deref.result.now ≡ args.self.old.pending = grind (default_tactic) in
+    let wrote_it = wrote args.fd known.deref.result.now known.io.old known.write.io
+        (grind only (known.len-n.ensures.value, known.if-n-eq0.is, eq)) (grind (eq))
+        known.write.ensures.io.0 (grind (eq)) in
+    record { plain = grind; io =
+        (grind only (known.write.ensures.io.0.is_next, length-append),
+            grind only (known.write.ensures.io.0.is_next, length-append),
+            inl (refl, grind only (wrote_it, eq))) }
+
+pub journal-impl-Journal-snapshot-pack-requires-clause-ready {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-snapshot-pack-requires-clause-ready-goal {𝓁}
+journal-impl-Journal-snapshot-pack-requires-clause-ready _ known =
+    let t = known.requires.table in
+    ready known.args.cache.now.buckets known.loop-b.b known.deref-2.result.now known.args.now t.1 t.2 t.0
+        (grind (default_tactic))
+
+pub journal-impl-Journal-snapshot-io-pack-requires-clause-ready {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-snapshot-io-pack-requires-clause-ready-goal {𝓁}
+journal-impl-Journal-snapshot-io-pack-requires-clause-ready _ known =
+    let t = known.requires.plain.table in
+    ready known.args.cache.now.buckets known.loop-b.b known.deref-2.result.now known.args.now t.1 t.2 t.0
+        (grind (default_tactic))
+
+pub journal-impl-Journal-snapshot-io-loop-b-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-snapshot-io-loop-b-init-goal {𝓁}
+journal-impl-Journal-snapshot-io-loop-b-init _ known =
+    let args = known.args in
+    let first = known.write.ensures.io in
+    let header = wrote args.fd args.self.old.tag known.io.old known.write.io (grind) (grind) first.0 (grind) in
+    let start = known.reset.ensures in
+    (omega, omega only start.offset, omega only start.offset, omega only start.offset,
+        start.time, grind only (first.0.is_next, length-append), grind only (first.0.is_next, length-append),
+        record {
+            stable = [];
+            written = grind only (header, append-nil args.self.old.tag);
+            aligned = fresh known.borrow-reset.new args.cache.now.buckets start.new_image
+        })
+
+pub journal-impl-Journal-snapshot-io-loop-b-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-snapshot-io-loop-b-preserved-goal {𝓁}
+journal-impl-Journal-snapshot-io-loop-b-preserved _ known =
+    let a = known.args in
+    let t = a.cache.now.buckets in
+    let cur = known.loop-b in
+    let k = known.borrow-pack.new in
+    let branch = known.not-then-len-ge65536 in
+    let full = packed a.fd a.self.old.tag t cur.b cur.self k known.io.old cur.io known.deref-2.result.now
+        known.requires.plain.table.0 (grind (default_tactic)) cur.invariant.7 known.pack.ensures.packed in
+    (grind, grind, grind, grind, grind, grind, grind,
+        elim branch.branch [
+            inl less ↦ grind only (less.self-is, less.io-is, known.b.is, full)
+          | inr spill ↦
+                let out = spill.spill.ensures in
+                let done = out.plain.written spill.if-not-spill.is in
+                let write = flushed a.fd a.self.old.tag t (cur.b + 1) k spill.borrow-spill.new
+                    known.io.old cur.io spill.spill.io full done.1 done.0 out.plain.clock
+                    (grind only (spill.if-not-spill.is, out.io.2)) in
+                grind only (write, spill.self-is, spill.io-is, known.b.is)
+        ])
+
+pub journal-impl-Journal-snapshot-io-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    journal-impl-Journal-snapshot-io-returns-goal {𝓁}
+journal-impl-Journal-snapshot-io-returns _ known =
+    let a = known.args in
+    let t = a.cache.now.buckets in
+    let cur = known.loop-b in
+    let last = known.spill-2.ensures in
+    let done : length t ≡ cur.b = grind in
+    record { plain = grind; io =
+        (omega only (cur.invariant.6, cur.invariant.0, last.io.1),
+            (λ ok.
+                let write = last.plain.written ok in
+                let emitted = flushed a.fd a.self.old.tag t cur.b cur.self a.self.new
+                    known.io.old cur.io known.spill-2.io cur.invariant.7 write.1 write.0 last.plain.clock
+                    (grind only (ok, last.io.2)) in
+                finish a.fd a.self.old.tag t a.self.new cur.b known.io.old known.spill-2.io done
+                    (grind only (done, known.requires.plain.table.0)) emitted),
+            grind only (cur.invariant.5, last.io.2)) }

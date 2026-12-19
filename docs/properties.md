@@ -57,6 +57,10 @@ The loop carries that inequality across commands. A single peer adds at most 12,
 
 The [filter proof](../specs/Projection.antt) covers the in-place walk over every bucket. At each step the untouched prefix is followed by precisely the order-preserving live subsequence of the original suffix. Each retained entry has a distinct index in the original vector. This preserves size bounds, placement and uniqueness. `equivalent` proves both directions of membership for every entry at every later observation time. It includes the entire key, value and absolute deadline. Physical cell numbers may change.
 
+The [snapshot proof](../specs/Snapshot.antt) follows the actual write calls. After packing bucket `b`, the bytes already written and those still staged reconstruct the first `b + 1` buckets, leaving the rest empty. The clock record comes first when the floor is positive. On success the exact emitted bytes consist of the layout signature and a log satisfying [Stored](../specs/Bridge.antt) for **any** empty initial table. A short or failed write aborts. This contract covers emission on the supplied descriptor. Persistence still requires successful installation on a fresh file.
+
+The proof bounds emission at 4,098 write calls, 139,711 bytes per call and 303,824,940 bytes in total. The last bound is tight. One signature, one clock record and 65,536 records at 4,636 bytes each attain it. [full_table.py](../tests/full_table.py) constructs that workload and reads every value after compaction and after reopening.
+
 ## Deriving a command bound
 
 Let F be request bytes, K and V be key and value sizes, and W be the number of candidate positions. F ≤ 8,192, K ≤ 512, V ≤ 4,096 and W ≤ 16. These are per-request limits for the data commands. Count byte inspections, comparisons, copies and journal bytes. The arithmetic does not assume random hashes.

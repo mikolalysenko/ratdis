@@ -356,6 +356,77 @@ impl Journal {
     }
 
     #[total]
+    fn reset(&mut self, now: u64) -> bool
+        requires clean { self.old.pending ≡ [] }
+        requires clock { (self.old.floor ≤ now) × (now ≤ 9223372036854775807) }
+        ensures success { result ≡ true }
+        ensures new_image { specs.Reset self.new }
+        ensures time {
+            self.new.floor ≡ cond (ltb 0 self.old.floor) now 0
+        }
+        ensures offset { (self.new.synced ≡ 16) × (length self.new.pending ≤ 28) }
+    {
+        self.synced = HEADER;
+        if self.floor == 0 { return true; }
+        self.floor = 0;
+        self.observe(now)
+    }
+
+    // A short append to the new inode is a failed compaction. No retry or
+    // publication can make the partial image visible under the active name.
+    #[never_panics]
+    #[unconfined]
+    fn spill(&mut self, fd: u32) -> bool
+        requires range {
+            (16 ≤ self.old.synced) × (length self.old.pending ≤ 139711)
+            × (self.old.synced + length self.old.pending ≤ 303824940)
+        }
+        ensures clock { self.new.floor ≡ self.old.floor }
+        ensures written {
+            result ≡ true → (self.new.pending ≡ [])
+                × (self.new.synced ≡ self.old.synced + length self.old.pending)
+        }
+        ensures failure { result ≡ false → self.new ≡ self.old }
+        always io { specs.Own (specs.Writing fd) io.log }
+        ensures io {
+            (length io.old ≤ length io.new) × (length io.new ≤ length io.old + 1)
+            × specs.Drained fd self.old.pending io.old io.new result
+        }
+    {
+        let n = self.pending.len();
+        if n == 0 { return true; }
+        if std::os::linux::write(fd, &self.pending) != n as isize { return false; }
+        self.synced += n;
+        self.pending.clear();
+        true
+    }
+
+    // The complete table fits into 16 + 28 + 4096 * 16 * 4636 bytes.
+    // The caller has reserved all earlier rows and passes a dense vector.
+    #[total]
+    fn pack(&mut self, b: usize, entries: &[cache::Entry]) -> bool
+        requires ready { specs.Ready b entries.now }
+        requires budget {
+            (16 ≤ self.old.synced) × (self.old.synced + length self.old.pending ≤ 44 + 74176 * b)
+        }
+        ensures success { result ≡ true }
+        ensures packed { specs.Packed b entries.now self.old self.new }
+        ensures progress {
+            (self.new.synced ≡ self.old.synced) × (self.new.floor ≡ self.old.floor)
+            × (length self.new.pending ≤ length self.old.pending + 74176)
+            × (self.new.synced + length self.new.pending ≤ 44 + 74176 * (b + 1))
+        }
+    {
+        let mut i = 0;
+        while i < entries.len() {
+            let e = &entries[i];
+            if !self.stage(b, i, &e.key, &e.value, e.deadline) { return false; }
+            i += 1;
+        }
+        true
+    }
+
+    #[total]
     pub fn space(&self, need: usize) -> bool
         ensures {
             let at = self.now.synced + length self.now.pending in
@@ -383,11 +454,50 @@ impl Journal {
         self.threshold != 0 && self.synced >= self.threshold
     }
 
+    #[never_panics]
+    #[unconfined]
+    fn snapshot(&mut self, fd: u32, cache: &Cache, now: u64) -> bool
+        requires clean { self.old.pending ≡ [] }
+        requires time { (self.old.floor ≤ now) × (now ≤ 9223372036854775807) }
+        requires table {
+            (length cache.now.buckets ≡ 4096) × specs.Sound cache.now.buckets
+            × specs.Selected cache.now.buckets now
+        }
+        ensures complete {
+            result ≡ true → (self.new.pending ≡ []) × (16 ≤ self.new.synced)
+                × (self.new.synced ≤ 303824940)
+                × (self.new.floor ≡ cond (ltb 0 self.old.floor) now 0)
+        }
+        always io { specs.Own (specs.Writing fd) io.log }
+        ensures io {
+            (length io.new ≤ length io.old + 4098)
+            × (result ≡ true → specs.ImageLog fd self.old.tag cache.now.buckets self.new io.old io.new)
+            × (result ≡ false → specs.Failed fd io.old io.new)
+        }
+    {
+        if std::os::linux::write(fd, &self.tag) != HEADER as isize { return false; }
+        if !self.reset(now) { return false; }
+        let mut b = 0;
+        while b < cache.buckets.len() {
+            if !self.pack(b, &cache.buckets[b]) { return false; }
+            if self.pending.len() >= 65536 && !self.spill(fd) { return false; }
+            b += 1;
+        }
+        self.spill(fd)
+    }
+
     // Only at a group boundary. An error after we begin renumbering cells
     // stops this owner. Reopen will see either the old or the new generation.
     #[unconfined]
     pub fn compact(&mut self, cache: &mut Cache, now: u64) -> io::Result<()>
         ensures boundary { elim result [ Ok _ ↦ length self.new.pending ≡ 0 | Err _ ↦ ⊤ ] }
+        ensures snapshot {
+            elim result [
+                Ok _ ↦ (16 ≤ self.new.synced) × (self.new.synced ≤ 303824940)
+                    × (self.old.floor ≤ self.new.floor) × (self.new.floor ≤ now)
+              | Err _ ↦ ⊤
+            ]
+        }
         ensures contents {
             elim result [
                 Ok _ ↦ specs.Filtered cache.old.buckets cache.new.buckets now
@@ -408,28 +518,12 @@ impl Journal {
         } else {
             ("ratdis.wal.next", "ratdis.wal")
         };
-        let mut next = self.dir.open(stage, true)?;
-        next.write_all(&self.tag)?;
-        self.synced = HEADER;
-        if self.floor != 0 {
-            self.floor = 0;
-            if now == 0 || !self.observe(now) { return Err(invalid()); }
-        }
+        let next = self.dir.open(stage, true)?;
         vacuum(cache, now);
-        for b in 0..cache.buckets.len() {
-            let bucket = &cache.buckets[b];
-            for i in 0..bucket.len() {
-                if b >= BUCKETS || i >= WAYS { return Err(invalid()); }
-                let e = &bucket[i];
-                if e.deadline == 0 || (e.deadline > i64::MAX as u64 && e.deadline != u64::MAX) {
-                    return Err(invalid());
-                }
-                if !self.stage(b, i, &e.key, &e.value, e.deadline) { return Err(invalid()); }
-            }
-            if self.pending.len() >= 65536 { self.drain_to(&mut next)?; }
+        if !cache.valid() || self.floor > now || now > i64::MAX as u64 { return Err(invalid()); }
+        if !self.snapshot(next.as_raw_fd() as u32, cache, now) {
+            return Err(io::Error::new(io::ErrorKind::Other, "snapshot write failed"));
         }
-        self.drain_to(&mut next)?;
-        if !cache.valid() { return Err(invalid()); }
         if self.leader.is_none() { frontier::stamp(&next, self.synced)?; }
         self.dir.replace(&next, stage, active)?;
         self.file = next;
@@ -462,24 +556,6 @@ impl Journal {
             return None;
         }
         Some(self.synced + self.pending.len())
-    }
-
-    #[unconfined]
-    fn drain_to(&mut self, file: &mut File) -> io::Result<()>
-        ensures written {
-            elim result [
-                Ok _ ↦ (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
-                    × (length self.new.pending ≡ 0)
-                    × (self.new.synced ≡ self.old.synced + length self.old.pending)
-              | Err _ ↦ self.new ≡ self.old
-            ]
-        }
-    {
-        let end = self.next_offset().ok_or(invalid())?;
-        file.write_all(&self.pending)?;
-        self.synced = end;
-        self.pending.clear();
-        Ok(())
     }
 
     #[unconfined]

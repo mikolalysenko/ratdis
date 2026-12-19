@@ -4,12 +4,14 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
-from Rattle.ratdis.crate.given use journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
+from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Rattle.ratdis.specs use Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor, ◌^◌
 from std.List use ◌++◌
+from std.Bool use cond
+from native.Bool use ltb
 from Rattle.core.specs.Numbers.Decimal use of_natural
 from RattleGenerated.Prelude use
     Some, true, false, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
@@ -275,4 +277,38 @@ journal-vacuum = record {
   loop-b = λ cur. (cur.b ≤ length cur.cache.old.buckets)
     × Progress cur.args.cache.old.buckets cur.cache.old.buckets cur.now cur.b;
   loop-b-measure = λ cur. length cur.cache.buckets - cur.b;
+}
+
+abbrev pub journal-impl-Journal-pack {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → journal-impl-Journal-pack-given {𝓁, _} generics
+journal-impl-Journal-pack generics = record {
+  loop-i = λ cur. (cur.i ≤ length cur.entries.now)
+    × Packed cur.b (take cur.i cur.entries.now) cur.args.self.old cur.self.old
+    × (cur.self.old.synced ≡ cur.args.self.old.synced)
+    × (cur.self.old.floor ≡ cur.args.self.old.floor)
+    × (length cur.self.old.pending ≤ length cur.args.self.old.pending + 4636 * cur.i);
+  loop-i-measure = λ cur. length cur.entries - cur.i;
+}
+
+abbrev pub journal-impl-Journal-snapshot {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → journal-impl-Journal-snapshot-given {𝓁, _} generics
+journal-impl-Journal-snapshot generics = record {
+  loop-b = λ cur.
+    (cur.b ≤ 4096) × (16 ≤ cur.self.old.synced)
+    × (cur.self.old.synced + length cur.self.old.pending ≤ 44 + 74176 * cur.b)
+    × (length cur.self.old.pending < 65536)
+    × (cur.self.old.floor ≡ cond (ltb 0 cur.args.self.old.floor) cur.now 0);
+}
+
+abbrev pub journal-impl-Journal-snapshot-io {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → journal-impl-Journal-snapshot-io-given {𝓁, _} generics
+journal-impl-Journal-snapshot-io generics = record {
+  loop-b = λ cur.
+    (cur.b ≤ 4096) × (16 ≤ cur.self.old.synced)
+    × (cur.self.old.synced + length cur.self.old.pending ≤ 44 + 74176 * cur.b)
+    × (length cur.self.old.pending < 65536)
+    × (cur.self.old.floor ≡ cond (ltb 0 cur.args.self.old.floor) cur.now 0)
+    × (length cur.io.old ≤ length cur.io.now)
+    × (length cur.io.now ≤ length cur.io.old + 1 + cur.b)
+    × Checkpoint cur.fd cur.args.self.old.tag cur.cache.now.buckets cur.b cur.self.old cur.io.old cur.io.now;
 }
