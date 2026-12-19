@@ -1,7 +1,8 @@
 -- A storage voter accepts an APPEND at one exact predecessor. It must
 -- write the whole payload and publish the new boundary before sending OK.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position, voter-Voter
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position
+from Rattle.ratdis.specs.Filter use voter-Voter
 from Rattle.ratdis.specs.Transfer use Push, Pull, Pushed, Pulled
 from Rattle.ratdis.specs.Wire use packet
 from Rattle.ratdis.specs.Release use Publishing, Published
