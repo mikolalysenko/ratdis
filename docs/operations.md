@@ -2,6 +2,8 @@
 
 Use a disposable x86-64 Linux environment with AVX2 and trusted loopback clients. The binary has no authentication, transport encryption or automatic supervision. Keep an authoritative source outside ratdis. Stopping a volatile process loses that shard. Stopping a durable one can leave the outcome of an unanswered request uncertain.
 
+For a supervised single-owner setup, follow the [user service guide](../deploy/README.md). The [readiness probe](../deploy/probe.py) checks the actual service at a specified IPv4 address and port. Set `--storage quorum --mode cluster` for a replicated cluster owner. A successful probe covers that endpoint alone.
+
 ## Two durable owners
 
 From the project root, after `make check`, initialize two empty **private** directories. Each command starting a server runs in the foreground, so use a separate terminal for each owner.
