@@ -63,7 +63,7 @@ Permitted v m =
 
 abbrev pub destination : voter-Voter → replication-Message → consensus-Position
 destination v m = record {
-    term = v.promise; generation = v.point.generation; bytes = v.point.bytes + m.size
+    term = v.point.term; generation = v.point.generation; bytes = v.point.bytes + m.size
 }
 
 abbrev pub Payload : ℕ → replication-Message → List ℕ → List Exchange → List Exchange → Type 0
