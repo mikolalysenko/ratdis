@@ -230,6 +230,8 @@ filter-impl-Bucket-remove-invariant_of-self known =
     grind (default_tactic, remove_indexed old.cells old.tags known.args.i old.until)
 
 pub ruleset filter-candidate-default_tactic = (default_tactic, skipped)
+pub ruleset cache-impl-Key-new-default_tactic = (default_tactic, length-take)
+pub ruleset cache-impl-Key-as_slice-default_tactic = (default_tactic, length-take)
 pub filter-first-returns {𝓁} : filter-first-returns-goal {𝓁}
 filter-first-returns known =
     let n = known.trailing_zeros.result in
