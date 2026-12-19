@@ -33,6 +33,7 @@ pub from Request use Sizes, Positive, Signed, decimal, Digits, Header, Prefix, F
 pub mod Recovery
 pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
+pub mod Load
 pub mod Partition
 pub from Partition use span, valid, covers
 pub mod Replica
