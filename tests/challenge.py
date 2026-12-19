@@ -100,6 +100,8 @@ BUGS = [
     ("journal-impl-Journal-commit", "self.synced = end;", "self.synced = end; self.tag[8] ^= 1;"),
     ("quorum-impl-Owner-barrier", "self.point.bytes += batch.len();",
      "self.point.bytes += batch.len(); self.peers.id.owner ^= 1;"),
+    ("journal-impl-Journal-commit", "let Some(end) = self.next_offset() else { return false; };",
+     "let Some(end) = self.next_offset() else { self.floor = 0; return false; };"),
     ("journal-impl-Journal-commit-io", "if self.leader.is_some() && !Self::copy_batch(self.fd, &self.pending)", "if false"),
     ("journal-impl-Journal-commit-io", "if !leader.barrier(self.synced, &self.pending, replies, results)",
      "if !leader.barrier(self.synced, b\"\", replies, results)"),
@@ -563,6 +565,16 @@ def challenge(run, source, scratch, *, focused=False):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for premature recovery")
         print("rejected one-byte-short record in recovery model", flush=True)
+        model.write_text(original)
+        bad_fits = "size (complete rs n) ≤ n"
+        if original.count(bad_fits) != 1:
+            raise SystemExit("stale recovery fits control")
+        model.write_text(original.replace(bad_fits, "size (complete rs n) + 1 ≤ n"))
+        result = run(package)
+        if result.returncode == 0 or "Recovery.antt" not in result.stdout or "fits" not in result.stdout:
+            print(result.stdout[-3000:])
+            raise SystemExit("missing rejection for invalid recovery fits bound")
+        print("rejected impossible fits bound in recovery model", flush=True)
         model.write_text(original)
         codec = package / "specs" / "Codec.antt"
         original = codec.read_text()

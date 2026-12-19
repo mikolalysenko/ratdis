@@ -369,6 +369,7 @@ voter-run generics = record {
     × (now.voter.id ≡ now.id) × Voting now.voter;
   loop-n = λ now. (length now.clients ≡ 16) × (now.voter.id ≡ now.id) × Voting now.voter;
   loop-j = λ now. (length now.clients ≡ 16) × (now.voter.id ≡ now.id) × Voting now.voter;
+  loop-accepted = λ now. (length now.clients ≡ 16) × (now.voter.id ≡ now.id) × Voting now.voter;
 }
 
 abbrev pub net-admit {𝓁} : net-admit-given {𝓁, _}
@@ -386,7 +387,7 @@ net-reclaim = record {
 abbrev pub net-serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → net-serve-given {𝓁, _} generics
 net-serve generics = record {
-  loop-n = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
+  loop-store = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
     × Inventory now.peers now.free;
   loop-j = λ now. Settled now.store.old.journal × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
     × Inventory now.peers now.free;

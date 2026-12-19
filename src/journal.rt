@@ -678,7 +678,9 @@ impl Journal {
             ]
         }
     {
-        if !self.pending.is_empty() { return Err(invalid()); }
+        if !self.pending.is_empty() || self.floor > now || now > i64::MAX as u64 {
+            return Err(invalid());
+        }
         let before = self.synced;
         let (stage, active) = if self.leader.is_some() {
             (crate::quorum::NEXT, crate::quorum::MIRROR)
@@ -687,7 +689,7 @@ impl Journal {
         };
         let next = self.dir.open(stage, true)?;
         vacuum(cache, now);
-        if !cache.valid() || self.floor > now || now > i64::MAX as u64 { return Err(invalid()); }
+        if !cache.valid() { return Err(invalid()); }
         if !self.snapshot(next.as_raw_fd() as u32, cache, now) {
             return Err(io::Error::new(io::ErrorKind::Other, "snapshot write failed"));
         }
@@ -746,7 +748,8 @@ impl Journal {
             (result ≡ true → (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
                 × (length self.new.pending ≡ 0)
                 × (self.new.synced ≡ self.old.synced + length self.old.pending))
-            × (result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced))
+            × (result ≡ false → (self.new.pending ≡ self.old.pending)
+                × (self.new.floor ≡ self.old.floor) × (self.new.synced ≡ self.old.synced))
         }
         ensures descriptor { self.new.fd ≡ self.old.fd }
         ensures target { specs.JournalTarget self.old self.new }

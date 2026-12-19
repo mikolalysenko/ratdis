@@ -101,7 +101,7 @@ Publication old new ok = elim old [
     None ↦ (new ≡ None) × (ok ≡ true)
   | Some j ↦ (k : journal-Journal) × (new ≡ Some k)
       × (ok ≡ true → Commit j k)
-      × (ok ≡ false → JournalTarget j k × (k.pending ≡ j.pending) × (k.synced ≡ j.synced))
+      × (ok ≡ false → JournalTarget j k × (k.pending ≡ j.pending) × (k.floor ≡ j.floor) × (k.synced ≡ j.synced))
 ]
 
 abbrev pub Boundary : command-Store → command-Store → Type 0

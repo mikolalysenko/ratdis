@@ -1,0 +1,70 @@
+name: Check PR and main push
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: ratdis
+      - name: Check CPU
+        run: grep -qw avx2 /proc/cpuinfo
+      - name: Fetch the pinned development compiler
+        run: ratdis/tools/preview-toolchain.sh rattle
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: library
+        with:
+          path: ${{ runner.temp }}/rattle-cache
+          key: rattle-3237c1496-f33002fb-signals-ff87123c-v1
+      - name: Check Rattle's standard library
+        working-directory: ratdis
+        run: bazel build --jobs=2 --disk_cache="$RUNNER_TEMP/rattle-cache" @rattle//library/std
+      - name: Verify and optimize ratdis
+        working-directory: ratdis
+        run: bazel build --jobs=2 --disk_cache="$RUNNER_TEMP/rattle-cache" //:ratdis
+      - name: Package the checked executable
+        working-directory: ratdis
+        run: tools/package.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: redis
+        with:
+          path: |
+            redis/src/redis-server
+            redis/src/redis-cli
+            redis/src/redis-benchmark
+            redis/src/SHA256SUMS
+          key: redis-8.12.2-linux-ubuntu-24.04-v2
+      - name: Build Redis reference
+        if: steps.redis.outputs.cache-hit != 'true'
+        run: |
+          JOBS=4 ratdis/tools/redis-reference.sh redis
+          (cd redis/src && sha256sum redis-server redis-cli redis-benchmark > SHA256SUMS)
+      - name: Verify Redis reference digests
+        run: (cd redis/src && sha256sum -c SHA256SUMS)
+      - name: Test checked executable against Redis
+        working-directory: ratdis
+        run: make test REDIS_CLI="$PWD/../redis/src/redis-cli" REDIS_SERVER="$PWD/../redis/src/redis-server"
+      - name: Check fault histories and all shard slots
+        working-directory: ratdis
+        run: |
+          python3 -B tests/faults.py --rounds 16
+          python3 -B tests/all_slots.py
+      - name: Test through Python, Node and Go clients
+        working-directory: ratdis
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clients"
+          python="$RUNNER_TEMP/clients/bin/python"
+          "$python" -m pip install --only-binary=:all: --require-hashes --no-deps -r tests/clients/requirements.txt
+          npm ci --prefix tests/clients --ignore-scripts --no-audit --no-fund
+          export RATDIS="$PWD/bazel-bin/ratdis" RATDIS_GO_CHECK="$RUNNER_TEMP/client-go"
+          GOTOOLCHAIN=go1.27.5 go -C tests/clients build -mod=readonly -o "$RATDIS_GO_CHECK" .
+          "$python" -B tests/clients/check.py redis-py node go

@@ -198,6 +198,8 @@ pub fn install(entries: &mut Bucket, i: usize, key: &[u8], value: &[u8], deadlin
         }
         if e.value.len() == value.len() {
             e.value.copy_from_slice(value);
+        } else if e.value.capacity() > value.len().saturating_mul(2) && e.value.capacity() > 64 {
+            e.value = value.to_vec();
         } else {
             e.value.clear();
             e.value.extend_from_slice(value);

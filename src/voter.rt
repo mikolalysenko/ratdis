@@ -552,18 +552,24 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
                 return Ok(());
             }
             if i == CLIENTS {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        if let Some(slot) = clients.iter().position(|item| item.is_none()) {
-                            if rpc::configure(&stream).is_ok() &&
-                                net::interest(epoll as u32, stream.as_raw_fd(), slot, 1, true) {
-                                clients[slot] = Some(Connection { socket: stream, offer: None });
+                let mut accepted = 0usize;
+                while accepted < CLIENTS {
+                    if clients.iter().all(|item| item.is_some()) { break; }
+                    accepted += 1;
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if let Some(slot) = clients.iter().position(|item| item.is_none()) {
+                                if rpc::configure(&stream).is_ok() &&
+                                    net::interest(epoll as u32, stream.as_raw_fd(), slot, 1, true) {
+                                    clients[slot] = Some(Connection { socket: stream, offer: None });
+                                }
                             }
                         }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted
+                            || e.kind() == ErrorKind::ConnectionAborted => break,
+                        Err(e) if matches!(e.raw_os_error(), Some(23) | Some(24) | Some(12) | Some(105)) => break,
+                        Err(e) => return Err(e),
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted
-                        || e.kind() == ErrorKind::ConnectionAborted => {}
-                    Err(e) => return Err(e),
                 }
             } else if i < CLIENTS {
                 if let Some(peer) = &mut clients[i] {

@@ -683,6 +683,12 @@ fn admit(listener: &TcpListener, ep: u32, peers: &mut [Option<Peer>], free: &mut
 {
     let mut attempts = 0usize;
     while attempts < 32 {
+        if free.is_empty() {
+            if linux::epoll_ctl_del(ep, 2, listener.as_raw_fd() as u32) != 0 {
+                return Err(ErrorKind::Other.into());
+            }
+            return Ok(false);
+        }
         attempts += 1;
         match listener.accept() {
             Err(e) if transient(&e) => break,
@@ -778,7 +784,12 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
     let mut retry = None;
     loop {
         if let Some(log) = &mut store.journal {
-            if log.due() { log.compact(&mut store.cache, clock.now()?)?; }
+            if log.due() {
+                if let Err(e) = log.compact(&mut store.cache, clock.now()?) {
+                    let _ = log.failed();
+                    return Err(e);
+                }
+            }
         }
         let wait = if retry.is_some() { timeout.min(200) } else { timeout };
         let n = mux::wait(ep, &mut events, wait);
