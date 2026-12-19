@@ -68,6 +68,14 @@ A voter replays each append against its own table before writing a byte. [Replic
 
 [GroupKeys](../specs/GroupKeys.antt) carries that transcript through the full group returned by `net::turn`. Its intermediate states contain peer buffers, epoll tokens, actions and the Linux log. It replaces the table with the single observed binding. For a selected peer the input consists of its carried prefix and the counted bytes of its read, or just the prefix on a buffered turn. A missing or idle peer cannot mutate the key. Later zero-timeout polls may extend the group. On success `audit` gives the final binding and [authorized send report](../specs/Observation.antt) over exactly those prepared peers, actions and commit boundary. The per-token send result still requires a unique occurrence of that token, and the kernel can accept fewer bytes than offered.
 
+### From a validated image to the next restart
+
+[`Cycle.Ready`](../specs/Cycle.antt) pairs the exact physical replay with the routing and decoder evidence needed to accept that journal again. `opened` obtains both from the observed successful startup against one consistent file and a clean journal with the returned length and clock. `checkpoint` does this for a readback of the actual snapshot writes, including a split child. The proof keeps the emitted bytes, active identity and exact committed length together.
+
+The [publication contract](../specs/Continuity.antt) follows the journal returned by `commit` through `issue`, `flush` and the [group result](../specs/Group.antt). For every successful `CompletedGroup` starting with a sound table, `Cycle.group` appends the very bytes used by its send authorization to the validated prefix. It returns `Ready` for the resulting table and journal. The argument can be applied again at each matching group boundary. It covers read-only groups too.
+
+`Cycle.restart` proves that a later healthy startup must succeed and recover that exact table and clock given the matching signature, committed prefix, boundary and identity. An arbitrary suffix within the file cap is irrelevant. `Cycle.observe` transfers a single-key observation across expiry filtering and cell renumbering at nondecreasing times. These are conditional results. They do not choose the authoritative file after a power cut or election, guarantee that storage honored a sync, or prove that a client received every authorized reply.
+
 ### Time and restart
 
 [Clock](../src/clock.rt) requests wall time once, then boot time including suspend. A successful sample is the exact integer millisecond value of the two fields in a successful Linux reply. Negative seconds, out-of-range nanoseconds and values above the signed millisecond ceiling are rejected. Startup additionally rejects zero wall time and takes the maximum of wall time and the recovered floor. Every successful update returns at least the previous logical time and remembers the latest boot reading. An error leaves this state unchanged.

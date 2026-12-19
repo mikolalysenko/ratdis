@@ -95,6 +95,7 @@ pub fn issue(log: &mut Option<crate::journal::Journal>, replies: &[Reply<'_>], r
     requires space { length replies.now ≤ length results.old }
     requires bound { elim log.old [ Some j ↦ length j.pending ≤ 772636 | None ↦ ⊤ ] }
     ensures ready { result ≡ true → specs.Settled log.new }
+    ensures publication { specs.Publication log.old log.new result }
     always io { specs.Own (specs.Issuing log.old replies.now io.old) io.log }
     ensures io { specs.Issued log.old replies.now results.new io.old io.new result }
 {

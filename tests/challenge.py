@@ -240,6 +240,8 @@ BUGS = [
     ("net-resolve", "peer.finish(now, results[slot], journal, topology)",
      "peer.finish(now, results[slot ^ 1], journal, topology)"),
     ("net-settle", "positions[i] as usize, now, results", "positions[0] as usize, now, results"),
+    ("net-turn-io", "    if !ok { return (size, false); }",
+     "    if !ok { return (size, false); }\n    if let Some(j) = &mut store.journal { j.floor = 0; }"),
     ("net-turn-io", "    settle(events, size, actions, peers,", "    settle(events, 0, actions, peers,"),
     ("net-slot_for", "if before < after { before as u8 }", "if before < after { after as u8 }"),
     ("net-queue", "slot_for(prior, count)", "slot_for(prior, prior)"),

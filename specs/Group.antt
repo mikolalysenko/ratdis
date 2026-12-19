@@ -7,6 +7,7 @@ from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Batch use Extended
 from Rattle.ratdis.specs.Receive use Reading, Prepared
 from Rattle.ratdis.specs.Bridge use Recorded
+from Rattle.ratdis.specs.Continuity use Publication
 from Rattle.ratdis.specs.Emit use Flushing, Flushed
 from Rattle.ratdis.specs.Pipeline use queue
 from Rattle.std.specs.System.Io use Exchange
@@ -94,3 +95,4 @@ ServedGroup ep now initial events n actions final peers positions results after 
     × (staged.cache ≡ final.cache) × (staged.topology ≡ final.topology)
     × Gathered ep now initial (state events n actions staged peers before)
     × Flushed staged.journal peers staged.topology.slots events actions n positions results before after ok
+    × Publication staged.journal final.journal ok

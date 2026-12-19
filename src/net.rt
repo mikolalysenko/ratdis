@@ -450,6 +450,7 @@ fn flush(journal: &mut Option<crate::journal::Journal>, peers: &[Option<Peer>], 
     requires bound { n ≤ 64 }
     requires space { elim journal.old [ Some j ↦ length j.pending ≤ 772636 | None ↦ ⊤ ] }
     ensures ready { result ≡ true → specs.Settled journal.new }
+    ensures publication { specs.Publication journal.old journal.new result }
     always io { specs.Own (specs.Flushing journal.old peers.now slots.now events.now actions.now n io.old) io.log }
     ensures io { specs.Flushed journal.old peers.now slots.now events.now actions.now n positions.new results.new io.old io.new result }
 {
