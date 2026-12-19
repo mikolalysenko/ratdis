@@ -18,6 +18,7 @@ from Rattle.ratdis.specs.Restart use Attribute, reopen
 from Rattle.ratdis.specs.Group use Log, Peers, State
 from Rattle.ratdis.specs.Emit use Flushed
 from Rattle.ratdis.specs.Finish use CompletedGroup
+from Rattle.ratdis.specs.Identity use JournalTarget
 from Rattle.ratdis.specs.Continuity use Publication, Commit
 from Rattle.ratdis.specs.Pipeline use Settled
 from Rattle.ratdis.specs.Projection use Filtered, equivalent
@@ -102,6 +103,7 @@ pub group : (ep now : ℕ) (s : State) (events : List ℕ) (n : ℕ) (masks : Li
     × Flushed (Some k) h.0 final.topology.slots events h.1 n positions results h.2.0 after true
     × Commit k m × (s.store.topology ≡ final.topology)
     × Ready final.topology.count final.topology.owner initial (stable ++ k.pending) final.cache.buckets m
+    × Sound final.cache.buckets × JournalTarget j m
 group ep now s events n masks final peers positions results after initial stable j h durable sound ready =
     let step = h.2 in
     let a = s.store in
@@ -117,7 +119,8 @@ group ep now s events n masks final peers positions results after initial stable
     let extended = commit a.topology.count a.topology.owner initial a.cache.buckets b.cache.buckets stable
         j k m ready (sym w.2.0) w.2.2 done in
     (k, m, w.1, next.1, grind only (issued, step.3), done,
-        grind only (step.3, step.4.1.0), grind only (extended, step.2, step.3, step.4.1.0))
+        grind only (step.3, step.4.1.0), grind only (extended, step.2, step.3, step.4.1.0),
+        grind only (step.2, (w.2.2.2 sound).0), grind only (w.2.1, done.0))
 
 -- Arbitrary bytes beyond the end can neither prevent recovery nor
 -- affect its outcome, provided the file still fits the configured cap.

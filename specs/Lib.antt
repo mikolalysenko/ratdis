@@ -42,6 +42,7 @@ pub mod Projection
 pub from Projection use retain, scanned, Progress, Selected, Filtered
 pub mod Restart
 pub mod Cycle
+pub mod Turns
 pub mod ValidatedTrace
 pub mod Identity
 pub from Identity use incarnation, JournalTarget, Maintained

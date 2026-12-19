@@ -1,13 +1,15 @@
 -- Project any checked owner interleaving to a register history for an
 -- arbitrary key. The abstract register stores only a value and deadline,
 -- never a bucket, an index, a peer or a journal offset.
-from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Key use cache-Entry as Entry
 from Rattle.ratdis.types use kv-Action
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Transition use Table
-from Rattle.ratdis.specs.Store use Sound, Empty
-from Rattle.ratdis.specs.Bindings use Observe, Step, Other, Capacity, next, response, refines
+from Rattle.ratdis.specs.Store use Sound, Empty, Cell, unique_position
+from Rattle.ratdis.specs.Hash use bucket
+from native.List use get_elem?
+from Rattle.ratdis.specs.Bindings use Live, Observe, Step, Other, Capacity, next, response, refines
 from Rattle.ratdis.specs.Parallel use Access, owner, World, Execution, queues, served, Step as OwnerStep, sound
 from Rattle.ratdis.specs.Interleave use Serial, queue
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
@@ -18,6 +20,66 @@ from std.Bool use cond, Bool
 from std.Path use ◌≡◌, refl, subst, sym
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
 from std.List use List, [], ◌∷◌, ◌++◌
+
+-- A sound recovered table determines a unique logical binding for
+-- every binary key, even if no command has visited that key yet.
+abbrev Absent : List Entry → List ℕ → ℕ → Type 0
+Absent es key now = (i : ℕ) (e : Entry) → get_elem? es i ≡ Some e →
+    now < e.deadline → e.key ≢ key
+
+prepend : (x : Entry) (es : List Entry) (key : List ℕ) (now : ℕ) →
+    (now < x.deadline → x.key ≢ key) → Absent es key now → Absent (x ∷ es) key now
+prepend x es key now head tail zero e found later = grind only (found, head, later)
+prepend x es key now head tail (suc i) e found later = tail i e found later
+
+abbrev Search : List Entry → List ℕ → ℕ → Type 0
+Search es key now = ((i : ℕ) × (e : Entry) × (get_elem? es i ≡ Some e) × (e.key ≡ key) × (now < e.deadline))
+    ⊎ Absent es key now
+
+search : (es : List Entry) (key : List ℕ) (now : ℕ) → Search es key now
+search [] key now = inr (λ i e found _. absurd (grind only found))
+search (x ∷ es) key now =
+    let choice : ((x.key ≡ key) × (now < x.deadline)) ⊎ (now < x.deadline → x.key ≢ key) =
+        grind only (same_bytes x.key key) in
+    elim choice [
+        inl head ↦ inl (0, x, refl, head.0, head.1)
+      | inr miss ↦ elim (search es key now) [
+            inl tail ↦ inl (suc tail.0, tail.1, tail.2, tail.3, tail.4)
+          | inr none ↦ inr (prepend x es key now miss none)
+        ]
+    ]
+
+select : (t : Table) (key : List ℕ) (now : ℕ) (row : Option (List Entry)) →
+    Sound t → get_elem? t (bucket key) ≡ row → (old : Option Entry) × Observe t key now old
+select t key now None sound missing = (None, λ e.
+    (λ live.
+        let h = (sound live.2 live.4.0 live.4.1).2 live.3 e live.4.2 in
+        absurd (grind only (live.4.1, live.0, h.3 (omega only live.1), missing)),
+     λ hit. absurd (grind only hit)))
+select t key now (Some es) sound found =
+    elim (search es key now) [
+        inl hit ↦
+            let b = bucket key in
+            let cell : Cell t b hit.0 hit.1 = (es, found, hit.2) in
+            let present : Live t key now hit.1 = (hit.3, hit.4, b, hit.0, cell) in
+            (Some hit.1, λ e.
+                (λ live.
+                    let equal = unique_position t b live.2 hit.0 live.3 hit.1 e sound cell live.4
+                        (omega only hit.4) (omega only live.1) (grind only (hit.3, live.0)) in
+                    grind only (equal, found, live.4.1, live.4.2, hit.2),
+                 λ same. grind only (same, present)))
+      | inr none ↦ (None, λ e.
+            (λ live.
+                let h = (sound live.2 live.4.0 live.4.1).2 live.3 e live.4.2 in
+                let at : get_elem? es live.3 ≡ Some e =
+                    grind only (live.4.1, live.4.2, live.0, h.3 (omega only live.1), found) in
+                absurd (none live.3 e at live.1 live.0),
+             λ hit. absurd (grind only hit)))
+    ]
+
+pub binding : (t : Table) (key : List ℕ) (now : ℕ) → Sound t →
+    (old : Option Entry) × Observe t key now old
+binding t key now sound = select t key now (get_elem? t (bucket key)) sound refl
 
 pub empty : (t : Table) (key : List ℕ) (now : ℕ) → Empty t → Observe t key now None
 empty t key now fresh e =
