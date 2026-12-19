@@ -53,6 +53,57 @@ class Wide(unittest.TestCase):
                 with server(*opts, "--dir", directory, port=port), Client(port) as c:
                     self.assertEqual(c.command("GET", keys[-1]), b"wide")
 
+    def test_small_map_alone_and_in_a_pipeline(self):
+        # A complete single map can use the shared bytes before the 64 KiB
+        # limit. A complete or partial successor must not get stranded.
+        for count in (2, 97, 176, 177, 512, 690):
+            with self.subTest(count=count):
+                port = free_range(1, minimum=10000)
+                wire = slot_map(port, ["127.0.0.1"] * count)
+                self.assertLess(len(wire), 65536)
+                with server("--cluster", str(port), str(count), port=port), Client(port) as c:
+                    for protocol in (2, 3):
+                        c.command("HELLO", protocol)
+                        query = frame("cluSTER", "sLoTs")
+                        following = frame("PING", b"next\x00")
+                        for cut in (0, 1, len(following) - 1, len(following)):
+                            c.sock.sendall(query + following[:cut])
+                            self.assertTrue(c.file.read(len(wire)) == wire, "wrong map")
+                            c.sock.sendall(following[cut:])
+                            self.assertEqual(reply(c.file), b"next\x00")
+                        c.sock.sendall(frame("PING") + query)
+                        self.assertEqual(reply(c.file), b"PONG")
+                        self.assertTrue(c.file.read(len(wire)) == wire, "wrong prefixed map")
+                        c.sock.sendall(frame("PING") + 4 * query + frame("PING"))
+                        self.assertEqual(reply(c.file), b"PONG")
+                        for _ in range(4):
+                            self.assertTrue(c.file.read(len(wire)) == wire, "wrong map")
+                        self.assertEqual(reply(c.file), b"PONG")
+
+    def test_final_map_at_sharing_threshold(self):
+        key = slot_keys()[0]
+        for size in (16383, 16384, 16385):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                base = free_range(1, minimum=10000)
+                hosts = ["127.0.0.1"] * 176
+                # Each 15-byte host adds six address bytes and one digit
+                # to its bulk length. Vary the last host by one byte.
+                hosts[1:11] = ["127.100.100.100"] * 10
+                hosts[11] = {16383: "127.0.0.100", 16384: "127.0.10.100", 16385: "127.0.100.100"}[size]
+                wire = slot_map(base, hosts)
+                self.assertEqual(len(wire), size)
+                args = ("--cluster", str(base), "176", "--advertise", ",".join(hosts),
+                        "--dir", directory)
+                with server(*args, "--init", port=base), Client(base) as c:
+                    for tail in (b"", b"*"):
+                        c.sock.sendall(frame("SET", key, tail) + frame("CLUSTER", "SLOTS") + tail)
+                        self.assertEqual(reply(c.file), b"OK")
+                        self.assertTrue(c.file.read(size) == wire, "incorrect bytes at threshold")
+                        c.sock.sendall(frame("GET", key)[len(tail):])
+                        self.assertEqual(reply(c.file), tail)
+                with server(*args, port=base), Client(base) as c:
+                    self.assertEqual(c.command("GET", key), b"*")
+
     def test_exact_output_boundary(self):
         # A four-digit ECHO payload gives nine bytes of bulk framing.
         # Check the switch from copied to shared bytes and the resumption

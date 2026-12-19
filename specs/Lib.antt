@@ -6,14 +6,18 @@ pub mod Client
 pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
 pub mod Pipeline
 pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred
+pub mod Clock
+pub from Clock use millis, Tick, Sample, Starting, Started, Measured
 pub mod Multiplex
 pub from Multiplex use event, token_at, Tokens, Register, Registered, Poll, Polled
 pub mod Batch
-pub from Batch use Seen, Extended, Admitted, Exhausted
+pub from Batch use Seen, flagged, Extended, Admitted, Exhausted
 pub mod Routing
 pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
 pub mod Options
 pub from Options use plain_flags, set_token, scanned_options, set_tail, SetOptions
+pub mod Short
+pub from Short use Codes
 pub mod Dispatch
 pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, Command, Handled
 pub mod Copy
@@ -42,6 +46,9 @@ pub from Bridge use Delta, Recorded
 pub mod Interleave
 pub mod Continuity
 pub mod Parallel
+pub mod Bindings
+pub mod KeyHistory
+pub mod PipelineKeys
 pub mod View
 pub from View use number_reply, expiry_value, missing, found
 pub mod Store

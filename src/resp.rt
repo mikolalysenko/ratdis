@@ -10,13 +10,23 @@ pub struct Frame<'a> {
     pub used: usize,
 }
 
+impl<'a> Frame<'a> {
+    #[total]
+    pub fn blank() -> Self
+        ensures { (result.count ≡ 0) × (result.used ≡ 0) }
+    {
+        let empty: &[u8] = b"";
+        Self { args: [empty; ARGS], count: 0, used: 0 }
+    }
+}
+
 pub enum Fault {
     Partial,
     Malformed,
 }
 
 use Fault::{Malformed, Partial};
-ghost { from native.List use take, get_elem? };
+ghost { from native.List use get_elem? };
 
 #[inline]
 #[total]
@@ -117,7 +127,7 @@ fn digits(bytes: &[u8], start: usize) -> Option<(usize, usize)>
     Some((end + 2, n))
 }
 
-#[inline]
+#[inline(always)]
 #[total]
 fn payload(bytes: &[u8], start: usize) -> Option<(&[u8], usize)>
     ensures {
@@ -158,27 +168,26 @@ fn common(bytes: &[u8]) -> Option<Frame<'_>>
 }
 
 #[total]
-pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
+pub fn parse<'a>(bytes: &'a [u8], out: &mut Frame<'a>) -> Result<(), Fault>
     ensures {
         elim result [
-            Ok frame ↦ (1 ≤ frame.count) × (frame.count ≤ 7)
-                × (4 + 6 * frame.count ≤ frame.used)
-                × (frame.used ≤ length bytes.now) × (frame.used ≤ 8192)
-                × specs.Sizes frame.args frame.count frame.used
-                × specs.Prefix bytes.now frame.count (take frame.count frame.args) frame.count frame.used
-          | Err _ ↦ ⊤
+            Ok _ ↦ specs.Decoded bytes.now out.new.args out.new.count out.new.used
+          | Err _ ↦ out.new ≡ out.old
         ]
     }
     ensures complete {
         (tail : List ℕ) (x : specs.Layout) → specs.Frame (bytes.now ++ tail) x →
         elim result [
-            Ok f ↦ (f.count ≡ x.count) × (f.used ≡ x.pos x.count)
-                × specs.Arguments (bytes.now ++ tail) x f.args x.count
+            Ok _ ↦ (out.new.count ≡ x.count) × (out.new.used ≡ x.pos x.count)
+                × specs.Arguments (bytes.now ++ tail) x out.new.args x.count
           | Err fault ↦ (fault ≡ types.resp-Fault.Partial) × (length bytes.now < x.pos x.count)
         ]
     }
 {
-    if let Some(frame) = common(bytes) { return Ok(frame); }
+    if let Some(frame) = common(bytes) {
+        *out = frame;
+        return Ok(());
+    }
     let mut pos = 0;
     let count = number(bytes, &mut pos, b'*', ARGS)?;
     if count == 0 { return Err(Malformed); }
@@ -202,7 +211,8 @@ pub fn parse(bytes: &[u8]) -> Result<Frame<'_>, Fault>
         pos = end + 2;
         i += 1;
     }
-    Ok(Frame { args, count, used: pos })
+    *out = Frame { args, count, used: pos };
+    Ok(())
 }
 
 #[total]

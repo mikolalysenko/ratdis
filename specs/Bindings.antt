@@ -1,0 +1,343 @@
+-- Interpret a physical operation as a step of a single-key register.
+-- The observation quantifies over every cell, without choosing an index,
+-- a hash function or a representation for an absent value.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use cache-Entry as Entry, kv-Action, journal-Journal, view-View, resp-Frame
+from Rattle.ratdis.specs.Transition use Table, put
+from Rattle.ratdis.specs.Store use Cell, Choice, Lookup, Served, Sound, at_index, effective,
+    allowed, changed, full, Answer, Suitable, Placed, inherited
+from Rattle.ratdis.specs.Hash use bucket
+from Rattle.ratdis.specs.View use found, missing
+from Rattle.ratdis.specs.Dispatch use Command
+from Rattle.ratdis.specs.Options use plain_flags, SetOptions
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, at_bound, at_end, at_front, same_or_not
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use get_elem?, get_or, get_elem?-eq-get_or, length, length-append, length-set, set, set-get_or
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.Logic use ◌↔◌, ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl, sym, subst
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub Live : Table → List ℕ → ℕ → Entry → Type 0
+Live t key now e =
+    (e.key ≡ key) × (now < e.deadline) × (b i : ℕ) × Cell t b i e
+
+abbrev pub Observe : Table → List ℕ → ℕ → Option Entry → Type 0
+Observe t key now old = (e : Entry) → Live t key now e ↔ (old ≡ Some e)
+
+-- A foreign entry visible at any later instant remains at the same
+-- location with the same deadline and value, in both directions.
+abbrev pub Other : Table → Table → List ℕ → ℕ → Type 0
+Other t u key now = (b i : ℕ) (e : Entry) → e.key ≢ key → now < e.deadline →
+    Cell t b i e ↔ Cell u b i e
+
+abbrev pub State : Table → Table → List ℕ → ℕ → Option Entry → Type 0
+State t u key now next = Observe u key now next × Other t u key now
+
+pub later : (t u : Table) (key : List ℕ) (now then : ℕ) (e : Entry) →
+    Other t u key now → now ≤ then → e.key ≢ key →
+    Live t e.key then e ↔ Live u e.key then e
+later t u key now then e same grows apart =
+    (λ h. (refl, h.1, h.2, h.3, (same h.2 h.3 e apart (omega only (grows, h.1))).0 h.4),
+     λ h. (refl, h.1, h.2, h.3, (same h.2 h.3 e apart (omega only (grows, h.1))).1 h.4))
+
+abbrev row : Table → ℕ → List Entry
+row t b = get_or t b []
+
+abbrev prior : List Entry → ℕ → Bool → Option Entry
+prior es i hit = cond hit (Some (at_index es i)) None
+
+exact : (es : List Entry) (i : ℕ) (e : Entry) →
+    get_elem? es i ≡ Some e → at_index es i ≡ e
+exact es i e at =
+    let blank : Entry = record { key = []; value = []; deadline = 0 } in
+    grind only (at, get_elem?-eq-get_or es blank (at_bound es i at))
+
+pub observed : (t : Table) (key : List ℕ) (now i : ℕ) (hit : Bool) →
+    Lookup t key now i hit → Observe t key now (prior (row t (bucket key)) i hit)
+observed t key now i false lookup e =
+    (λ h. absurd (grind only (lookup.1 h.2 h.3 e h.4 h.0 h.1)), λ impossible. absurd (grind only impossible))
+observed t key now i true lookup e =
+    let p = lookup.0 refl in
+    let at = p.1 in
+    let b = bucket key in
+    let same : row t b ≡ at.0 = grind only (at.1, get_elem?-eq-get_or t [] (at_bound t b at.1)) in
+    let old : at_index (row t b) i ≡ p.0 = grind only (same, exact at.0 i p.0 at.2) in
+    let live : Live t key now p.0 = (p.2, p.3, b, i, at) in
+    (λ h.
+        let pos = lookup.1 h.2 h.3 e h.4 h.0 h.1 in
+        grind only (old, pos, at.1, at.2, h.4.1, h.4.2),
+     λ choice. grind only (old, choice, live))
+
+-- Apply an ordinary write or a tombstone to the selected position.
+-- The row can grow by exactly one when i is at its end.
+abbrev replace : Table → ℕ → ℕ → Entry → Table
+replace t b i e = set t b (put (row t b) i e.key e.value e.deadline)
+
+here : (t : Table) (b i : ℕ) (e : Entry) → b < length t → i ≤ length (row t b) →
+    Cell (replace t b i e) b i e
+here t b i e inside fits =
+    let es = row t b in
+    let updated = put es i e.key e.value e.deadline in
+    (updated, at_set_same t b updated inside,
+        grind only (fits, at_end es e, at_set_same es i e))
+
+apart_row : (es : List Entry) (i j : ℕ) (e x : Entry) → j ≢ i →
+    get_elem? es j ≡ Some x ↔ get_elem? (put es i e.key e.value e.deadline) j ≡ Some x
+apart_row es i j e x apart =
+    let same = at_set_other es i j e apart in
+    (λ at. grind only (same, at, at_front es [ e ] j (at_bound es j at)),
+     λ at.
+        let fit : j < length es =
+            grind only (at_bound (put es i e.key e.value e.deadline) j at, length-append, length-set, apart) in
+        grind only (at, same, at_front es [ e ] j fit))
+
+elsewhere : (t : Table) (b i c j : ℕ) (e x : Entry) → b < length t → (c ≢ b) ⊎ (j ≢ i) →
+    Cell t c j x ↔ Cell (replace t b i e) c j x
+elsewhere t b i c j e x inside distinct =
+    let es = row t b in
+    let updated = put es i e.key e.value e.deadline in
+    let before = get_elem?-eq-get_or t [] inside in
+    let after = at_set_same t b updated inside in
+    elim (same_or_not c b) [
+        inl own ↦
+            let apart : j ≢ i = grind only (own, distinct) in
+            let both = apart_row es i j e x apart in
+            ((λ old. (updated, grind only (own, after), both.0 (grind only (own, before, old.1, old.2)))),
+             λ new. (es, grind only (own, before), both.1 (grind only (own, after, new.1, new.2))))
+      | inr other ↦
+            let same = at_set_other t b c updated other in
+            (λ old. (old.0, grind only (old.1, same), old.2),
+             λ new. (new.0, grind only (new.1, same), new.2))
+    ]
+
+same_cell : (t : Table) (b i : ℕ) (e x : Entry) → Cell t b i e → Cell t b i x → e ≡ x
+same_cell t b i e x h k = grind only (h.1, k.1, h.2, k.2)
+
+abbrev target : Table → ℕ → ℕ → List ℕ → ℕ → Type 0
+target t b i key now = (e : Entry) → Cell t b i e → now < e.deadline → e.key ≡ key
+
+targeted : (t : Table) (key : List ℕ) (now i : ℕ) (hit : Bool) →
+    bucket key < length t → Choice (row t (bucket key)) key now i hit → i < 16 → target t (bucket key) i key now
+targeted t key now i true inside choice small e here live =
+    let was = choice.2 refl in
+    grind only (was.2, was.3, here.1, here.2, get_elem?-eq-get_or t [] inside)
+targeted t key now i false inside choice small e here live =
+    let xs = row t (bucket key) in
+    let at : get_elem? xs i ≡ Some e = grind only (here.1, here.2, get_elem?-eq-get_or t [] inside) in
+    absurd (omega only (live, choice.5 refl small e at))
+
+-- If a live entry in either image is outside this key, it cannot be in
+-- the affected position. Keep its exact physical witness in both images.
+other : (t : Table) (b i : ℕ) (e : Entry) (key : List ℕ) (now : ℕ) →
+    b < length t → i ≤ length (row t b) →
+    target t b i key now → (now < e.deadline → e.key ≡ key) →
+    Other t (replace t b i e) key now
+other t b i e key now inside fits was named c j x foreign live =
+    let u = replace t b i e in
+    let current = here t b i e inside fits in
+    let rest = elsewhere t b i c j e x inside in
+    elim (same_or_not c b) [
+        inr away ↦ rest (inl away)
+      | inl home ↦ elim (same_or_not j i) [
+            inr apart ↦ rest (inr apart)
+          | inl same ↦
+                (λ old. absurd (foreign (was x (grind only (old, home, same)) live)),
+                 λ new.
+                    let eq = same_cell u b i e x current (grind only (new, home, same)) in
+                    absurd (foreign (grind only (eq, named (grind only (eq, live))))))
+        ]
+    ]
+
+abbrev visible : Entry → ℕ → Option Entry
+visible e now = cond (ltb now e.deadline) (Some e) None
+
+replaced : (t : Table) (key : List ℕ) (now i : ℕ) (hit : Bool) (e : Entry) →
+    let b = bucket key in
+    b < length t → i ≤ length (row t b) → target t b i key now →
+    Lookup t key now i hit → (now < e.deadline → e.key ≡ key) →
+    State t (replace t b i e) key now (visible e now)
+replaced t key now i hit e inside fits was lookup named =
+    let b = bucket key in
+    let u = replace t b i e in
+    let current = here t b i e inside fits in
+    let unique : (x : Entry) → Live u key now x → e ≡ x = λ x live.
+        let away : ((live.2 ≢ b) ⊎ (live.3 ≢ i)) → ⊥ = λ apart.
+            let before = (elsewhere t b i live.2 live.3 e x inside apart).1 live.4 in
+            let due = lookup.1 live.2 live.3 x before live.0 live.1 in
+            absurd (grind only (due, apart)) in
+        let eq : (live.2 ≡ b) × (live.3 ≡ i) = grind only away in
+        same_cell u b i e x current (grind only (eq, live.4)) in
+    (λ x. (λ live. grind only (unique x live, live.1),
+           λ present. (grind only (present, named), grind only present, b, i, grind only (current, present))),
+     other t b i e key now inside fits was named)
+
+kept : (t : Table) (key : List ℕ) (now : ℕ) (v : Option Entry) →
+    Observe t key now v → State t t key now v
+kept t key now v prior = (prior, λ b i e apart live. ((λ a. a), λ a. a))
+
+-- A store request coming from an actual frame has exactly two forms.
+-- A read or a deletion has no SET flags. A SET returns either the old
+-- string or its success status and cannot also request a deletion.
+abbrev form : kv-Action → Type 0
+form q = ((q.deadline ≡ 0) × (q.flags ≡ plain_flags))
+    ⊎ ((0 < q.deadline) × (q.view ≡ view-View.Value) × (q.delete ≡ false))
+
+positive : (f : resp-Frame) (q : kv-Action) (now : ℕ) →
+    SetOptions f now q.flags q.deadline → 0 < q.deadline
+positive f q now options = grind only options.1
+
+formed : (f : resp-Frame) (now : ℕ) (q : kv-Action) → Command f now q → form q
+formed f now q valid = grind only (valid.1, positive f q now)
+
+-- The logical model knows only absence, the entry and the command.
+-- Its transition and reply do not consult the physical choice or journal.
+abbrev pub permitted : kv-Action → Option Entry → Bool
+permitted q old = elim old [ None ↦ not q.flags.xx | Some _ ↦ not q.flags.nx ]
+
+abbrev lease : kv-Action → Option Entry → ℕ
+lease q old = elim old [
+    None ↦ q.deadline
+  | Some e ↦ cond q.flags.keep e.deadline q.deadline
+]
+
+abbrev pub next : kv-Action → Option Entry → Option Entry
+next q old =
+    let e : Entry = record { key = q.key.now; value = q.value.now; deadline = lease q old } in
+    cond (eqb q.deadline 0) (cond q.delete None old)
+        (cond (permitted q old) (Some e) old)
+
+abbrev pub response : kv-Action → Option Entry → ℕ → Bool → List ℕ
+response q old now three =
+    let read : List ℕ = elim old [
+        None ↦ missing q.view three
+      | Some e ↦ found q.view e.value e.deadline now
+    ] in
+    cond (eqb q.deadline 0 || q.flags.get) read
+        (cond (permitted q old) [ 43, 79, 75, 13, 10 ] (missing view-View.Value three))
+
+-- Interpret the concrete write/delete/read after the condition is decided.
+abbrev installed : kv-Action → Option Entry → Option Entry
+installed q old =
+    let e : Entry = record { key = q.key.now; value = q.value.now; deadline = q.deadline } in
+    cond (ltb 0 q.deadline) (Some e) (cond q.delete None old)
+
+transport : (t u v : Table) (key : List ℕ) (now : ℕ) (x y : Option Entry) →
+    u ≡ v → x ≡ y → State t u key now x → State t v key now y
+transport t u v key now x y table entry holds =
+    subst (λ e. State t v key now e) entry (subst (λ b. State t b key now x) table holds)
+
+physical : (t u : Table) (q : kv-Action) (now i : ℕ) (hit : Bool) (log : Option journal-Journal) →
+    let b = bucket q.key.now in
+    let es = row t b in
+    b < length t → Choice es q.key.now now i hit → Suitable q now →
+    Lookup t q.key.now now i hit → full q i ≡ false → allowed es b i hit q now log ≡ true →
+    u ≡ set t b (changed es b i hit q now log) →
+    State t u q.key.now now (installed q (prior es i hit))
+physical t u q now i hit log inside choice valid lookup space fits effect =
+    let key = q.key.now in
+    let b = bucket key in
+    let es = row t b in
+    let old = prior es i hit in
+    let same = kept t key now old (observed t key now i hit lookup) in
+    let apply : (e : Entry) → i < 16 → (now < e.deadline → e.key ≡ key) →
+        State t (replace t b i e) key now (visible e now) =
+        λ e small. replaced t key now i hit e inside choice.0 (targeted t key now i hit inside choice small) lookup in
+    let move : (v : Table) (x : Option Entry) →
+        v ≡ u → x ≡ installed q old → State t v key now x → State t u key now (installed q old) =
+        λ v x. transport t v u key now x (installed q old) in
+    let writes : (0 < q.deadline) ⊎ (q.deadline ≡ 0) = grind in
+    elim writes [
+        inl write ↦
+            let e : Entry = record { key = key; value = q.value.now; deadline = q.deadline } in
+            let placed = apply e (grind only (write, choice.1, space)) (λ _. refl) in
+            move (replace t b i e) (visible e now) (grind only (effect, space, fits, write))
+                (grind only (write, valid.3)) placed
+      | inr read ↦
+            let deletes : ((q.delete ≡ true) × (hit ≡ true)) ⊎ ((q.delete && hit) ≡ false) = grind in
+            elim deletes [
+                inr unchanged ↦ move t old
+                    (grind only (unchanged, read, set-get_or t b [], effect, space, fits))
+                    (grind only (unchanged, read)) same
+              | inl erase ↦
+                    let point = choice.2 erase.1 in
+                    let within = at_bound es i point.2 in
+                    let blank : Entry = record { key = []; value = []; deadline = 0 } in
+                    let cleared = apply blank point.0 (λ bad. absurd (omega only bad)) in
+                    move (replace t b i blank) (visible blank now)
+                        (grind only (effect, space, fits, erase, read, within))
+                        (grind only (erase, read)) cleared
+            ]
+    ]
+
+-- A checked hit is the only place KEEPTTL can matter. The abstract
+-- register has no deadline range check. Placed proves the run-time
+-- fallback for an unrepresentable recovered deadline unreachable.
+selection : (q : kv-Action) (es : List Entry) (b i now : ℕ) (hit : Bool) →
+    form q → Placed es b → Choice es q.key.now now i hit →
+    let old = prior es i hit in
+    let chosen = effective q es i hit in
+    (installed chosen old ≡ next q old)
+    × (ltb 0 chosen.deadline ≡ (ltb 0 q.deadline && permitted q old))
+selection q es b i now false valid placed choice = grind only valid
+selection q es b i now true valid placed choice =
+    let p = choice.2 refl in
+    let same = exact es i p.1 p.2 in
+    let inherit = inherited es b i q p.1 placed p.2 in
+    grind only (valid, same, inherit, p.4)
+
+responded : (q : kv-Action) (es : List Entry) (b i now : ℕ) (hit : Bool)
+    (log : Option journal-Journal) (three : Bool) →
+    let old = prior es i hit in
+    let chosen = effective q es i hit in
+    form q → full chosen i ≡ false → allowed es b i hit chosen now log ≡ true →
+    ltb 0 chosen.deadline ≡ (ltb 0 q.deadline && permitted q old) →
+    Answer es b i hit chosen now log three ≡ response q old now three
+responded q es b i now true log three valid free fits selected =
+    grind only (valid, free, fits, selected)
+responded q es b i now false log three valid free fits selected =
+    grind only (valid, free, fits, selected)
+
+abbrev pub Capacity : List ℕ → List ℕ → Type 0
+Capacity prefix output =
+    (output ≡ prefix ++ [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ])
+    ⊎ (output ≡ prefix ++ [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+
+-- The physical contract additionally gives the exact error selection
+-- and space test. Here both errors are observationally read-only.
+abbrev pub Step : Table → Table → kv-Action → ℕ → Bool → List ℕ → List ℕ → Type 0
+Step before after q now three prefix output =
+    ((before ≡ after) × Capacity prefix output)
+    ⊎ ((old : Option Entry) × Observe before q.key.now now old
+        × (output ≡ prefix ++ response q old now three)
+        × State before after q.key.now now (next q old))
+
+pub refines : (f : resp-Frame) (q : kv-Action) (now : ℕ) (before after : Table)
+    (j k : Option journal-Journal) (three : Bool) (prefix output : List ℕ) (i : ℕ) (hit : Bool) →
+    Command f now q → Sound before → Served before after j k q now three prefix output i hit →
+    Step before after q now three prefix output
+refines f q now before after j k three prefix output i hit command sound served =
+    let key = q.key.now in
+    let b = bucket key in
+    let es = row before b in
+    let old = prior es i hit in
+    let chosen = effective q es i hit in
+    let decision = allowed es b i hit chosen now j in
+    let rejected : (full chosen i ≡ true) ⊎ (decision ≡ false) → (before ≡ after) × Capacity prefix output =
+        λ error. grind only (served.2, served.3, set-get_or before b [], error) in
+    let cases : ((full chosen i ≡ true) ⊎ (decision ≡ false))
+        ⊎ ((full chosen i ≡ false) × (decision ≡ true)) = grind in
+    elim cases [
+        inl error ↦ inl (rejected error)
+      | inr success ↦
+            let lookup = served.4 sound in
+            let shape = formed f now q command in
+            let well = sound b es (get_elem?-eq-get_or before [] served.6) in
+            let effect = selection q es b i now hit shape well.2 served.0 in
+            let change = physical before after chosen now i hit j served.6 served.0 served.7
+                lookup success.0 success.1 served.2 in
+            let answer = responded q es b i now hit j three shape success.0 success.1 effect.1 in
+            inr (old, observed before key now i hit lookup, grind only (served.3, answer),
+                subst (λ v. State before after key now v) effect.0 change)
+    ]

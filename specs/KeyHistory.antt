@@ -1,0 +1,138 @@
+-- Project any checked owner interleaving to a register history for an
+-- arbitrary key. The abstract register stores only a value and deadline,
+-- never a bucket, an index, a peer or a journal offset.
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use cache-Entry as Entry, kv-Action
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Transition use Table
+from Rattle.ratdis.specs.Store use Sound, Empty
+from Rattle.ratdis.specs.Bindings use Observe, Step, Other, Capacity, next, response, refines
+from Rattle.ratdis.specs.Parallel use Access, owner, World, Execution, queues, served, Step as OwnerStep, sound
+from Rattle.ratdis.specs.Interleave use Serial, queue
+from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from RattleGenerated.Prelude use Option, None, Some
+from native.Bool use ltb
+from std.Bool use cond, Bool
+from std.Path use ◌≡◌, refl, subst, sym
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+pub empty : (t : Table) (key : List ℕ) (now : ℕ) → Empty t → Observe t key now None
+empty t key now fresh e =
+    (λ live.
+        let at = live.4 in
+        absurd (omega only (at_bound at.0 live.3 at.2, fresh.1 live.2 at.0 at.1)),
+     λ possible. absurd (grind only possible))
+
+pub unique : (t : Table) (key : List ℕ) (now : ℕ) (a b : Option Entry) →
+    Observe t key now a → Observe t key now b → a ≡ b
+unique _ _ _ None None _ _ = refl
+unique _ _ _ None (Some x) a b = (a x).0 ((b x).1 refl)
+unique _ _ _ (Some x) _ a b = sym ((b x).0 ((a x).1 refl))
+
+abbrev pub age : Option Entry → ℕ → Option Entry
+age None now = None
+age (Some e) now = cond (ltb now e.deadline) (Some e) None
+
+-- Time may remove an expired entry, including at equality. Time can
+-- never cause a value absent at an earlier observation to appear again.
+pub advance : (t : Table) (key : List ℕ) (now stop : ℕ) (old : Option Entry) →
+    Observe t key now old → now ≤ stop → Observe t key stop (age old stop)
+advance t key now stop None before grows e =
+    (λ h. (before e).0 (h.0, omega only (h.1, grows), h.2, h.3, h.4),
+     λ impossible. absurd (grind only impossible))
+advance t key now stop (Some x) before grows e =
+    (λ h.
+        let same = (before e).0 (h.0, omega only (h.1, grows), h.2, h.3, h.4) in
+        grind only (same, h.1),
+     λ valid.
+        let was = (before e).1 (grind only valid) in
+        (was.0, grind only valid, was.2, was.3, was.4))
+
+unchanged : (t u : Table) (key foreign : List ℕ) (now : ℕ) (old : Option Entry) →
+    Observe t key now old → key ≢ foreign → Other t u foreign now → Observe u key now old
+unchanged t u key foreign now old before apart same e =
+    (λ h. (before e).0 (h.0, h.1, h.2, h.3,
+        (same h.2 h.3 e (grind only (h.0, apart)) h.1).1 h.4),
+     λ shown.
+        let h = (before e).1 shown in
+        (h.0, h.1, h.2, h.3, (same h.2 h.3 e (grind only (h.0, apart)) h.1).0 h.4))
+
+-- An accepted data operation follows its command semantics. An explicit
+-- capacity error is always read-only. Only operations for this key need
+-- to constrain the reply bytes in this projection.
+abbrev pub Decision : List ℕ → Option Entry → kv-Action → ℕ → Bool → List ℕ → List ℕ → Option Entry → Type 0
+Decision key before q now three prefix output after =
+    ((key ≢ q.key.now) × (after ≡ before))
+    ⊎ ((key ≡ q.key.now)
+        × (((after ≡ before) × Capacity prefix output)
+          ⊎ ((after ≡ next q before)
+              × (output ≡ prefix ++ response q before now three))))
+
+pub project : (t u : Table) (key : List ℕ) (old : Option Entry) (q : kv-Action) (now : ℕ)
+    (three : Bool) (prefix output : List ℕ) →
+    Observe t key now old → Step t u q now three prefix output →
+    (result : Option Entry) × Decision key old q now three prefix output result × Observe u key now result
+project t u key old q now three prefix output before step =
+    let same : (key ≡ q.key.now) ⊎ (key ≢ q.key.now) = grind only (same_bytes key q.key.now) in
+    elim step [
+        inl error ↦
+            (old, elim same [ inl here ↦ inr (here, inl (refl, error.1)) | inr apart ↦ inl (apart, refl) ],
+             subst (λ a. Observe a key now old) error.0 before)
+      | inr committed ↦ elim same [
+            inl here ↦
+                let prior = committed.0 in
+                let eq = unique t key now old prior before
+                    (subst (λ k. Observe t k now prior) (sym here) committed.1) in
+                (next q prior, inr (here, inr (grind only eq, grind only (eq, committed.2))),
+                    subst (λ k. Observe u k now (next q prior)) (sym here) committed.3.0)
+          | inr apart ↦
+                (old, inl (apart, refl), unchanged t u key q.key.now now old before apart committed.3.1)
+        ]
+    ]
+
+abbrev pub Event : List ℕ → Option Entry → Access → Option Entry → Type 0
+Event key before x after = Decision key before x.action x.sample x.first.three x.prefix x.output after
+
+-- Times and replies are the same labels used by Parallel.Execution.
+abbrev pub Ordered : ℕ → List Access → ℕ → Type 0
+Ordered start [] stop = start ≤ stop
+Ordered start (x ∷ xs) stop = (start ≤ x.sample) × Ordered x.sample xs stop
+
+abbrev pub History : List ℕ → Option Entry → List Access → ℕ → Option Entry → Type 0
+History _ old [] stop final = final ≡ age old stop
+History key old (x ∷ xs) stop final =
+    (current : Option Entry) × Event key (age old x.sample) x current
+    × History key current xs stop final
+
+local : (n : ℕ) (a b : command-Store) (xs : List Access) (key : List ℕ)
+    (start stop : ℕ) (old : Option Entry) →
+    Serial (OwnerStep n) a xs b → Sound a.cache.buckets →
+    Observe a.cache.buckets key start old → Ordered start xs stop →
+    (final : Option Entry) × Observe b.cache.buckets key stop final × History key old xs stop final
+local n a b [] key start stop old same valid prior ordered =
+    (age old stop, subst (λ (t : command-Store). Observe t.cache.buckets key stop (age old stop)) same
+        (advance a.cache.buckets key start stop old prior ordered), refl)
+local n a b (x ∷ xs) key start stop old trace valid prior ordered =
+    let mid = trace.0 in
+    let staged = trace.1.0 in
+    let live = advance a.cache.buckets key start x.sample old prior ordered.0 in
+    let checked = served n x a staged trace.1.1 in
+    let rule = refines x.frame x.action x.sample a.cache.buckets staged.cache.buckets
+        a.journal staged.journal x.first.three x.prefix x.output checked.0 checked.1 trace.1.1.6 valid checked.2 in
+    let current = project a.cache.buckets staged.cache.buckets key (age old x.sample)
+        x.action x.sample x.first.three x.prefix x.output live rule in
+    let same : staged.cache.buckets ≡ mid.cache.buckets = grind only trace.1.2 in
+    let rest = local n mid b xs key x.sample stop current.0 trace.2 (sound n x a mid trace.1 valid)
+        (subst (λ t. Observe t key x.sample current.0) same current.2) ordered.1 in
+    (rest.0, rest.1, (current.0, current.1, rest.2))
+
+pub register : (n : ℕ) (s : World) (xs : List Access) (t : World) (i : ℕ)
+    (key : List ℕ) (start stop : ℕ) (old : Option Entry) →
+    Execution n s xs t → Sound (s i).cache.buckets → Observe (s i).cache.buckets key start old →
+    Ordered start (queue owner xs i) stop →
+    (final : Option Entry) × Observe (t i).cache.buckets key stop final
+    × History key old (queue owner xs i) stop final
+register n s xs t i key start stop old trace =
+    local n (s i) (t i) (queue owner xs i) key start stop old ((queues n s xs t).0 trace i)

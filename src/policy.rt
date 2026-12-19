@@ -43,6 +43,7 @@ ghost { from native.Bits use test_bit };
 
 // Remember an expired position but keep looking for a live match. Mark the
 // physical bound here even if a caller supplied a longer slice.
+#[inline(always)]
 #[total]
 pub fn probe(entries: &[Entry], key: &[u8], now: u64, mask: u64) -> (usize, bool)
     requires skipped {

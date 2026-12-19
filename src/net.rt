@@ -13,7 +13,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::linux;
 use std::signal::{Signal, Signals};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::clock::Clock;
 
 pub const CLIENTS: usize = 16384;
 const STOP: usize = CLIENTS + 1;
@@ -23,42 +23,6 @@ const WRITE: u8 = 4;
 const CLOSE: u8 = 0;
 const FLUSH: u8 = 2; // internal action, never passed to epoll
 pub const EVENTS: usize = 64;
-
-pub struct Clock {
-    started: u64,
-    epoch: u64,
-}
-
-impl Clock {
-    #[unconfined]
-    fn boottime() -> io::Result<u64> {
-        let mut time = [0u8; 16];
-        if linux::clock_gettime(7, &mut time) != 0 { return Err(ErrorKind::Other.into()); }
-        let seconds = crate::journal::read_u64(&time, 0);
-        let nanos = crate::journal::read_u64(&time, 8);
-        if seconds > i64::MAX as u64 / 1000 || nanos >= 1000000000 {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(seconds * 1000 + nanos / 1000000)
-    }
-
-    #[unconfined]
-    pub fn start(floor: u64) -> io::Result<Self> {
-        let unix = SystemTime::now().duration_since(UNIX_EPOCH)
-            .map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
-        let ms = unix.as_millis();
-        if ms == 0 || ms > i64::MAX as u128 { return Err(ErrorKind::InvalidData.into()); }
-        Ok(Self { started: Self::boottime()?, epoch: floor.max(ms as u64) })
-    }
-
-    #[unconfined]
-    pub(crate) fn now(&self) -> io::Result<u64>
-        ensures bounded { elim result [ Ok t ↦ t ≤ 9223372036854775807 | Err _ ↦ ⊤ ] }
-    {
-        let elapsed = Self::boottime()?.checked_sub(self.started).ok_or(ErrorKind::InvalidData)?;
-        Ok(self.epoch.saturating_add(elapsed).min(i64::MAX as u64))
-    }
-}
 
 #[total]
 fn shift(input: &mut [u8], used: usize, pos: usize)
@@ -276,12 +240,14 @@ fn chunk(bytes: &[u8], at: usize) -> &[u8]
 
 #[total]
 #[inline]
-fn deferred(t: &Topology, f: &Frame<'_>, used: usize) -> bool
+fn deferred(t: &Topology, f: &Frame<'_>, used: usize, remaining: usize) -> bool
     requires { used < 65536 }
-    ensures valid { result ≡ true → specs.Deferred f.now t.now used }
-    ensures complete { specs.Deferred f.now t.now used → result ≡ true }
+    ensures valid { result ≡ true → specs.Deferred f.now t.now used remaining }
+    ensures complete { specs.Deferred f.now t.now used remaining → result ≡ true }
 {
-    t.count != 1 && t.slots.len() >= OUTPUT - used && f.count == 2
+    t.count != 1 && f.count == 2
+        && (t.slots.len() >= OUTPUT - used
+            || ((used == 0 || t.slots.len() >= 16384) && f.used == remaining && !t.slots.is_empty()))
         && word(f.args[0], b"CLUSTER") && word(f.args[1], b"SLOTS")
 }
 
@@ -308,19 +274,24 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
     ensures stopped {
         session.new.close ≡ false → specs.Stopped bytes.now result.0 (specs.queue out.new store.new.topology.slots result.2)
     }
-    ensures shared { result.2 ≡ true → (length out.new < 65536) × (65536 ≤ length out.new + length store.new.topology.slots) }
+    ensures shared {
+        result.2 ≡ true → (length out.new < 65536) × (0 < length store.new.topology.slots)
+            × ((65536 ≤ length out.new + length store.new.topology.slots) ⊎ (result.0 ≡ length bytes.now))
+    }
 {
+    // Reuse one frame throughout the pipeline. A successful parse writes the
+    // borrowed arguments before dispatch, including on an arity change.
+    let mut request = Frame::blank();
     let mut pos = 0;
     while pos < bytes.len() && out.len() < OUTPUT && !session.close {
-        // Borrow the decoded frame so dispatch needn't copy spare argument slots.
-        match &resp::parse(&bytes[pos..]) {
-            Ok(request) => {
-                // A shared map fills this output group. Resume the
-                // remaining pipeline on EPOLLOUT after its last segment.
-                if deferred(&store.topology, request, out.len()) {
+        match resp::parse(&bytes[pos..], &mut request) {
+            Ok(()) => {
+                // Share a full group, a lone map or a large final map.
+                // Only a full group can leave a suffix for EPOLLOUT.
+                if deferred(&store.topology, &request, out.len(), bytes.len() - pos) {
                     return (pos + request.used, false, true);
                 }
-                store.execute(request, session, now, out);
+                store.execute(&request, session, now, out);
                 pos += request.used;
             }
             Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false, false),
@@ -363,6 +334,34 @@ fn collect(ep: u32, events: &mut [usize; EVENTS], n: usize) -> usize
     merge(events, n, &extra, m as usize)
 }
 
+// One bit per client. Only merge initializes this 2 KiB scratch space.
+// A duplicate can share a word with a new client without hiding it.
+#[total]
+#[inline(always)]
+fn absent(seen: &[u64; CLIENTS / 64], token: usize) -> bool
+    requires { token < 16384 }
+    ensures {
+        (result ≡ true → specs.flagged seen.now token ≡ false)
+        × (result ≡ false → specs.flagged seen.now token ≡ true)
+    }
+{
+    let mask = 1u64 << (token % 64);
+    seen[token / 64] & mask == 0
+}
+
+#[total]
+#[inline(always)]
+fn mark(seen: &mut [u64; CLIENTS / 64], token: usize)
+    requires { token < 16384 }
+    ensures {
+        (specs.flagged seen.new token ≡ true)
+        × ((j : ℕ) → j ≢ token → specs.flagged seen.new j ≡ specs.flagged seen.old j)
+    }
+{
+    let mask = 1u64 << (token % 64);
+    seen[token / 64] |= mask;
+}
+
 #[total]
 fn merge(events: &mut [usize; EVENTS], mut n: usize, extra: &[usize; EVENTS],
     m: usize) -> usize
@@ -372,18 +371,18 @@ fn merge(events: &mut [usize; EVENTS], mut n: usize, extra: &[usize; EVENTS],
     ensures source { specs.Admitted extra.now m events.new n result }
     ensures complete { specs.Exhausted extra.now m events.new result }
 {
-    let mut seen = [false; CLIENTS];
+    let mut seen = [0u64; CLIENTS / 64];
     let mut i = 0;
     while i < n {
         let token = events[i];
-        if token < CLIENTS { seen[token] = true; }
+        if token < CLIENTS { mark(&mut seen, token); }
         i += 1;
     }
     let mut j = 0;
     while j < m && n < EVENTS {
         let token = extra[j];
-        if token < CLIENTS && !seen[token] {
-            seen[token] = true;
+        if token < CLIENTS && absent(&seen, token) {
+            mark(&mut seen, token);
             events[n] = token;
             n += 1;
         }
@@ -504,6 +503,24 @@ fn staged(journal: &Option<crate::journal::Journal>) -> bool
     false
 }
 
+// Every replicated group needs fresh confirmations, including a read-only
+// group. Let other ready peers share this barrier before publication.
+#[total]
+fn coalesce(journal: &Option<crate::journal::Journal>) -> bool
+    ensures {
+        elim journal.now [
+            Some j ↦ (result ≡ true → (0 < length j.pending) ⊎ (j.leader ≢ None))
+                × (result ≡ false → (length j.pending ≡ 0) × (j.leader ≡ None))
+          | None ↦ result ≡ false
+        ]
+    }
+{
+    if let Some(log) = journal {
+        if log.leader.is_some() { return true; }
+    }
+    staged(journal)
+}
+
 #[never_panics]
 #[unconfined]
 fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8; EVENTS],
@@ -534,7 +551,7 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
         actions[j] = visit(peers, token, store, now);
         j += 1;
         let scan = j == n && n < EVENTS && passes < 3 &&
-            staged(&store.journal);
+            coalesce(&store.journal);
         if scan { passes += 1; }
         n = extend(ep, events, n, scan);
     }
@@ -751,6 +768,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
     let mut actions = [CLOSE; EVENTS];
     let replicated = store.journal.as_ref().is_some_and(|log| log.leader.is_some());
     let timeout = if replicated { crate::replication::PULSE_MS } else if idle == 0 { u32::MAX } else { 1000 };
+    let mut clock = clock;
     let mut sweep = clock.epoch;
     let mut next_id = 1u64;
     let mut retry = None;

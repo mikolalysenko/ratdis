@@ -12,6 +12,7 @@ from statistics import median
 import time
 
 from compare import KEYS, TRACE, connect, cpu_seconds, exchange, finish, generate
+from native import main_thread_time, thread_cost
 from test_cluster import free_range, slot
 from wire import Client, running
 
@@ -138,13 +139,17 @@ def trial(binary, case, cpus, seed, banks, traces, clients, repeats):
             if receive(channel) != "ready":
                 raise RuntimeError("unexpected client response")
         prior = [cpu_seconds(p.pid) for p in owners]
+        thread_start = [main_thread_time(p.pid) for p in owners]
         for channel in channels:
             channel.send("go")
         times = [receive(channel) for channel in channels]
+        commands = traces if len(owners) == n else [sum(traces)]
+        costs = [thread_cost(start, main_thread_time(p.pid), count * repeats)
+                 for p, start, count in zip(owners, thread_start, commands, strict=True)]
         elapsed = (max(t[1] for t in times) - min(t[0] for t in times)) / 1e9
         cpu = [(cpu_seconds(p.pid) - old) / elapsed for p, old in zip(owners, prior)]
         return dict(ops_s=round(sum(traces) * repeats / elapsed), seconds=round(elapsed, 6),
-                    owner_cpu=[round(n, 3) for n in cpu],
+                    owner_cpu=[round(n, 3) for n in cpu], owner_ns_per_op=costs,
                     client_cpu=[round(t[2] / elapsed, 3) for t in times])
 
 
@@ -175,10 +180,30 @@ def capacity(binary, case, cpus, banks, attempts):
 def core(cpu):
     base = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
     try:
-        return tuple(int((base / name).read_text()) for name in
+        pair = tuple(int((base / name).read_text()) for name in
                      ("physical_package_id", "core_id"))
-    except OSError:
-        return (None, cpu)
+        if min(pair) >= 0:
+            return pair
+    except (OSError, ValueError):
+        pass
+    return None, cpu
+
+
+def placement(servers, workers, topology):
+    """Report what this guest can actually establish about core sharing."""
+    cores = [topology[cpu] for cpu in servers]
+    clients = {topology[cpu] for worker in workers for cpu in worker}
+    visible = all(package is not None for package, _ in cores)
+    known = visible and all(package is not None for package, _ in clients)
+    return dict(owner_cores=len(set(cores)) if visible else None,
+                independent_owners=len(set(cores)) == len(cores) if visible else None,
+                client_cores=len(clients) if known else None,
+                shared_cores=sorted(set(cores) & clients) if known else None)
+
+
+def paired(rows, control):
+    ratios = [a / b for a, b in zip(rows["spread"], rows[control], strict=True)]
+    return dict(median=round(median(ratios), 4), low=round(min(ratios), 4), high=round(max(ratios), 4))
 
 
 def main():
@@ -191,6 +216,8 @@ def main():
     parser.add_argument("--traffic", choices=("balanced", "skewed", "both"), default="balanced")
     parser.add_argument("--capacity", action="store_true", help="also verify 65,536 candidate keys per owner on average")
     parser.add_argument("--cpus", nargs="+", type=int, metavar="CPU")
+    parser.add_argument("--independent-owners", action="store_true",
+                        help="require a distinct visible Linux core per spread owner")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--share", action="store_true", help="smoke test sharing server CPUs with clients")
     mode.add_argument("--share-clients", action="store_true",
@@ -200,9 +227,10 @@ def main():
         parser.error("need 2 to 128 owners for the standalone comparison, positive trials and repeats")
     available = sorted(os.sched_getaffinity(0))
     # Use different physical cores before adding SMT siblings.
+    topology = {cpu: core(cpu) for cpu in available}
     physical = {}
     for cpu in available:
-        physical.setdefault(core(cpu), cpu)
+        physical.setdefault(topology[cpu], cpu)
     order = list(physical.values()) + [cpu for cpu in available if cpu not in physical.values()]
     required = args.owners + (1 if args.share_clients else args.owners)
     cpus = args.cpus or order[:args.owners if args.share else required]
@@ -217,8 +245,12 @@ def main():
                               for i in range(1 if case == "standalone" else args.owners)]
                        for case in CASES}
     workers = [sorted(client_affinity(cpus, args.owners, i)) for i in range(args.owners)]
+    placements = {name: placement(servers, workers, topology) for name, servers in servers_by_case.items()}
+    if args.independent_owners and not placements["spread"]["independent_owners"]:
+        parser.error("need distinct visible cores for all spread owners. Check CPU placement and Linux sysfs")
     print(json.dumps(dict(sha256=sha256(binary.read_bytes()).hexdigest(), cpus=cpus,
-                          cores=[core(cpu) for cpu in cpus], server_cpus=servers_by_case,
+                          cores=[topology[cpu] for cpu in cpus], server_cpus=servers_by_case,
+                          placements=placements,
                           client_cpus=workers, share=args.share, share_clients=args.share_clients,
                           depth=DEPTH, repeats=args.repeats, keys_per_bank=KEYS // args.owners // DEPTH * DEPTH,
                           model=model, seed=args.seed, kernel=platform.release(),
@@ -242,7 +274,9 @@ def main():
             print(json.dumps(dict(**details, trial=t + 1, commands=sum(traces) * args.repeats, **result)), flush=True)
         m = {k: median(v) for k, v in rates.items()}
         print(json.dumps(dict(**details, median=m, spread_over_colocated=round(m["spread"] / m["colocated"], 4),
-                              spread_over_standalone=round(m["spread"] / m["standalone"], 4))), flush=True)
+                              spread_over_standalone=round(m["spread"] / m["standalone"], 4),
+                              paired_spread_over_colocated=paired(rates, "colocated"),
+                              paired_spread_over_standalone=paired(rates, "standalone"))), flush=True)
         if args.capacity:
             attempts = distribute(args.owners * 65536, args.owners, hot)
             sizes = {case: capacity(binary, case, cpus, banks, attempts) for case in ("standalone", "spread")}

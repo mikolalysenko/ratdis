@@ -59,6 +59,23 @@ To reproduce the matrix on an idle Linux host, use the [suite](../bench/suite.py
 python3 -B bench/suite.py ./ratdis-81b8240 ./ratdis-5c3a836 ./redis-server paired
 ```
 
+### A second host and a slower storage path
+
+The [d8676f8 build](https://github.com/mikolalysenko/ratdis/actions/runs/50510086388) added conditional SET, stricter journal replay and parser changes. It ran on an AMD EPYC 9V74 VM, Linux 7.0.0-1020-azure, with the server and client on separate physical cores. The [full trial set](../bench/results/server-d8676f8) uses the same workload and six alternating pairs per comparison. Both hardware and code changed between this run and the Intel run above. Compare each build to the references measured on its own host.
+
+| Reference | Workload | Reference M/s | Ratdis M/s | Paired median (range) | Ratdis wins |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Redis 8.12.2 | [Mixed](../bench/results/server-d8676f8/redis-mixed.jsonl) | 2.437 | 7.501 | 3.075× (2.931–3.205) | 6/6 |
+| Redis 8.12.2 | [Depth 1](../bench/results/server-d8676f8/redis-depth1.jsonl) | 0.148 | 0.169 | 1.144× (1.129–1.174) | 6/6 |
+| Redis 8.12.2 | [Durable](../bench/results/server-d8676f8/redis-durable.jsonl) | 1.197 | 1.755 | 1.720× (0.700–2.395) | 5/6 |
+| 5c3a836 | [Mixed](../bench/results/server-d8676f8/baseline-mixed.jsonl) | 6.410 | 7.631 | 1.197× (1.101–1.224) | 6/6 |
+| 5c3a836 | [Depth 1](../bench/results/server-d8676f8/baseline-depth1.jsonl) | 0.168 | 0.168 | 1.003× (0.990–1.010) | 3/6 |
+| 5c3a836 | [Durable](../bench/results/server-d8676f8/baseline-durable.jsonl) | 1.577 | 1.768 | 0.973× (0.786–2.654) | 3/6 |
+
+Mixed pipeline p99 dropped from 1,238 µs for Redis to 403 µs for Ratdis. Durability results varied widely. Against 5c3a836, median main-thread CPU per durable operation fell from 269 to 194 ns, while elapsed throughput split the six trials evenly. Neither a 2× durable gain over Redis nor a durable gain over the old build held consistently.
+
+In [eight warm restart pairs](../bench/results/server-d8676f8/paths.jsonl) with the same 135,233,552-byte journal, median startup CPU fell from 996 to 126 ms. Median wall time fell from 1.651 s to 0.773 s. The paired speedup was 2.13× for restart and 13.93× for read-only validation. A restart also writes and syncs a fresh copy. The [ext4 guest run](evidence/d8676f8-ext4.log) separately checked write and flush errors and five persistence points during an overwrite.
+
 ## Checked slot lookups and journal replay
 
 [Eight paired trials](../bench/results/7124c1c-paths.jsonl) compared the

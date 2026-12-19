@@ -1,0 +1,64 @@
+-- One little-endian comparison word shared by the three hot paths.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.specs.Dispatch use fold
+from Rattle.core.specs.Text.Char use to_ascii_lowercase
+from native.List use length, length-eq-zero_iff, get_elem?
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌
+from std.Path use ◌≡◌
+from std.Option use some
+from Prim.Native.Nat use bit_or, ◌/◌, ◌%◌
+from native.Bits use bit_or-add-bit_and, bit_or-mod-two-pow, bit_or-div-two-pow,
+    bit_and-two-pow, test_bit_def, bit_or-lt-two-pow
+
+-- Comparing against an uppercase ASCII letter allows the input to differ
+-- only in the ASCII case bit. Both possible input bytes are then letters.
+fold_letter : (a x : ℕ) → a < 256 → 65 ≤ x → x ≤ 90 →
+    (bit_or a 32 ≡ bit_or x 32) ↔ (to_ascii_lowercase a ≡ to_ascii_lowercase x)
+fold_letter a x small lo hi =
+    grind only (small, lo, hi, bit_or-add-bit_and a 32, bit_or-add-bit_and x 32,
+        bit_and-two-pow 5 a, bit_and-two-pow 5 x, test_bit_def a 5, test_bit_def x 5)
+
+spread : (a y m : ℕ) → a < 256 →
+    bit_or (a + 256 * y) (32 + 256 * m) ≡ bit_or a 32 + 256 * bit_or y m
+spread a y m small =
+    grind only (small, bit_or-div-two-pow 8 (a + 256 * y) (32 + 256 * m),
+        bit_or-mod-two-pow 8 (a + 256 * y) (32 + 256 * m))
+
+compare_three : (a b c x y z : ℕ) → a < 256 → b < 256 → c < 256 →
+    65 ≤ x → x ≤ 90 → 65 ≤ y → y ≤ 90 → 65 ≤ z → z ≤ 90 →
+    (bit_or (a + 256 * (b + 256 * c)) 2105376 ≡ bit_or (x + 256 * (y + 256 * z)) 2105376)
+    ↔ (fold [ a, b, c ] ≡ fold [ x, y, z ])
+compare_three a b c x y z va vb vc lx hx ly hy lz hz =
+    let vx : x < 256 = omega only hx in
+    let vy : y < 256 = omega only hy in
+    grind only (spread a (b + 256 * c) 8224 va, spread b c 32 vb,
+        spread x (y + 256 * z) 8224 vx, spread y z 32 vy,
+        bit_or-lt-two-pow 8 a 32 va omega, bit_or-lt-two-pow 8 b 32 vb omega,
+        bit_or-lt-two-pow 8 x 32 vx omega, bit_or-lt-two-pow 8 y 32 vy omega,
+        fold_letter a x va lx hx, fold_letter b y vb ly hy, fold_letter c z vc lz hz)
+
+pub three : (xs : List ℕ) (a b c : ℕ) → length xs ≡ 3 →
+    get_elem? xs 0 ≡ some a → get_elem? xs 1 ≡ some b → get_elem? xs 2 ≡ some c →
+    xs ≡ [ a, b, c ]
+three [] _ _ _ length3 _ _ _ = absurd (grind only length3)
+three (_ ∷ []) _ _ _ length3 _ _ _ = absurd (grind only length3)
+three (_ ∷ _ ∷ []) _ _ _ length3 _ _ _ = absurd (grind only length3)
+three (x ∷ y ∷ z ∷ tail) a b c length3 x_ok y_ok z_ok =
+    grind only (x_ok, y_ok, z_ok, length3, length-eq-zero_iff tail)
+
+abbrev pub Codes : List ℕ → ℕ → Type 0
+Codes name code =
+    ((code ≡ 7628135) ↔ (fold name ≡ [ 103, 101, 116 ]))
+    × ((code ≡ 7628147) ↔ (fold name ≡ [ 115, 101, 116 ]))
+    × ((code ≡ 7103844) ↔ (fold name ≡ [ 100, 101, 108 ]))
+
+pub recognized : (xs : List ℕ) (a b c code : ℕ) →
+    a < 256 → b < 256 → c < 256 → xs ≡ [ a, b, c ] →
+    code ≡ bit_or (a + 256 * (b + 256 * c)) 2105376 → Codes xs code
+recognized xs a b c code va vb vc word eq =
+    let match = compare_three a b c in
+    grind only (word, eq,
+        match 71 69 84 va vb vc omega omega omega omega omega omega,
+        match 83 69 84 va vb vc omega omega omega omega omega omega,
+        match 68 69 76 va vb vc omega omega omega omega omega omega)

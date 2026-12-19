@@ -49,6 +49,58 @@ Use `--cpus` followed by one CPU per server and one per worker, servers first. T
 
 `--capacity` runs an additional untimed comparison with fresh processes. It attempts 65,536 distinct keys per owner on average, following the requested distribution. It reads every key back after all writes and checks each accepted value and each refusal. The ratio compares accepted keys in a spread cluster to those on one standalone owner. It depends on key distribution and bucket occupancy. A skewed workload can exhaust one owner's buckets while others remain mostly empty.
 
+### Core placement on hosted runners
+
+`--independent-owners` requires the spread owners to have distinct
+(package, core) pairs from [Linux CPU topology](https://www.kernel.org/doc/html/latest/admin-guide/cputopology.html).
+It rejects unknown topology and SMT overlap between owners. Default runs
+still work if sysfs is unavailable. The `placements` object records the
+number of cores per role and lists cores where clients share an owner's
+core. Unavailable topology is marked `null`.
+
+On a runner exposing four logical CPUs from two cores, use the two-owner
+command below. The owners occupy different guest cores and the clients
+use sibling threads. The second command requires three cores and at least
+four logical CPUs. It gives all clients a single shared CPU. A
+[hosted VM's CPU count](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+alone cannot establish core independence or exclusive use of a host.
+
+```sh
+python3 bench/scale.py bazel-bin/ratdis --owners 2 --independent-owners --traffic both --trials 6
+python3 bench/scale.py bazel-bin/ratdis --owners 3 --independent-owners --share-clients --traffic both --trials 6
+```
+
+In each case the same trial seed and key banks are used for every placement.
+The `paired_spread_over_*` fields give the median and range of ratios
+computed inside each trial. The original `spread_over_*` fields remain ratios
+of medians. When Linux schedstat is available, `owner_ns_per_op` gives the
+owner's main-thread CPU time per command sent to it.
+
+### Cluster discovery
+
+```sh
+python3 bench/discovery.py bazel-bin/ratdis --counts 2 97 512 16384 --depths 1 4
+python3 bench/discovery.py bazel-bin/ratdis --baseline /path/to/previous --trials 6 --peers 64
+```
+
+This Linux loopback test starts one owner with a precomputed map for the
+chosen count. It pins the owner and driver to separate logical CPUs and
+checks every byte against an independently encoded `CLUSTER SLOTS` reply.
+The timed connection requests one or more maps at a time. Each sample
+uses between 2 and 1,024 round trips, aiming for `--mib` MiB of replies.
+It reports wall time, driver CPU and owner main-thread CPU per complete
+map. With a baseline the order alternates and the speedups are medians
+of paired ratios. This measures discovery on one node. It does not include
+connecting to the advertised peers.
+
+On the first trial, extra connections stay open while the test samples
+Linux RSS, PSS and swap before admission, after admission, after PING,
+after a single map and after a PING followed by a map in one pipeline.
+`first_map` gives complete response latency across those connections,
+each of which has sent PING. `first_prefix` times their next request,
+the prefixed map. Each phase visits the extra clients serially.
+Use `--peers 0` to skip these measurements.
+
 ### Durable expansion and partial outages
 
 To test many live owners with a single driver, use a local volume

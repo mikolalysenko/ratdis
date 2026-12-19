@@ -1,9 +1,11 @@
 -- Wire mode belongs to the connection, even inside one pipeline.
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌%◌
 from Rattle.ratdis.types use resp-Frame, client-Session, cluster-Topology
 from Rattle.ratdis.specs.Dispatch use name, arg, fold, ExtraWord
 from Rattle.ratdis.specs.Store use bulk
-from native.List use get_elem?
+from Rattle.ratdis.specs.View use number_reply
+from Rattle.ratdis.specs.Hash use Tag, xmodem
+from native.List use get_elem?, length
 from std.Bool use true, false
 from std.Path use ◌≡◌
 from std.Logic use ◌≢◌, ◌⊎◌
@@ -50,3 +52,6 @@ Control f t reply =
         reply ≡ [ 43, 79, 75, 13, 10 ])
     × (name f ≡ [ 99, 108, 117, 115, 116, 101, 114 ] → f.count ≡ 2 →
         fold (arg f 1) ≡ [ 115, 108, 111, 116, 115 ] → t.count ≢ 1 → reply ≡ t.slots)
+    × (name f ≡ [ 99, 108, 117, 115, 116, 101, 114 ] → f.count ≡ 3 →
+        fold (arg f 1) ≡ [ 107, 101, 121, 115, 108, 111, 116 ] → t.count ≢ 1 →
+        (tag : List ℕ) × Tag (arg f 2) tag × (reply ≡ number_reply (xmodem tag (length tag) % 16384)))

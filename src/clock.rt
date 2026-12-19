@@ -1,0 +1,76 @@
+#![dialect(Rust)]
+// CLOCK_REALTIME anchors the journal once. CLOCK_BOOTTIME then measures
+// elapsed time, including suspend. Read errors propagate to the caller.
+use std::io::{self, ErrorKind};
+use std::os::linux;
+
+pub struct Clock {
+    boot: u64,
+    pub(crate) epoch: u64,
+}
+
+#[total]
+fn decode(time: &[u8; 16]) -> Option<u64>
+    ensures exact { result ≡ specs.millis time.now }
+{
+    let seconds = crate::journal::read_u64(time, 0);
+    let nanos = crate::journal::read_u64(time, 8);
+    if seconds > i64::MAX as u64 / 1000 || nanos >= 1000000000 { return None; }
+    let ms = seconds * 1000 + nanos / 1000000;
+    if ms > i64::MAX as u64 { return None; }
+    Some(ms)
+}
+
+#[never_panics]
+#[unconfined]
+fn sample(id: u32) -> Option<u64>
+    requires clock_id { (id ≡ 0) ⊎ (id ≡ 7) }
+    always io { specs.Own (specs.Tick id io.old) io.log }
+    ensures io { specs.Sample id io.old io.new result }
+    ensures valid { elim result [ Some ms ↦ ms ≤ 9223372036854775807 | None ↦ ⊤ ] }
+{
+    let mut time = [0u8; 16];
+    if linux::clock_gettime(id, &mut time) != 0 { return None; }
+    decode(&time)
+}
+
+impl Clock {
+    #[never_panics]
+    #[unconfined]
+    pub fn start(floor: u64) -> io::Result<Self>
+        always io { specs.Own (specs.Starting io.old) io.log }
+        ensures io {
+            specs.Started floor io.old io.new (elim result [ Ok c ↦ Some c | Err _ ↦ None ])
+        }
+        ensures floor_ok {
+            elim result [ Ok c ↦ (floor ≤ c.epoch) × (0 < c.epoch) × (c.epoch ≤ 9223372036854775807) | Err _ ↦ ⊤ ]
+        }
+    {
+        let Some(wall) = sample(0) else { return Err(ErrorKind::Other.into()); };
+        if wall == 0 || floor > i64::MAX as u64 { return Err(ErrorKind::InvalidData.into()); }
+        let Some(boot) = sample(7) else { return Err(ErrorKind::Other.into()); };
+        Ok(Self { boot, epoch: floor.max(wall) })
+    }
+
+    // Refuse even a partial regression. Subtract absolute millisecond
+    // readings so sampling more often never loses a fractional tick.
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn now(&mut self) -> io::Result<u64>
+        always io { specs.Own (specs.Tick 7 io.old) io.log }
+        ensures io {
+            specs.Measured self.old self.new io.old io.new (elim result [ Ok t ↦ Some t | Err _ ↦ None ])
+        }
+        ensures bounded { elim result [ Ok t ↦ t ≤ 9223372036854775807 | Err _ ↦ ⊤ ] }
+        ensures order {
+            elim result [ Ok t ↦ (self.old.epoch ≤ t) × (self.new.epoch ≡ t) | Err _ ↦ self.new ≡ self.old ]
+        }
+    {
+        let Some(boot) = sample(7) else { return Err(ErrorKind::Other.into()); };
+        if boot < self.boot || self.epoch > i64::MAX as u64 { return Err(ErrorKind::InvalidData.into()); }
+        let now = self.epoch.saturating_add(boot - self.boot).min(i64::MAX as u64);
+        self.boot = boot;
+        self.epoch = now;
+        Ok(now)
+    }
+}

@@ -1,0 +1,121 @@
+-- Forget the index, cache contents, WAL and capacity model. Keep one
+-- arbitrary binding, peer protocol transitions, request bytes and every
+-- reply boundary, including a protocol error following a valid prefix.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌
+from Rattle.ratdis.types use cache-Entry as Entry, kv-Action, resp-Frame, client-Session, cluster-Topology
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Bindings use Observe, refines
+from Rattle.ratdis.specs.KeyHistory use Decision, project, unique
+from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Pipeline use Parsed, Effect, History, BatchResult
+from Rattle.ratdis.specs.Dispatch use Command
+from Rattle.ratdis.specs.Client use Control, Protocol
+from Rattle.ratdis.specs.Routing use Local, Moved
+from RattleGenerated.Prelude use Option
+from native.List use drop
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, subst, sym
+from std.Logic use ◌⊎◌, inl, inr
+
+-- No classification premise is needed. Every matching command must
+-- satisfy its rule, and a state change requires such a local command.
+abbrev pub FrameStep : resp-Frame → ℕ → cluster-Topology → List ℕ → Option Entry → Option Entry →
+    client-Session → client-Session → List ℕ → List ℕ → Type 0
+FrameStep f now top key old new first last prefix output =
+    ((q : kv-Action) → Command f now q →
+        ((old ≡ new) × Moved top q.key.now prefix output)
+        ⊎ (Local top q.key.now × Decision key old q now first.three prefix output new))
+    × ((old ≡ new) ⊎ ((q : kv-Action) × Command f now q × Local top q.key.now × (key ≡ q.key.now)))
+    × (first.close ≡ false) × Protocol f first last
+    × ((reply : List ℕ) × (output ≡ prefix ++ reply) × Control f top reply)
+
+pub frame : (f : resp-Frame) (now : ℕ) (key : List ℕ) (old : Option Entry) (a b : command-Store)
+    (first last : client-Session) (prefix output : List ℕ) →
+    Effect f now a b first last prefix output → Sound a.cache.buckets → Observe a.cache.buckets key now old →
+    (new : Option Entry) × Observe b.cache.buckets key now new × FrameStep f now a.topology key old new first last prefix output
+frame f now key old a b first last prefix output step sound before =
+    let answer : (q : kv-Action) → Command f now q →
+            (new : Option Entry) × Observe b.cache.buckets key now new ×
+            (((old ≡ new) × Moved a.topology q.key.now prefix output)
+            ⊎ (Local a.topology q.key.now × Decision key old q now first.three prefix output new)) =
+        λ q command. elim (step.1 q command) [
+            inl away ↦ (old, subst (λ (s : command-Store). Observe s.cache.buckets key now old) away.0 before,
+                inl (refl, away.1))
+          | inr local ↦
+                let rule = refines f q now a.cache.buckets b.cache.buckets a.journal b.journal first.three
+                    prefix output local.1 local.2 command sound local.3 in
+                let act = project a.cache.buckets b.cache.buckets key old q now first.three prefix output before rule in
+                (act.0, act.2, inr (local.0, act.1))
+        ] in
+    let changed : (new : Option Entry) × Observe b.cache.buckets key now new ×
+            ((old ≡ new) ⊎ ((q : kv-Action) × Command f now q × Local a.topology q.key.now × (key ≡ q.key.now))) =
+        elim step.2 [
+            inl same ↦ (old, subst (λ (s : command-Store). Observe s.cache.buckets key now old) same before, inl refl)
+          | inr cmd ↦
+                let value = answer cmd.0 cmd.1 in
+                (value.0, value.1, elim value.2 [
+                    inl moved ↦ inl moved.0
+                  | inr here ↦ elim here.1 [
+                        inl apart ↦ inl (sym apart.1)
+                      | inr equal ↦ inr (cmd.0, cmd.1, here.0, equal.0)
+                    ]
+                ])
+        ] in
+    (changed.0, changed.1, ((λ q command.
+        let value = answer q command in
+        let eq = unique b.cache.buckets key now value.0 changed.0 value.1 changed.1 in
+        grind only (value.2, eq)), changed.2, step.3, step.4, step.5))
+
+abbrev pub Transcript : List ℕ → ℕ → cluster-Topology → List ℕ → Option Entry → client-Session → List ℕ →
+    ℕ → Option Entry → client-Session → List ℕ → ℕ → Type 0
+Transcript _ _ _ _ old first prefix at new last output zero =
+    (at ≡ 0) × (old ≡ new) × (first ≡ last) × (prefix ≡ output)
+Transcript bytes now top key old first prefix at new last output (suc n) =
+    (prev : ℕ) × (mid : Option Entry) × (peer : client-Session) × (prior : List ℕ) × (f : resp-Frame)
+    × Transcript bytes now top key old first prefix prev mid peer prior n
+    × Parsed (drop prev bytes) f × (at ≡ prev + f.used)
+    × FrameStep f now top key mid new peer last prior output
+
+pub history : (bytes : List ℕ) (now : ℕ) (key : List ℕ) (old : Option Entry)
+    (a : command-Store) (first : client-Session) (prefix : List ℕ)
+    (at : ℕ) (b : command-Store) (last : client-Session) (output : List ℕ) (n : ℕ) →
+    History bytes now a first prefix at b last output n → Sound a.cache.buckets → Observe a.cache.buckets key now old →
+    (new : Option Entry) × Sound b.cache.buckets × (a.topology ≡ b.topology) × Observe b.cache.buckets key now new
+    × Transcript bytes now a.topology key old first prefix at new last output n
+history _ now key old a first prefix at b last output zero start valid before =
+    (old, grind only (valid, start.1), grind only start.1, grind only (before, start.1),
+        (start.0, refl, start.2, start.3))
+history bytes now key old a first prefix at b last output (suc n) trace valid before =
+    let mid = trace.1 in
+    let prev = history bytes now key old a first prefix trace.0 mid trace.2 trace.3 n trace.5 valid before in
+    let current = frame trace.4 now key prev.0 mid b trace.2 last trace.3 output trace.8 prev.1 prev.3 in
+    let step = subst (λ top. FrameStep trace.4 now top key prev.0 current.0 trace.2 last trace.3 output)
+        (sym prev.2) current.2 in
+    (current.0, trace.8.6 prev.1, grind only (prev.2, trace.8.0), current.1,
+        (trace.0, prev.0, trace.2, trace.3, trace.4, prev.4, trace.6, trace.7, step))
+
+abbrev pub Batch : List ℕ → ℕ → cluster-Topology → List ℕ → Option Entry → client-Session → List ℕ →
+    ℕ → Option Entry → client-Session → List ℕ → Bool → Type 0
+Batch bytes now top key old first prefix pos new last output reject =
+    (n : ℕ) × (10 * n ≤ pos) × (prior : List ℕ)
+    × Transcript bytes now top key old first prefix pos new last prior n
+    × elim reject [
+        false ↦ output ≡ prior
+      | true ↦ output ≡ prior ++ [ 45, 69, 82, 82, 32, 80, 114, 111, 116, 111, 99, 111, 108, 32, 101, 114, 114, 111, 114, 13, 10 ]
+    ]
+
+pub batch : (bytes : List ℕ) (now : ℕ) (key : List ℕ) (old : Option Entry)
+    (a : command-Store) (first : client-Session) (prefix : List ℕ)
+    (at : ℕ) (b : command-Store) (last : client-Session) (output : List ℕ) (reject : Bool) →
+    BatchResult bytes now a first prefix at b last output reject →
+    Sound a.cache.buckets → Observe a.cache.buckets key now old →
+    (new : Option Entry) × Sound b.cache.buckets × (a.topology ≡ b.topology) × Observe b.cache.buckets key now new
+    × Batch bytes now a.topology key old first prefix at new last output reject
+batch bytes now key old a first prefix at b last output false seq valid before =
+    let h = history bytes now key old a first prefix at b last output seq.count seq.serial valid before in
+    (h.0, h.1, h.2, h.3, (seq.count, seq.work, output, h.4, refl))
+batch bytes now key old a first prefix at b last output true result valid before =
+    let seq = result.1 in
+    let h = history bytes now key old a first prefix at b last result.0 seq.count seq.serial valid before in
+    (h.0, h.1, h.2, h.3, (seq.count, seq.work, result.0, h.4, result.2))

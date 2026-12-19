@@ -1,0 +1,1 @@
+{"model": "AMD EPYC 9V74 80-Core Processor", "logical": [0, 2], "physical": [[0, 0], [0, 1]], "kernel": "7.0.0-1020-azure", "smoke": false, "python": "3.12.3"}

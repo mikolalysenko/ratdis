@@ -72,6 +72,12 @@ checking adjacent structural bytes together from work on
 It requires neither padding after the input nor a second representation
 of each request.
 
+The [pipeline loop](../src/net.rt) allocates one frame on its stack. The
+parser fills it with slices of the current input and returns a small status.
+Every successful parse replaces the full frame, including on a change from
+seven arguments to two. An incomplete or malformed request leaves the frame
+unchanged and stops dispatch. The next pass starts with a fresh frame.
+
 The [length probe](../src/resp.rt) treats up to four ASCII digits as
 byte lanes of one little-endian word. This is SIMD within a register
 (SWAR), a technique used
@@ -99,6 +105,28 @@ try each fragment boundary, corrupt individual markers and exercise the
 8,192-byte limit from both sides. [Length tests](../tests/test_resp_lengths.py)
 compare raw RESP2 and RESP3 reply bytes around each decimal width boundary
 and check that a bad length prevents the next pipelined write.
+
+## Command dispatch
+
+A single frame lives for the duration of one pipeline. On success the
+[parser](../src/resp.rt) writes the entire frame, including all borrowed
+argument slices. An incomplete or malformed request must leave the previous
+frame intact. Only success can reach dispatch. A short request following a
+seven-argument SET cannot inherit any old options.
+
+[Dispatch](../src/command.rt) packs exactly three bytes into a little-endian
+word and sets the three ASCII case bits once for GET, SET and DEL. The
+[proof](../specs/Short.antt) covers arbitrary input bytes. Setting bit 5
+would collapse other pairs of characters, so this trick only compares to
+known ASCII letters. At each position the two possible matches are the
+uppercase and lowercase spelling. Other lengths take the ordinary path.
+[Socket checks](../tests/test_options.py) try every byte in each position
+and check the key after every reply.
+
+[Execution](../src/kv.rt) borrows the original action unless it has to
+resolve an existence condition or copy an existing deadline. Both paths
+use the same response, mutation and journal contracts. Inlining the probe
+and length reader is a compiler hint.
 
 ## Inspecting a build
 

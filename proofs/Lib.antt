@@ -11,6 +11,8 @@ from Rattle.ratdis.specs.Pool use popped, initial as initial_slots, admitted as 
 from Rattle.ratdis.specs.Sweep use preserved as inventory_after_sweep
 from Rattle.ratdis.crate.needs use net-activate-returns-then-next_id-truncating_cast-clause-change-goal,
     net-activate-returns-clause-change-goal
+from Rattle.ratdis.specs.Batch use fresh_flags, test_flag, set_flag
+from Rattle.ratdis.crate.needs use net-absent-returns-goal, net-mark-returns-goal
 from Rattle.ratdis.crate.needs use mux-register-io-returns-then-add-goal, mux-register-io-returns-goal
 from Rattle.ratdis.specs.Multiplex use Register
 from Rattle.ratdis.specs.Routing use unique as unique_owner, same_tag
@@ -92,6 +94,8 @@ from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-t
     replication-impl-Message-receive-io-returns-goal, replication-impl-Message-transmit-io-returns-goal
 
 from Rattle.ratdis.specs.Dispatch use ascii
+from Rattle.ratdis.specs.Short use three as exact_three, recognized as short_name
+from Rattle.ratdis.crate.needs use command-short-returns-goal
 from Rattle.ratdis.crate.needs use command-plan-returns-else-extra-clause-complete-goal,
     command-plan-returns-in-Err-clause-complete-goal
 from Rattle.ratdis.specs.Rename use c_name
@@ -132,6 +136,8 @@ from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-eff
 from Rattle.std.contracts use string-String-read-Hidden
 from std.Logic use inl, inr
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.ratdis.crate.needs use kv-access-returns-clause-placement-goal
+from Rattle.ratdis.specs.Store use Suitable, Placed
 from Rattle.ratdis.crate.needs use kv-apply-returns-clause-valid-goal, kv-apply-returns-clause-effect-goal
 from Rattle.ratdis.specs.Store use lookup
 from Rattle.ratdis.specs.Hash use bucket
@@ -239,6 +245,16 @@ pub ruleset filter-impl-Bucket-mask-default_tactic = (default_tactic, every)
 pub ruleset filter-impl-Bucket-peers-default_tactic = (default_tactic, every)
 pub ruleset policy-valid_bucket-default_tactic = (default_tactic, length-take)
 
+pub command-short-returns {𝓁} : command-short-returns-goal {𝓁}
+command-short-returns known =
+    let a = known.element-name in
+    let b = known.element-name-2 in
+    let c = known.element-name-3 in
+    short_name known.args.name.now a.value b.value c.value _
+        known.ranges-name.value known.ranges-name-2.value known.ranges-name-3.value
+        (exact_three known.args.name.now a.value b.value c.value grind a.is b.is c.is)
+        (grind only known.from_le_bytes.ensures.value)
+
 pub command-plan-returns-else-extra-clause-complete {𝓁} : command-plan-returns-else-extra-clause-complete-goal {𝓁}
 command-plan-returns-else-extra-clause-complete known q valid =
     grind (default_tactic, valid, known.extra-view.ensures.complete q.view q.delete)
@@ -252,6 +268,26 @@ pub ruleset setopt-keyword-default_tactic = (default_tactic, same_bytes)
 pub ruleset command-word-default_tactic = (default_tactic, ascii)
 
 pub ruleset kv-save-default_tactic = (default_tactic, save_bound)
+
+pub kv-access-returns-clause-placement {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    kv-access-returns-clause-placement-goal {𝓁}
+kv-access-returns-clause-placement _ known at placed =
+    let a = known.args in
+    let q = known.after-if-nx.q.now in
+    let old : Placed known.borrow-adjust.new a.b = grind only (placed, known.adjust.ensures.value) in
+    let selected : (q.key.now ≡ a.request.now.key.now) × Suitable q a.now =
+        elim known.after-if-nx.branch [
+            inl change ↦ grind only (change.q-is, change.decide-chosen.ensures.key, change.decide-chosen.ensures.valid)
+          | inr direct ↦ grind only (direct.q-is, known.requires.request)
+        ] in
+    elim known.if-set-3.branch [
+        inl write ↦ write.install.ensures.placement a.b old
+            (grind only (selected, at, write.if-set-3.is, known.set.is))
+      | inr other ↦ elim other.after-if-delete.branch [
+            inl erased ↦ erased.erase.ensures.placement a.b old
+          | inr same ↦ grind only (old, same.end-entries)
+        ]
+    ]
 
 pub ruleset kv-access-default_tactic = (default_tactic, same_bytes)
 
@@ -410,6 +446,7 @@ short_four n lo hi =
 
 pub ruleset resp-bulk-default_tactic = (default_tactic, append_assoc, short_one, short_two, short_three, short_four)
 pub ruleset view-integer-default_tactic = (default_tactic, append_assoc)
+pub ruleset client-integer-default_tactic = (default_tactic, append_assoc)
 
 pub resp-decimal-returns-clause-exact {𝓁} : resp-decimal-returns-clause-exact-goal {𝓁}
 resp-decimal-returns-clause-exact known =
@@ -460,9 +497,9 @@ resp-common-returns known =
 
 pub resp-parse-returns-in-Some-clause-complete {𝓁} : resp-parse-returns-in-Some-clause-complete-goal {𝓁}
 resp-parse-returns-in-Some-clause-complete known tail x valid =
-    let f = known.in-Some.field-0 in
+    let f = known.args.out.new in
     let got = agreement known.args.bytes.now f.args f.count f.used
-        (grind only (known.common.ensures.value, known.in-Some.is)) tail x valid in
+        (grind only (known.common.ensures.value, known.in-Some.is, known.end-out)) tail x valid in
     (sym got.0, got.1 ∙ ap x.pos (sym got.0), λ j r h same. got.2 j r (omega only (got.0, h)) same)
 
 pub resp-parse-returns-in_err-count-clause-complete {𝓁} : resp-parse-returns-in_err-count-clause-complete-goal {𝓁}
@@ -528,11 +565,11 @@ pub net-consume-returns-then-deferred-clause-serial {𝓁} : ⦃the-string-Strin
 net-consume-returns-then-deferred-clause-serial _ known =
     let cur = known.loop-pos in
     let args = known.args in
-    let f = known.in-Ok.field-0 in
+    let f = known.borrow-parse.new in
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let effect = map_effect f args.now cur.store cur.session cur.out
-        (grind only (known.deferred.ensures.valid known.if-deferred.is, known.len-in-Ok.ensures.value)) (grind) in
+        (known.deferred.ensures.valid known.if-deferred.is).0 (grind) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
         f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.5 parsed effect in
     grind (trace)
@@ -543,7 +580,7 @@ net-consume-loop-pos-preserved _ known =
     let cur = known.loop-pos in
     let args = known.args in
     let step = known.execute.ensures in
-    let f = known.in-Ok.field-0 in
+    let f = known.borrow-parse.new in
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
@@ -1482,6 +1519,24 @@ net-turn-io-flush-ok-always _ known =
     own_steps λ log flushing. inr (s, done.ensures.io,
         subst (λ mapping. Flushing s.store.journal s.peers mapping s.events s.actions s.n s.log log)
             slots flushing)
+
+pub ruleset net-merge-default_tactic = (default_tactic, fresh_flags)
+
+pub net-mark-returns {𝓁} : net-mark-returns-goal {𝓁}
+net-mark-returns known =
+    let seen = known.args.seen.old in
+    let token = known.args.token in
+    grind only (set_flag seen token known.mask.result known.ranges.seen-length known.requires known.mask.is,
+        get_elem?-eq-get_or seen 0 {n = token / 64} (omega only (known.ranges.seen-length, known.requires)),
+        known.element-seen.is, known.end-seen)
+
+pub net-absent-returns {𝓁} : net-absent-returns-goal {𝓁}
+net-absent-returns known =
+    let seen = known.args.seen.now in
+    let token = known.args.token in
+    grind only (test_flag seen token known.mask.result known.mask.is,
+        get_elem?-eq-get_or seen 0 {n = token / 64} (omega only (known.ranges.seen-length, known.requires)),
+        known.element-seen.is)
 
 pub net-gather-io-extend-n-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-gather-io-extend-n-always-goal {𝓁}

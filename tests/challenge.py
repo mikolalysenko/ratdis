@@ -184,12 +184,18 @@ BUGS = [
      "send(replies, results);\n    if !crate::frontier::publish(fd, batch, mark) { return false; }"),
     ("client-printable", "bytes[i] < 33", "bytes[i] < 32"),
     ("client-impl-Session-hello", "{ three = true; }", "{ three = false; }"),
-    ("client-impl-Session-control", "self.close = true;\n            return OK", "return OK"),
+    ("client-impl-Session-control", "self.close = true;\n            return out.extend_from_slice(OK)",
+     "return out.extend_from_slice(OK)"),
+    ("client-impl-Session-control", "crate::cluster::key_slot(args[2])", "crate::cluster::key_slot(args[1])"),
     ("view-absent", 'out.extend_from_slice(b"_\\r\\n");', 'out.extend_from_slice(b"$-1\\r\\n");'),
-    ("net-merge", "if token < CLIENTS && !seen[token] {", "if token < CLIENTS {"),
+    ("net-absent", "seen[token / 64] & mask == 0", "seen[token / 64] & mask != 0"),
+    ("net-mark", "seen[token / 64] |= mask;", "seen[token / 64] ^= mask;"),
+    ("net-merge", "if token < CLIENTS && absent(&seen, token) {", "if token < CLIENTS {"),
     ("net-merge", "while j < m && n < EVENTS", "while j + 1 < m && n < EVENTS"),
     ("net-impl-Peer-finish", "let full = total >= OUTPUT;", "let full = self.output.len() >= OUTPUT;"),
     ("net-deferred", 'word(f.args[1], b"SLOTS")', 'word(f.args[1], b"STATS")'),
+    ("net-deferred", "f.used == remaining", "f.used <= remaining"),
+    ("net-deferred", "t.slots.len() >= 16384", "t.slots.len() > 16384"),
     ("net-impl-Peer-segment", "let at = self.sent - self.output.len();", "let at = self.sent;"),
     ("net-consume", "let mut pos = 0;", "if bytes.len() == 44 { return (0, false, false); } let mut pos = 0;"),
     ("net-impl-Peer-process", "if pos != 0 { self.active = now; }", "if pos != 8192 { self.active = now; }"),
@@ -212,6 +218,8 @@ BUGS = [
      "let len = queue(peers, &store.topology.slots, events, actions, size, &mut early, positions); "
      "delivery::readonly(b\"\", &early[..len], results); "
      "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);"),
+    ("net-coalesce", "if log.leader.is_some() { return true; }", "if log.leader.is_some() { return false; }"),
+    ("net-gather", "passes < 3 &&", "passes <= 3 &&"),
     ("net-gather-io", "actions[j] = visit(peers, token,", "actions[j] = visit(peers, token ^ 1,"),
     ("net-collect-io", "mux::wait(ep, &mut extra, 0)", "mux::wait(ep, &mut extra, 1)"),
     ("mux-event", "(token / 256) as u8", "0"),
@@ -287,6 +295,15 @@ BUGS = [
     ("consensus-newer", "x.bytes > y.bytes", "x.bytes >= y.bytes"),
     ("consensus-follows", "promised == start.term", "promised >= start.term"),
     ("consensus-replace", "newer(next, old)", "true"),
+    ("clock-decode", "nanos / 1000000;", "nanos / 10000000;"),
+    ("clock-sample-io", "linux::clock_gettime(id,", "linux::clock_gettime(0,"),
+    ("clock-impl-Clock-start", "epoch: floor.max(wall)", "epoch: wall"),
+    ("clock-impl-Clock-now-io", "boot < self.boot ||", "boot <= self.boot ||"),
+    ("clock-impl-Clock-now-io", "self.boot = boot;", "self.boot = self.boot;"),
+    ("command-short", "name[2], 0]) | 0x202020", "name[2], 0]) | 0x202000"),
+    ("command-plan", "let set = code == 0x746573;", "let set = code == 0x746567;"),
+    ("kv-access", "request.flags.nx || request.flags.xx || request.flags.keep",
+     "request.flags.nx || request.flags.xx"),
     ("command-word", "input.eq_ignore_ascii_case(keyword)", "input == keyword"),
     ("view-present", "View::Length => integer(out, value.len())", "View::Length => integer(out, 0)"),
     ("view-time", "ms % 1000 >= 500", "ms % 1000 > 500"),
@@ -315,6 +332,9 @@ BUGS = [
     ("resp-bulk", "out.push(b'$');", "out.push(b'*');"),
     ("resp-bulk", "b'0' + (n / 10) as u8", "b'1' + (n / 10) as u8"),
     ("resp-number", "n = n * 10", "n = n * 11"),
+    ("resp-parse", "    *out = frame;", "    *out = Frame::blank();"),
+    ("resp-parse", "if end + 2 > bytes.len() { return Err(Partial); }",
+     "if end + 2 > bytes.len() { out.count = 0; return Err(Partial); }"),
     ("resp-parse", "count, used: pos", "count, used: 0"),
     ("resp-parse", "args[i] = &bytes[pos..end]", "args[i] = &bytes[..end]"),
     ("resp-lead", "0x0a0d33240a0d322a", "0x0a0d34240a0d322a"),
@@ -475,6 +495,24 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for reuse without a persisted clock")
         print("rejected cross-key reuse ahead of the durable floor", flush=True)
+        for name, old, replacement, proof, reason in (
+            ("Bindings", "(cond (permitted q old) (Some e) old)", "(Some e)",
+             "selection q es b i now false valid placed choice =", "unconditional write in the register model"),
+            ("KeyHistory", "ltb now e.deadline", "ltb 0 e.deadline",
+             "(was.0, grind only valid, was.2, was.3, was.4)", "resurrection of an expired register"),
+        ):
+            model = package / "specs" / f"{name}.antt"
+            original = model.read_text()
+            if original.count(old) != 1:
+                raise SystemExit(f"stale control for {reason}")
+            model.write_text(original.replace(old, replacement))
+            result = run(package)
+            model.write_text(original)
+            if (result.returncode == 0 or model.name not in result.stdout
+                    or proof not in result.stdout or "`grind` found no proof" not in result.stdout):
+                print(result.stdout[-3000:])
+                raise SystemExit(f"missing rejection for {reason}")
+            print(f"rejected {reason}", flush=True)
         if failures:
             raise SystemExit("\n".join(failures))
 
