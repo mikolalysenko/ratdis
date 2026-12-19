@@ -10,8 +10,9 @@ import time
 import unittest
 
 from test_cluster import free_range
+from test_journal import FRONTIER, boundary
 from test_release import BLOCK, churn, cli
-from votes import INSPECT, OK, PREPARE, Voter, bootstrap
+from votes import HEAD, INSPECT, OK, PREPARE, Voter, bootstrap
 from wire import Client, SERVER, frame, server
 
 
@@ -110,6 +111,68 @@ class Group(unittest.TestCase):
             self.assertEqual(self.position(0), (jump * 2 + 1, 0, 16))
             self.assertEqual(c.command("SET", "k", "v"), b"OK")
 
+    def check_repair(self, client, target, base, probe=("PING",), expected=b"PONG"):
+        # The on-disk header names the last installed snapshot. APPEND
+        # extends only the separately committed end. The two cases are
+        # distinguishable even when restart renewed the inode first.
+        deadline = time.monotonic() + 8
+        while self.position(0) != target:
+            self.assertLess(time.monotonic(), deadline)
+            self.assertEqual(client.command(*probe), expected)
+            time.sleep(.03)
+        replica = self.voters[0].path / "ratdis.replica"
+        data = replica.read_bytes()
+        self.assertEqual(HEAD.unpack_from(data)[7:10], base)
+        self.assertEqual(os.getxattr(replica, FRONTIER), boundary(target[2]))
+        self.assertEqual(data[HEAD.size:], (self.owner / "ratdis.mirror").read_bytes())
+
+    def test_reconnect_one_batch_boundary_and_full_install(self):
+        # Each SET adds exactly 4096 WAL bytes. Include both the last valid
+        # suffix and an otherwise identical gap one byte over the RPC cap.
+        with self.leader() as (port, _), Client(port) as c:
+            base = self.position(0)
+            for extra in (b"", b"x"):
+                before = self.position(0)
+                self.kill(0)
+                batch = [("SET", "k", BLOCK)] * 255 + [("SET", "k", BLOCK + extra)]
+                self.assertEqual(c.pipeline(batch), [b"OK"] * 256)
+                target = self.position(1)
+                self.assertEqual(target[2] - before[2], (1 << 20) + len(extra))
+                self.start(0)
+                self.check_repair(c, target, target if extra else base)
+                self.assertEqual(c.command("GET", "k"), BLOCK + extra)
+
+    def test_reconnect_after_unconfirmed_write_installs(self):
+        from faults import Bridge
+        bridge = Bridge(self.port + 4, self.voters[0].port)
+        self.addCleanup(bridge.close)
+        self.config[2] = f"127.0.0.1:{bridge.port}"
+        with self.leader() as (port, _), Client(port) as c:
+            # Force a durable write on voter zero but hide its response.
+            bridge.fault = "lose_first_write_ack"
+            self.assertEqual(c.command("SET", "lost", "ack"), b"OK")
+            self.assertTrue(bridge.fired.wait(2))
+            self.assertEqual(self.position(0), self.position(1))
+            self.assertEqual(c.command("SET", "later", "mutation"), b"OK")
+            self.assertLess(self.position(0)[2], self.position(1)[2])
+            bridge.fault = ""
+            bridge.fired.clear()
+            target = self.position(1)
+            self.check_repair(c, target, target)
+            self.assertEqual(c.command("GET", "lost"), b"ack")
+
+    def test_reconnect_across_snapshot_cannot_append(self):
+        with self.leader("--compact-at-mib", "1") as (port, _), Client(port) as c:
+            self.kill(0)
+            self.assertEqual(churn(c, 256), [b"OK"] * 256)
+            self.assertEqual(c.command("SET", "k", "last"), b"OK")
+            target = self.position(1)
+            self.assertEqual(target[1], 1)
+            self.assertLess(target[2], 1 << 20)
+            self.start(0)
+            self.check_repair(c, target, target)
+            self.assertEqual(c.command("GET", "k"), b"last")
+
     def test_single_voter_failure_recovery_and_new_majority(self):
         with self.leader() as (port, _), Client(port) as c:
             self.assertEqual(c.command("SET", "", b"\0\xff"), b"OK")
@@ -118,11 +181,7 @@ class Group(unittest.TestCase):
                              [b"OK", b"yes", 1])
             # Return the old, shorter voter while the other two keep serving.
             self.start(0)
-            until = time.monotonic() + 8
-            while self.position(0) != self.position(1):
-                self.assertLess(time.monotonic(), until)
-                self.assertEqual(c.command("GET", "x"), b"yes")
-                time.sleep(.05)
+            self.check_repair(c, self.position(1), (1, 0, 16), ("GET", "x"), b"yes")
             self.kill(1)
             self.assertEqual(c.command("SET", "y", "second"), b"OK")
         self.kill(0)

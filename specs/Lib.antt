@@ -37,6 +37,8 @@ pub mod Partition
 pub from Partition use edge, valid, covers
 pub mod Replica
 pub from Replica use Verified, Assigned, Protects
+pub mod Resume
+pub from Resume use ComparingPage, Comparing, EqualPage, EqualPrefix, Reusing, Candidate, CompleteRead, Suffix, Repairing, Repaired
 pub mod Transfer
 pub from Transfer use Pull, Push, Pulled, Pushed, Incoming
 pub mod Wire
@@ -53,7 +55,7 @@ pub mod Consensus
 pub from Consensus use two, newer
 pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Read
-pub from Read use Asked, Loaded
+pub from Read use Read as ReadAt, Asked, Loaded
 pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map

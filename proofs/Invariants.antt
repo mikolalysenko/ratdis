@@ -1,6 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
+from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
+from Rattle.ratdis.specs.Resume use EqualPrefix
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
@@ -10,7 +12,7 @@ from Rattle.ratdis.types use cache-Entry
 from native.Bits use test_bit
 from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.specs use Verified, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, xmodem, fnv, crc_state
-from Prim.Native.Nat use ◌^◌
+from Prim.Native.Nat use ◌^◌, ◌/◌
 from std.List use ◌++◌
 from std.Bool use cond
 from native.Bool use ltb
@@ -321,4 +323,19 @@ journal-impl-Journal-snapshot-io generics = record {
     × (length cur.io.old ≤ length cur.io.now)
     × (length cur.io.now ≤ length cur.io.old + 1 + cur.b)
     × Checkpoint cur.fd cur.args.self.old.tag cur.cache.now.buckets cur.b cur.self.old cur.io.old cur.io.now;
+}
+
+abbrev pub resume-compare {𝓁} : resume-compare-given {𝓁, _}
+resume-compare = record {
+  loop-at = λ cur. (cur.at ≤ cur.total) × (length cur.left.old ≡ 65536)
+    × (length cur.right.old ≡ 65536);
+}
+
+abbrev pub resume-compare-io {𝓁} : resume-compare-io-given {𝓁, _}
+resume-compare-io = record {
+  loop-at = λ cur. (cur.at ≤ cur.total) × (length cur.left.old ≡ 65536)
+    × (length cur.right.old ≡ 65536)
+    × EqualPrefix cur.src cur.dst (length cur.io.old) cur.at cur.io.now
+    × (cur.at < cur.total → length cur.io.now - length cur.io.old ≤ 2 * (cur.at / 65536))
+    × (length cur.io.now - length cur.io.old ≤ 2 * ((cur.at + 65535) / 65536));
 }
