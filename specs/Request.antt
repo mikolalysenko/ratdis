@@ -127,3 +127,27 @@ Sizes args i pos =
 pub ping : Frame [ 42, 49, 13, 10, 36, 52, 13, 10, 80, 73, 78, 71, 13, 10 ]
     record { count = 1; pos = λ i. cond (eqb i 0) 4 14; body = λ _. 8; size = λ _. 4 }
 ping = grind
+
+-- A complete header cannot change meaning when more bytes arrive.
+-- If the terminators disagreed, one length would contain the other
+-- length's CR, contradicting its decimal digit constraint.
+decimal_tail : (bytes tail : List ℕ) (at n : ℕ) → at + n ≤ length bytes →
+    decimal bytes at n ≡ decimal (bytes ++ tail) at n
+decimal_tail bytes tail at zero fits = grind
+decimal_tail bytes tail at (suc n) fits =
+    grind only (decimal_tail bytes tail at n (omega only fits),
+        get_or-append bytes tail 0 (at + n) (omega only fits))
+
+pub header_unique : (bytes tail : List ℕ) (marker pos end n other m : ℕ) →
+    Header bytes marker pos end n → Header (bytes ++ tail) marker pos other m →
+    (n ≡ m) × (end ≡ other)
+header_unique bytes tail marker pos end n other m a b =
+    let p : other ≤ end =
+        grind only (a.0, a.2, a.4, same_element bytes tail (end - 2) (omega only (a.0, a.2)),
+            b.6.1) in
+    let q : end ≤ other =
+        grind only (p, b.0, b.4, same_element bytes tail (other - 2) (omega only (p, b.0, a.2)),
+            a.6.1) in
+    (grind only (p, q, a.6.0, b.6.0,
+        decimal_tail bytes tail (pos + 1) (end - 2 - (pos + 1)) (omega only (a.0, a.2))),
+     omega only (p, q))
