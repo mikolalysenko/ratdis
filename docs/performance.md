@@ -112,6 +112,20 @@ Mixed pipeline p99 dropped from 1,238 µs for Redis to 403 µs for Ratdis. Durab
 
 In [eight warm restart pairs](../bench/results/server-d8676f8/paths.jsonl) with the same 135,233,552-byte journal, median startup CPU fell from 996 to 126 ms. Median wall time fell from 1.651 s to 0.773 s. The paired speedup was 2.13× for restart and 13.93× for read-only validation. A restart also writes and syncs a fresh copy. The [ext4 guest run](evidence/d8676f8-ext4.log) separately checked write and flush errors and five persistence points during an overwrite.
 
+## Restart when compaction is due
+
+[Build `18d87d7`](https://github.com/mikolalysenko/ratdis/actions/runs/50515284531) validates the entire committed prefix, then publishes just one compacted generation when the configured threshold is already reached at startup. The [paired trials](../bench/results/server-18d87d7/paths.jsonl) on an Intel Xeon Platinum 8573C compared the checked binary to `5c3a836` on a warm 135,233,552-byte journal. Each compacting start had its own identical, synced input. The repeated overwrites left just one live value. All output journals held exactly 4,143 bytes with the expected signature, offset, cell, value, deadline, CRCs and committed boundary.
+
+| Action | Earlier elapsed | Updated elapsed | Paired elapsed speedup | Paired CPU speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Check only | 1,187 ms | 72 ms | 16.54× | 16.72× |
+| Restart with default threshold | 1,740 ms | 634 ms | 2.80× | 9.62× |
+| Restart with 1 MiB threshold | 1,894 ms | 79 ms | 23.82× | 16.42× |
+
+Elapsed times are medians of eight trials per binary. Speedups are medians of ratios within each pair. [The harness](../bench/paths.py) times startup through PING and checks the surviving key and file outside the interval. The ordinary startup still writes the complete validated prefix. Different flush latency and a larger live fraction can materially change these results. This [run’s ten server workloads](../bench/results/server-18d87d7) measured 4.37× Redis on the pipelined primary mix and 2.11× on the durable mix. The depth-one speedup versus the earlier Ratdis was 0.991×.
+
+To separate these results from earlier replay optimizations, [a second experiment](../bench/results/compact-de72d7d-18d87d7.jsonl) compared checked `de72d7d` directly to `18d87d7` under the same 1 MiB threshold, with the same inputs on a shared two-CPU Linux container and memory-backed storage. Median elapsed time fell from 194 to 107 ms, with a median 1.83× paired speedup (1.64–2.15×) and 1.84× CPU speedup. With a full table, a separate 65,536-entry correctness test observed peak child RSS of 604,720 KiB for `18d87d7`, including its second table during readback.
+
 ## Checked slot lookups and journal replay
 
 [Eight paired trials](../bench/results/7124c1c-paths.jsonl) compared the
