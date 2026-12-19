@@ -1,0 +1,45 @@
+quorum server dd5410ed974717ce7cc8287af0c0f25ea4796f2c0370acdce271b5eea584668c
+fault=write
+node 1 VOTER_UP 1
+node 0 VOTER_UP 0
+owner clock difference 10800s
+node 0 FIRST_ACK_AND_EXPIRY
+node 0 powered off, 25 flushes, 0 errors
+node 2 VOTER_UP 2
+node 1 SECOND_ACK
+device rejected write offset=8613888 length=4096
+node 1 NO_QUORUM_REPLY
+node 2 VOTER_RETIRED
+voter storage marked
+node 2 powered off, 19 flushes, 1 errors
+node 1 powered off, 43 flushes, 0 errors
+node 0 VOTER_UP 0
+node 2 VOTER_UP 2
+recovery fence marker
+node 2 LAST_ACK_RECOVERED
+node 2 ISOLATED_OWNER_STOPPED
+node 2 powered off, 45 flushes, 1 errors
+node 0 powered off, 43 flushes, 0 errors
+QUORUM_OK fault=write forwarded=146 dropped=6
+fault=flush
+node 1 VOTER_UP 1
+node 0 VOTER_UP 0
+owner clock difference 10800s
+node 0 FIRST_ACK_AND_EXPIRY
+node 0 powered off, 25 flushes, 0 errors
+node 2 VOTER_UP 2
+node 1 SECOND_ACK
+device rejected a flush after the write
+node 1 NO_QUORUM_REPLY
+node 2 VOTER_RETIRED
+voter storage read-only
+node 2 powered off, 19 flushes, 1 errors
+node 1 powered off, 43 flushes, 0 errors
+node 0 VOTER_UP 0
+node 2 VOTER_UP 2
+recovery fence external
+node 2 LAST_ACK_RECOVERED
+node 2 ISOLATED_OWNER_STOPPED
+node 2 powered off, 46 flushes, 1 errors
+node 0 powered off, 43 flushes, 0 errors
+QUORUM_OK fault=flush forwarded=152 dropped=7

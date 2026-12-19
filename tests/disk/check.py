@@ -147,7 +147,7 @@ class Disk:
                 errors.put(e)
 
 
-def ramdisk(args, phase):
+def ramdisk(args, phase, *, init="init", extra=None):
     # Write a newc archive directly. The guest kernel creates /dev/console.
     data = bytearray()
     ino = 0
@@ -167,7 +167,7 @@ def ramdisk(args, phase):
     add("etc/passwd", 0o100644, b"root:x:0:0::/:/bin/sh\ntest:x:1000:1000::/:/bin/sh\n")
     add("etc/group", 0o100644, b"root:x:0:\ntest:x:1000:\n")
     add("bin/busybox", 0o100755, args.busybox.read_bytes())
-    add("init", 0o100755, (HERE / "init").read_bytes())
+    add("init", 0o100755, (HERE / init).read_bytes())
     add("ratdis", 0o100755, args.server.read_bytes())
     add("ratdis-fixture", 0o100644, phase.encode())
     for i, path in enumerate(args.module):
@@ -190,6 +190,8 @@ def ramdisk(args, phase):
     case("normal", update, b"+OK\r\n" + bulk + b"+OK\r\n")
     case("inspect", read, b"$6\r\nstable\r\n$-1\r\n+OK\r\n")
     add("wire/committed", 0o100644, b"$6\r\nstable\r\n" + bulk + b"+OK\r\n")
+    for name, (pipeline, response) in (extra or {}).items():
+        case(name, pipeline, response)
     add("TRAILER!!!", 0)
     return gzip.compress(data, mtime=0)
 
@@ -256,8 +258,8 @@ def boot(args, tmp, disk, phase):
     return outcome
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def arguments(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--server", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--module", type=Path, action="append", default=[])
@@ -267,6 +269,11 @@ def main():
     parser.add_argument("--firmware")
     parser.add_argument("--mkfs", default="mkfs.ext4")
     parser.add_argument("--timeout", type=int, default=90)
+    return parser
+
+
+def main():
+    parser = arguments(__doc__)
     parser.add_argument("--case", choices=["write", "flush", "normal", "all"], default="all")
     parser.add_argument("--cuts", action="store_true", help="boot each intermediate stable image")
     args = parser.parse_args()

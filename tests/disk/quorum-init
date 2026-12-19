@@ -1,0 +1,115 @@
+#!/bin/busybox sh
+# PID 1 in one of three private guests. Commands arrive on the serial console.
+[ "$$" = 1 ] && [ -f /ratdis-fixture ] || exit 2
+export PATH=/bin
+/bin/busybox --install -s /bin || exit 2
+set -eu
+trap 'dmesg | tail -12; echo GUEST_FAILED; poweroff -f; exit 1' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+for module in /modules/*.ko; do insmod "$module"; done
+set -- $(cat /ratdis-fixture)
+member=$1
+group=$2
+mode=$3
+ip=10.42.0.1$member
+ip link set lo up
+for j in $(seq 1 200); do
+    if [ -b /dev/vda ] && [ -d /sys/class/net/eth0 ]; then break; fi
+    sleep .05
+done
+ip addr add "$ip/24" dev eth0
+ip link set eth0 up
+mount -t ext4 -o errors=continue /dev/vda /volume
+chown -R 1000:1000 /volume/state /volume/owner
+run() {
+    start-stop-daemon -S -c 1000:1000 -x /ratdis -- "$@"
+}
+voter() {
+    run --voter "$group" "$member" 0 1 --dir /volume/state --bind "$ip" --port 7400 "$@"
+}
+request() {
+    nc -w 12 127.0.0.1 6380 < "/wire/$1" > /reply
+    cmp "/wire/$1.expected" /reply
+}
+elect() {
+    start-stop-daemon -S -m -p /tmp/owner.pid -c 1000:1000 -x /ratdis -- \
+        --dir /volume/owner --quorum "$group" 10.42.0.10:7400 10.42.0.11:7400 10.42.0.12:7400 \
+        --standby --port 6380 </dev/null &
+    owner_pid=$!
+    for j in $(seq 1 360); do
+        if nc -w 4 127.0.0.1 6380 < /wire/ping > /reply 2>/dev/null &&
+            cmp /wire/ping.expected /reply >/dev/null 2>&1; then return 0; fi
+        kill -0 "$owner_pid"
+        sleep .08
+    done
+    return 1
+}
+failed() {
+    status=0
+    wait "$1" || status=$?
+    test "$status" = 1
+}
+if [ "$mode" = recover ]; then
+    if test -e /volume/state/ratdis.failed; then
+        if voter --check; then exit 1; fi
+        echo MARKER_ENFORCED
+    else
+        echo EXTERNAL_FENCE
+    fi
+    voter --recover
+    voter --check
+    echo RECOVERED_VOTER
+else
+    voter --check
+fi
+voter </dev/null &
+voter_pid=$!
+for j in $(seq 1 200); do
+    grep -q ':1CE8 .* 0A ' /proc/net/tcp && break
+    kill -0 "$voter_pid"
+    sleep .05
+done
+grep -q ':1CE8 .* 0A ' /proc/net/tcp
+echo "VOTER_UP $member $(date +%s)"
+while read -r command; do
+    case "$command" in
+        seed)
+            elect
+            request initial
+            sleep 2
+            request first
+            echo FIRST_ACK_AND_EXPIRY ;;
+        promote)
+            elect
+            request first
+            request advance
+            request second
+            echo SECOND_ACK ;;
+        fault)
+            request fault
+            failed "$owner_pid"
+            echo NO_QUORUM_REPLY ;;
+        check-fault)
+            failed "$voter_pid"
+            if test -e /volume/state/ratdis.failed; then
+                echo MARKER_PRESENT
+            else
+                # A journal abort can make even creating the marker impossible.
+                dmesg | grep -q 'EXT4-fs .*Remounting filesystem read-only'
+                if touch /volume/state/fixture-probe; then exit 1; fi
+                echo READ_ONLY_ABORT
+            fi
+            echo VOTER_RETIRED ;;
+        verify)
+            elect
+            request second
+            echo LAST_ACK_RECOVERED ;;
+        isolated)
+            failed "$owner_pid"
+            echo ISOLATED_OWNER_STOPPED ;;
+        *) exit 1 ;;
+    esac
+done
+exit 1
