@@ -435,7 +435,7 @@ fn gather(ep: u32, events: &mut [u8; 12 * EVENTS], mut n: usize, actions: &mut [
     }
 {
     let mut j = 0;
-    let mut passes = 0;
+    let mut passes = 0usize;
     while j < n {
         let token = events[j * 12 + 4] as usize;
         actions[j] = visit(peers, token, store, now);

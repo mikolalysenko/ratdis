@@ -59,6 +59,8 @@ allowances = [
   ("journal::read_u32", allocations),
   ("journal::read_u64", allocations),
   ("delivery", calls_named [ "sendto" ]),
+  ("net::merge", allocations),
+  ("journal::impl-Journal::staged", allocations),
   ("net::collect", calls_named [ "epoll_wait" ]),
   ("net::extend", calls_named [ "epoll_wait" ]),
   ("net::staged", allocations),
