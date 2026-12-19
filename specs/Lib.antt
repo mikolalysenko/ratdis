@@ -78,6 +78,10 @@ pub mod Promote
 pub from Promote use invitation, promotion, snapshot, Eligible, Promoting, Promoted, Cloning, Cloned, Adopting, Adopted
 pub mod Resume
 pub from Resume use ComparingPage, Comparing, EqualPage, EqualPrefix, Reusing, Candidate, CompleteRead, Suffix, Repairing, Repaired
+pub mod Survivors
+pub mod Rebuild
+pub from Rebuild use Successor, Survivor, retirement, Sealing, Sealed, Replacement,
+    Witnessing, Witnessed, seed_promise, Activating, Activated
 pub mod Relay
 pub from Relay use Moving, Passing, Page, Relayed
 pub mod Transfer

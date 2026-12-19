@@ -152,7 +152,7 @@ class Initialization(unittest.TestCase):
     def test_other_roles_cannot_claim_an_interrupted_directory(self):
         self.fresh()
         for name in ("ratdis.replica.next", "ratdis.promise.next", "ratdis.retired",
-                     "ratdis.mirror.next"):
+                     "ratdis.retired.next", "ratdis.seed", "ratdis.mirror.next"):
             with self.subTest(name=name):
                 stale = self.active.with_name(name)
                 stale.touch(mode=0o600)

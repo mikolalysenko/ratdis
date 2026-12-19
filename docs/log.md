@@ -409,3 +409,19 @@ behavior. The test client now reads until the declared size or EOF. All
 failed reads and writes on the second page. [The contract](replication.md#streaming-a-full-snapshot)
 states which bytes can cross each descriptor and how many calls the loop
 can make.
+
+## 2026-12-19 · Make offline group replacement single-use
+
+A test with two retired directories produced two different replacement
+group IDs. Two members in each group then granted PREPARE. The old
+procedure relied on operators choosing one result. The new procedure
+[records a single successor](replication.md#retiring-a-pair-and-resuming-a-rebuild)
+on the source pair. An interrupted operation can finish activating its
+original three replacement voters without resetting an existing promise.
+
+The [new tests](../tests/test_rebuild.py) reverse the pair, try all other
+intersecting pairs, corrupt the last seed, and exercise each cut between
+activations. An injected I/O error on the first decision read left all
+three seeds unable to vote. Retrying the same command completed the
+recorded group. A separate failed write while copying let the same pair
+restart on unused destinations before a decision existed.

@@ -88,8 +88,8 @@ pub fn request(socket: u32, id: Identity, ticket: Ticket, next: Position) -> boo
 // No successful return without a full readback and both publication syncs.
 #[never_panics]
 #[unconfined]
-fn replace(dir: u32, src: u32, dst: u32, id: Identity, next: Position, bytes: &mut [u8]) -> bool
-    requires range { (16 < next.bytes) × (next.bytes ≤ 1073741824) }
+pub(crate) fn replace(dir: u32, src: u32, dst: u32, id: Identity, next: Position, bytes: &mut [u8]) -> bool
+    requires range { (16 ≤ next.bytes) × (next.bytes ≤ 1073741824) }
     always io { specs.Own (specs.Cloning dir src dst id next io.old) io.log }
     ensures io { result ≡ true → specs.Cloned dir src dst id next io.old io.new }
 {

@@ -198,7 +198,59 @@ replacement=$(ratdis --rebuild-group "$group" 0 1 0 v0 2 v2 replacement0 replace
 printf '%s\n' "$replacement"
 ```
 
-The command locks both original directories, validates both identities and both committed prefixes, and durably retires both voters before creating any new voter. It uses the greatest accepted term, generation and length. A later unacknowledged operation may survive. Every new member gets that prefix and a common fresh group ID. The original directories become ineligible to vote. If interrupted, keep all clients fenced, retain the two originals and retry with the same pair and unused replacement directories. Only activate one successful result. Never remove a retirement marker. Update all endpoints and owner configurations together. Verify each new voter offline, then start voters and owners. Do not let a former group receive traffic. Losing two durable members removes the quorum recovery guarantee.
+The command locks both original directories and all three destinations.
+It checks the identities and committed prefixes, then selects the greatest
+accepted term, generation and length. A later unacknowledged operation can
+survive. Two survivors at the same position must agree byte for byte. The
+command refuses divergent images before retiring either member.
+
+### Retiring a pair and resuming a rebuild
+
+Keep clients and former owners fenced until the replacement is ready.
+Keep all five directories, their extended attributes and their original
+member order. Do not copy a voter to produce another voting identity.
+
+1. Both old members record the other member in `ratdis.retired`. A zero
+   successor reserves the pair. Each file is staged, synced, renamed and
+   followed by a directory sync. Both members now refuse service.
+2. Each replacement gets the same recovered WAL, a new header and a
+   synced initial promise named `ratdis.seed`. It cannot vote yet. Ratdis
+   verifies each copied page by reading it back.
+3. The two originals record the same positive, randomly chosen group ID.
+   Any nonzero decision fixes the group for all subsequent retries.
+4. Each activation reads both exact decisions and its own initial promise
+   and syncs the three directories. It renames the seed to `ratdis.promise`
+   with `RENAME_NOREPLACE`, then syncs the destination directory. A retry
+   leaves every activated member's existing promise and log intact.
+
+After an interruption, first rerun the **same command** with all five
+directories. This also recovers the group ID after a lost stdout response.
+If a copy stopped before a successor was recorded, use the same source
+pair and three fresh, private, empty destinations. A partial set of
+unactivated seeds cannot serve. After either decision names a successor,
+only the three matching replacement members can finish that rebuild.
+Do not delete or edit markers or repurpose partially activated voters.
+An unreadable, corrupt or legacy empty retirement marker blocks automatic
+rebuild. Preserve the media and resolve the history offline. A second
+loss of durable members can put recovery outside the fault budget.
+
+Verify each replacement with `--check`, update all endpoints and owner
+configurations together, then start voters and owners. Keep old voters
+offline. The retirement format uses a checksummed 60-byte record bound
+to the original identity, operation 11, the successor ID in the promise
+field and the other member index in the term field. Generation is zero
+and length is 16. This record stays on disk.
+
+[Rebuild](../specs/Rebuild.antt) checks the selection rules and publication
+calls. It proves that two successful approvals must name one successor
+if storage retains each nonzero decision. [Survivors](../specs/Survivors.antt)
+relates the ID to the read bytes and proves the highest final survivor
+covers all published positions, even in the same term. Preserving the
+logical edit history also requires the consensus model's single stream
+per term and state-preserving transfers between terms. Correct path
+resolution, exclusive storage, truthful reads, successful syncs and intact
+member identities remain assumptions. The [rebuild tests](../tests/test_rebuild.py)
+exercise intersecting pairs, interrupted activations and read and write errors.
 
 ## Measuring election and rejoin
 
