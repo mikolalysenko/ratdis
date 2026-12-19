@@ -118,7 +118,7 @@ pub record History : Type 0 where
     pub events : List Event
     pub ran : Processed start events
 
-pub recorded : (h : Voter → History) → Trace
+abbrev pub recorded : (h : Voter → History) → Trace
 recorded h = record {
     history = λ i. state (h i).start 0 ∷ following (h i).start 0 (h i).events;
     valid = λ i.

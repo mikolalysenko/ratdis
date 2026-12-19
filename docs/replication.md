@@ -124,6 +124,29 @@ recovered voter must match its prior stable fields or an authorized
 change, and an election must associate each reply with the right attempt,
 member and parent. The tests exercise failures at these boundaries.
 
+### Relating received grants to a ballot
+
+[Origin](../specs/Origin.antt) finds a handler event in the ordered voter
+history and recovers the payload from its final send. A PREPARE response
+requires a saved promise followed by a full send. The returned position
+must be the one the voter held when raising that promise.
+
+[GrantLink](../specs/GrantLink.antt) starts with `election::poll`'s two
+intermediate log boundaries, the final log and the actual three socket
+options. Each counted OK must come from a successful PREPARE on the
+addressed member in that attempt. The transport premise identifies the
+issuing event and the received bytes with its final send. The proof
+decodes those bytes, locates the corresponding trace cell and derives
+`Election.Observed`. It uses the selector's result to prove that the parent
+is the highest granted position. Two successful rounds at the same term
+in those histories must carry the same attempt label.
+
+This argument requires complete per-voter histories including every
+published grant, bounded wire fields and correctly associated requests
+and responses. It does not authenticate a TCP connection or assign a
+globally unique network ID to an attempt. Use an authenticated channel
+between hosts and one distinct attempt label per campaign in the model.
+
 ## Starting a three-voter shard
 
 Use one terminal per process. This example puts all three voters on the same machine to exercise the protocol. To tolerate loss of a host, place voters on separate hosts with independent local durable storage and authenticated connectivity. One private endpoint must always lead to the same voter, including after restart.
