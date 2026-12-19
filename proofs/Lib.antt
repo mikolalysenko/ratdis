@@ -47,7 +47,7 @@ from Rattle.ratdis.crate.needs use vote-install-io-returns-then-not-swap-goal,
     vote-install-io-reply-always-goal, vote-install-io-returns-goal
 from Rattle.ratdis.specs.Vote use receipt, Permitted, Payload
 from native.List use get_elem?, take_of_length-le, length-replicate
-from Rattle.ratdis.types use auth-Session, replication-Identity, replication-Message, consensus-Position
+from Rattle.ratdis.types use auth-Session, replication-Identity, replication-Message, consensus-Position, resp-Frame
 from Rattle.ratdis.specs.Filter use voter-Voter
 from Rattle.ratdis.specs.Auth use AuthOffering, AuthOffered, AuthWaiting, AuthConfirmed, AuthExchanged,
     AuthReplicating, AuthFrame, SendHeader, SentHeader, CheckedBody, CheckingBody, GotSomeHeader
@@ -121,7 +121,8 @@ from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-t
     voter-impl-Voter-handle-send_file-requires-clause-agreed-goal
 from Rattle.ratdis.specs.Ship use Shipped
 
-from Rattle.ratdis.specs.Dispatch use ascii, fold
+from Rattle.ratdis.specs.Dispatch use ascii, fold, name
+from Rattle.ratdis.specs.Client use DataWord
 from Rattle.ratdis.specs.Short use three as exact_three, recognized as short_name
 from Rattle.ratdis.crate.needs use command-short-returns-goal
 from Rattle.ratdis.crate.needs use command-plan-returns-in-Err-clause-complete-goal,
@@ -167,8 +168,9 @@ from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
     net-consume-returns-then-deferred-clause-serial-goal,
     net-consume-returns-then-sub-lt8192-clause-stopped-goal,
     net-consume-returns-then-not-close-clause-stopped-goal
-from Rattle.ratdis.specs.Store use save_bound
-from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-effect-goal
+from Rattle.ratdis.specs.Store use save_bound, Answer
+from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-effect-goal,
+    command-impl-Store-execute-returns-clause-output-goal
 from Rattle.std.contracts use string-String-read-Hidden
 from std.Logic use inl, inr, ◌≢◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
@@ -188,6 +190,7 @@ from Rattle.ratdis.specs.Hash use bucket
 from native.List use get_or, get_elem?, get_elem?-eq-get_or
 from Rattle.ratdis.crate.needs use options-loop-name-preserved-goal, options-loop-hosts-preserved-goal
 from Rattle.ratdis.crate.needs use advertised-returns-clause-exact-goal, cluster-impl-Topology-new-loop-i-preserved-goal,
+    cluster-impl-Topology-myid-returns-clause-exact-goal,
     cluster-impl-Topology-redirect-returns-clause-append-goal,
     cluster-padding-returns-clause-exact-goal,
     cluster-append_id-returns-clause-exact-goal, cluster-append_row-returns-clause-exact-goal
@@ -284,6 +287,7 @@ pub ruleset net-consume-default_tactic = (default_tactic, length-append)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
+pub ruleset command-impl-Store-execute-default_tactic = (default_tactic, same_bytes)
 
 pub filter-impl-Bucket-remove-invariant_of-self {𝓁} : filter-impl-Bucket-remove-invariant_of-self-goal {𝓁}
 filter-impl-Bucket-remove-invariant_of-self known =
@@ -1021,6 +1025,69 @@ command-impl-Store-execute-returns-clause-effect _ known q valid =
     inr (grind only (local, eq), known.apply.result.0, known.apply.result.1,
          grind only (eq, local, known.end-self, known.apply.ensures.effect))
 
+abbrev NotCtl : List ℕ → Type 0
+NotCtl w =
+    (w ≢ [ 112, 105, 110, 103 ]) × (w ≢ [ 101, 99, 104, 111 ])
+    × (w ≢ [ 113, 117, 105, 116 ]) × (w ≢ [ 115, 101, 108, 101, 99, 116 ])
+    × (w ≢ [ 99, 108, 117, 115, 116, 101, 114 ]) × (w ≢ [ 114, 101, 115, 101, 116 ])
+
+data_not_ctl : (f : resp-Frame) → DataWord f → NotCtl (name f)
+data_not_ctl f d = elim d [
+    inl h ↦ grind only h
+  | inr d ↦ elim d [
+    inl h ↦ grind only h
+  | inr d ↦ elim d [
+    inl h ↦ grind only h
+  | inr d ↦ elim d [
+    inl ew ↦ elim ew.2 [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr h ↦ grind only h.0 ] ] ] ] ] ] ] ]
+  | inr sw ↦ elim sw [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr h ↦ grind only h ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+
+pub command-impl-Store-execute-returns-clause-output {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    command-impl-Store-execute-returns-clause-output-goal {𝓁}
+command-impl-Store-execute-returns-clause-output _ known =
+    let q = known.in-Data.field-0 in
+    let b = bucket q.key.now in
+    let entries = get_or known.args.self.old.cache.buckets b [] in
+    let eff = effective q entries known.apply.result.0 known.apply.result.1 in
+    let reply = Answer entries b known.apply.result.0 known.apply.result.1 eff known.args.now
+        known.args.self.old.journal known.args.session.old.three in
+    let local = known.redirect.ensures.local known.if-redirect.is in
+    let served = known.apply.ensures.effect in
+    let dw : DataWord known.args.request.now = grind only (known.in-Data.is, known.plan.ensures.controls) in
+    let nc = data_not_ctl known.args.request.now dw in
+    (reply, subst (λ p. known.args.out.new ≡ p ++ reply) local.1 served.3,
+        (λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.1 h),
+         λ h _. absurd (nc.2 h),
+         λ h _ _. absurd (nc.3 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _. absurd (nc.5 h),
+         λ h _ _ _. absurd (nc.4 h)))
+
 pub net-consume-returns-then-deferred-clause-serial {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-consume-returns-then-deferred-clause-serial-goal {𝓁}
 net-consume-returns-then-deferred-clause-serial _ known =
@@ -1097,6 +1164,11 @@ net-consume-returns-then-not-close-clause-stopped _ known _ _ _ _ x frame =
 pub cluster-impl-Topology-redirect-returns-clause-append {𝓁} :
     cluster-impl-Topology-redirect-returns-clause-append-goal {𝓁}
 cluster-impl-Topology-redirect-returns-clause-append known = grind (default_tactic, append_assoc)
+
+pub cluster-impl-Topology-myid-returns-clause-exact {𝓁} :
+    cluster-impl-Topology-myid-returns-clause-exact-goal {𝓁}
+cluster-impl-Topology-myid-returns-clause-exact known =
+    grind (default_tactic, append_assoc, length-append, length-replicate)
 
 pub kv-apply-returns-clause-valid {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     kv-apply-returns-clause-valid-goal {𝓁}
@@ -2112,7 +2184,7 @@ pub net-turn-io-flush-ok-always {𝓁} : ⦃the-string-String-read : string-Stri
 net-turn-io-flush-ok-always _ known =
     let done = known.gather-size in
     let s = state known.borrow-gather-2.new done.result known.borrow-gather-3.new
-        known.borrow-gather-4.new known.borrow-gather.new done.io in
+        known.borrow-gather-4.new known.borrow-gather-5.new done.io in
     let slots : known.deref.result.now ≡ s.store.topology.slots = grind (default_tactic) in
     own_steps λ log flushing. inr (s, done.ensures.io,
         subst (λ mapping. Flushing s.store.journal s.peers mapping s.events s.actions s.n s.log log)
@@ -2144,7 +2216,7 @@ net-gather-io-extend-n-always _ known =
     let called = known.visit-actions in
     let here = state cur.events cur.n cur.actions cur.store cur.peers cur.io in
     let updated = set cur.actions cur.j called.result in
-    let after = state cur.events cur.n updated known.borrow-visit.new known.borrow-visit-2.new called.io in
+    let after = state cur.events cur.n updated known.borrow-visit-3.new known.borrow-visit-2.new called.io in
     let element = known.element-events in
     let index : element.value ≡ get_or cur.events cur.j 0 = grind only (element.is,
         get_elem?-eq-get_or cur.events 0 (at_bound cur.events cur.j element.is)) in
@@ -2168,7 +2240,7 @@ net-gather-io-loop-j-preserved _ known =
     let called = known.visit-actions in
     let here = state cur.events cur.n cur.actions cur.store cur.peers cur.io in
     let updated = set cur.actions cur.j called.result in
-    let after = state cur.events cur.n updated known.borrow-visit.new known.borrow-visit-2.new called.io in
+    let after = state cur.events cur.n updated known.borrow-visit-3.new known.borrow-visit-2.new called.io in
     let element = known.element-events in
     let index : element.value ≡ get_or cur.events cur.j 0 = grind only (element.is,
         get_elem?-eq-get_or cur.events 0 (at_bound cur.events cur.j element.is)) in

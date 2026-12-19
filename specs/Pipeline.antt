@@ -61,7 +61,7 @@ Deferred f t used remaining =
 pub map_effect : (f : resp-Frame) (now : ℕ) (a : command-Store) (p : client-Session) (prior : List ℕ) →
     Discovery f a.topology → p.close ≡ false → Effect f now a a p p prior (prior ++ a.topology.slots)
 map_effect f now a p prior tag active =
-    (refl, grind only tag.2, inl refl, active, grind only (active, tag.2), (a.topology.slots, refl, grind only (tag.1, tag.2)), λ valid. valid)
+    (refl, grind only tag.2, inl refl, active, grind only (active, tag.2), (a.topology.slots, refl, grind only (tag.1, tag.2, tag.3)), λ valid. valid)
 
 abbrev pub History : List ℕ → ℕ → command-Store → client-Session → List ℕ → ℕ → command-Store → client-Session → List ℕ → ℕ → Type 0
 History _ _ initial first prefix at final last output zero =

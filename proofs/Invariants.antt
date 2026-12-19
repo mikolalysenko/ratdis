@@ -22,7 +22,7 @@ from Rattle.ratdis.crate.given use options-given
 from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
     siphash-siphash24-given, siphash-check_vectors-given, parse_hex_u64-given, parse_hex_bytes-given,
-    cluster-impl-Topology-new-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
+    cluster-impl-Topology-new-given, cluster-impl-Topology-append_nodes-given, cluster-impl-Topology-append_shards-given, command-live_count-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
     setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-format_int-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
@@ -419,16 +419,37 @@ client-printable = record {
 
 abbrev pub discovery-lookup {𝓁} : discovery-lookup-given {𝓁, _}
 discovery-lookup = record {
-  loop-i = λ cur. cur.i ≤ 36;
-  loop-i-measure = λ cur. 36 - cur.i;
+  loop-i = λ cur. cur.i ≤ 40;
+  loop-i-measure = λ cur. 40 - cur.i;
 }
 
 abbrev pub discovery-commands {𝓁} : discovery-commands-given {𝓁, _}
 discovery-commands = record {
-  loop-i = λ cur. cur.i ≤ 36;
-  loop-i-measure = λ cur. 36 - cur.i;
+  loop-i = λ cur. cur.i ≤ 40;
+  loop-i-measure = λ cur. 40 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
+}
+
+abbrev pub cluster-impl-Topology-append_nodes {𝓁} : cluster-impl-Topology-append_nodes-given {𝓁, _}
+cluster-impl-Topology-append_nodes = record {
+  loop-i = λ cur. cur.i ≤ cur.self.now.count;
+  loop-i-measure = λ cur. cur.self.count - cur.i;
+}
+
+abbrev pub cluster-impl-Topology-append_shards {𝓁} : cluster-impl-Topology-append_shards-given {𝓁, _}
+cluster-impl-Topology-append_shards = record {
+  loop-i = λ cur. cur.i ≤ cur.self.now.count;
+  loop-i-measure = λ cur. cur.self.count - cur.i;
+}
+
+abbrev pub command-live_count {𝓁} : command-live_count-given {𝓁, _}
+command-live_count = record {
+  loop-b = λ cur. (cur.b ≤ 4096) × (cur.count ≤ cur.b * 16);
+  loop-b-measure = λ cur. 4096 - cur.b;
+  loop-j = λ cur. (cur.b < 4096) × (cur.j ≤ length cur.rows.now) × (length cur.rows.now ≤ 16)
+    × (cur.count ≤ cur.b * 16 + cur.j);
+  loop-j-measure = λ cur. length cur.rows - cur.j;
 }
 
 abbrev pub transport-copy {𝓁} : transport-copy-given {𝓁, _}

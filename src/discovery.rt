@@ -7,6 +7,72 @@ use crate::resp::{self, Frame};
 
 const SYNTAX: &[u8] = b"-ERR syntax error\r\n";
 
+#[derive(Clone, Copy)]
+pub struct Stats {
+    pub connected_clients: u64,
+    pub total_commands_processed: u64,
+    pub keyspace_hits: u64,
+    pub keyspace_misses: u64,
+    pub rejected_writes: u64,
+}
+
+impl Stats {
+    #[total]
+    pub fn new() -> Self {
+        Self {
+            connected_clients: 0,
+            total_commands_processed: 0,
+            keyspace_hits: 0,
+            keyspace_misses: 0,
+            rejected_writes: 0,
+        }
+    }
+
+    // Observe command outcomes from the appended reply bytes so kv.rt stays untouched.
+    // OOM replies (journal full, bucket full) increment rejected_writes.
+    #[total]
+    pub fn record(&mut self, f: &Frame<'_>, reply: &[u8])
+        requires count { 1 ≤ f.now.count }
+    {
+        self.total_commands_processed = self.total_commands_processed.saturating_add(1);
+        if reply.len() >= 5 && crate::policy::same(&reply[..5], b"-OOM ") {
+            self.rejected_writes = self.rejected_writes.saturating_add(1);
+            return;
+        }
+        if reply.is_empty() || reply[0] == b'-' {
+            return;
+        }
+        let cmd = f.args[0];
+        if word(cmd, b"GET") || word(cmd, b"GETDEL") {
+            if crate::policy::same(reply, b"$-1\r\n") || crate::policy::same(reply, b"_\r\n") {
+                self.keyspace_misses = self.keyspace_misses.saturating_add(1);
+            } else {
+                self.keyspace_hits = self.keyspace_hits.saturating_add(1);
+            }
+        } else if word(cmd, b"EXISTS") {
+            if crate::policy::same(reply, b":0\r\n") {
+                self.keyspace_misses = self.keyspace_misses.saturating_add(1);
+            } else {
+                self.keyspace_hits = self.keyspace_hits.saturating_add(1);
+            }
+        } else if word(cmd, b"TYPE") {
+            if crate::policy::same(reply, b"+none\r\n") {
+                self.keyspace_misses = self.keyspace_misses.saturating_add(1);
+            } else {
+                self.keyspace_hits = self.keyspace_hits.saturating_add(1);
+            }
+        } else if word(cmd, b"TTL") || word(cmd, b"PTTL")
+            || word(cmd, b"EXPIRETIME") || word(cmd, b"PEXPIRETIME")
+        {
+            if crate::policy::same(reply, b":-2\r\n") {
+                self.keyspace_misses = self.keyspace_misses.saturating_add(1);
+            } else {
+                self.keyspace_hits = self.keyspace_hits.saturating_add(1);
+            }
+        }
+    }
+}
+
 #[total]
 fn text(data: &[u8], three: bool) -> Vec<u8> {
     let mut out = Vec::new();
@@ -30,7 +96,7 @@ fn field(data: &mut Vec<u8>, label: &[u8], number: usize) {
 }
 
 #[total]
-pub fn info(f: &Frame<'_>, three: bool, cluster: bool, log: &Option<Journal>) -> Vec<u8> {
+pub fn info(f: &Frame<'_>, three: bool, cluster: bool, log: &Option<Journal>, stats: &Stats) -> Vec<u8> {
     let section = f.args[1];
     if f.count > 2 { return SYNTAX.to_vec(); }
     let all = f.count == 1 || word(section, b"DEFAULT") || word(section, b"ALL");
@@ -42,6 +108,10 @@ pub fn info(f: &Frame<'_>, three: bool, cluster: bool, log: &Option<Journal>) ->
         if cluster { data.extend_from_slice(b"cluster\r\n"); }
         else { data.extend_from_slice(b"standalone\r\n"); }
     }
+    if all || word(section, b"CLIENTS") {
+        data.extend_from_slice(b"# Clients\r\n");
+        field(&mut data, b"connected_clients:", stats.connected_clients as usize);
+    }
     if all || word(section, b"PERSISTENCE") {
         data.extend_from_slice(b"# Persistence\r\nloading:0\r\nratdis_storage:");
         if let Some(j) = log {
@@ -52,6 +122,13 @@ pub fn info(f: &Frame<'_>, three: bool, cluster: bool, log: &Option<Journal>) ->
             field(&mut data, b"ratdis_clock_floor_ms:", j.floor as usize);
             field(&mut data, b"ratdis_wal_limit:", crate::journal::LIMIT);
         } else { data.extend_from_slice(b"volatile\r\n"); }
+    }
+    if all || word(section, b"STATS") {
+        data.extend_from_slice(b"# Stats\r\n");
+        field(&mut data, b"total_commands_processed:", stats.total_commands_processed as usize);
+        field(&mut data, b"keyspace_hits:", stats.keyspace_hits as usize);
+        field(&mut data, b"keyspace_misses:", stats.keyspace_misses as usize);
+        field(&mut data, b"rejected_writes:", stats.rejected_writes as usize);
     }
     if all || word(section, b"REPLICATION") {
         data.extend_from_slice(b"# Replication\r\nrole:master\r\n");
@@ -84,7 +161,7 @@ enum Keys {
 }
 
 // Name, arity (negative for a minimum), command flag, and key access.
-const TABLE: [(&[u8], &[u8], &[u8], Keys); 36] = [
+const TABLE: [(&[u8], &[u8], &[u8], Keys); 40] = [
     (b"get", b"2", b"readonly", Keys::Read),
     (b"set", b"-3", b"write", Keys::Write),
     (b"del", b"2", b"write", Keys::Remove),
@@ -121,6 +198,10 @@ const TABLE: [(&[u8], &[u8], &[u8], Keys); 36] = [
     (b"cluster", b"-2", b"", Keys::None),
     (b"command", b"-1", b"", Keys::None),
     (b"info", b"-1", b"", Keys::None),
+    (b"dbsize", b"1", b"readonly", Keys::None),
+    (b"time", b"1", b"fast", Keys::None),
+    (b"role", b"1", b"fast", Keys::None),
+    (b"reset", b"1", b"fast", Keys::None),
 ];
 
 #[total]
@@ -162,7 +243,7 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
 
 #[total]
 fn entry(out: &mut Vec<u8>, i: usize, three: bool)
-    requires { i < 36 }
+    requires { i < 40 }
 {
     let (name, arity, flag, keys) = TABLE[i];
     out.extend_from_slice(b"*10\r\n");

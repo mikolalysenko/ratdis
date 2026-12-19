@@ -1,11 +1,12 @@
 -- Wire mode belongs to the connection, even inside one pipeline.
-from Prim.Native.Nat use ℕ, ◌≤◌, ◌%◌
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌%◌, ◌+◌
 from Rattle.ratdis.types use resp-Frame, client-Session
 from Rattle.ratdis.specs.Key use cluster-Topology
 from Rattle.ratdis.specs.Dispatch use name, arg, fold, ExtraWord, StringWord
 from Rattle.ratdis.specs.Store use bulk
 from Rattle.ratdis.specs.View use number_reply
 from Rattle.ratdis.specs.Hash use Tag, xmodem
+from Rattle.ratdis.specs.Routing use node
 from native.List use get_elem?, length
 from std.Bool use true, false
 from std.Path use ◌≡◌
@@ -41,7 +42,10 @@ abbrev pub Protocol : resp-Frame → client-Session → client-Session → Type 
 Protocol f a b =
     (b.id ≡ a.id) × (b.close ≡ true → Terminal f) × (Terminal f → b.close ≡ true)
     × (name f ≡ [ 104, 101, 108, 108, 111 ] → Negotiated f a b)
-    × (name f ≢ [ 104, 101, 108, 108, 111 ] → b.three ≡ a.three)
+    × (name f ≢ [ 104, 101, 108, 108, 111 ] →
+        ((name f ≢ [ 114, 101, 115, 101, 116 ]) ⊎ (f.count ≢ 1)) → b.three ≡ a.three)
+    × (name f ≡ [ 114, 101, 115, 101, 116 ] → f.count ≡ 1 →
+        (b.three ≡ false) × (b.name ≡ []) × (b.library ≡ []) × (b.release ≡ []))
 
 abbrev pub Control : resp-Frame → cluster-Topology → List ℕ → Type 0
 Control f t reply =
@@ -56,3 +60,8 @@ Control f t reply =
     × (name f ≡ [ 99, 108, 117, 115, 116, 101, 114 ] → f.count ≡ 3 →
         fold (arg f 1) ≡ [ 107, 101, 121, 115, 108, 111, 116 ] → t.count ≢ 1 →
         (tag : List ℕ) × Tag (arg f 2) tag × (reply ≡ number_reply (xmodem tag (length tag) % 16384)))
+    × (name f ≡ [ 114, 101, 115, 101, 116 ] → f.count ≡ 1 →
+        reply ≡ [ 43, 82, 69, 83, 69, 84, 13, 10 ])
+    × (name f ≡ [ 99, 108, 117, 115, 116, 101, 114 ] → f.count ≡ 2 →
+        fold (arg f 1) ≡ [ 109, 121, 105, 100 ] → t.count ≢ 1 →
+        reply ≡ bulk (node (t.base + t.owner)))

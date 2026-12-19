@@ -62,6 +62,23 @@ fn bulk(bytes: &[u8]) -> Vec<u8>
     out
 }
 
+#[total]
+fn repl_offset(log: &Option<crate::journal::Journal>) -> u64 {
+    if let Some(j) = log {
+        if let Some(leader) = &j.leader {
+            return leader.position().bytes as u64;
+        }
+    }
+    0
+}
+
+#[total]
+fn decimal_bulk(out: &mut Vec<u8>, n: u64) {
+    let mut buf = [0u8; 21];
+    let at = resp::format_int(false, n, &mut buf);
+    resp::bulk(out, &buf[at..]);
+}
+
 impl Session {
     #[total]
     pub fn new(id: u64) -> Self
@@ -149,8 +166,9 @@ impl Session {
     // a pipelined map must not allocate a temporary copy of the topology.
     #[total]
     pub fn control(&mut self, f: &Frame<'_>, t: &Topology, log: &Option<crate::journal::Journal>,
-        out: &mut Vec<u8>)
+        now: u64, stats: &crate::discovery::Stats, out: &mut Vec<u8>)
         requires open { self.old.close ≡ false }
+        requires configured { specs.Configured t.now }
         ensures connection { specs.Protocol f.now self.old self.new }
         ensures answer {
             (reply : List ℕ) × (out.new ≡ out.old ++ reply) × specs.Control f.now t.now reply
@@ -169,6 +187,36 @@ impl Session {
         }
         if word(name, b"HELLO") { return out.extend_from_slice(&self.hello(f, t.count != 1)); }
         if word(name, b"CLIENT") { return out.extend_from_slice(&self.metadata(f)); }
+        if word(name, b"RESET") {
+            if f.count != 1 {
+                return out.extend_from_slice(b"-ERR wrong number of arguments for 'reset' command\r\n");
+            }
+            self.three = false;
+            self.name.clear();
+            self.library.clear();
+            self.release.clear();
+            return out.extend_from_slice(b"+RESET\r\n");
+        }
+        // Derive TIME from the turn's monotonic millisecond sample (anchored to
+        // CLOCK_REALTIME at startup) so control dispatch stays pure and #[total].
+        if word(name, b"TIME") {
+            if f.count != 1 {
+                return out.extend_from_slice(b"-ERR wrong number of arguments for 'time' command\r\n");
+            }
+            let mut reply = b"*2\r\n".to_vec();
+            decimal_bulk(&mut reply, now / 1000);
+            decimal_bulk(&mut reply, (now % 1000) * 1000);
+            return out.extend_from_slice(&reply);
+        }
+        if word(name, b"ROLE") {
+            if f.count != 1 {
+                return out.extend_from_slice(b"-ERR wrong number of arguments for 'role' command\r\n");
+            }
+            let mut reply = b"*3\r\n$6\r\nmaster\r\n".to_vec();
+            integer(&mut reply, repl_offset(log));
+            reply.extend_from_slice(b"*0\r\n");
+            return out.extend_from_slice(&reply);
+        }
         if word(name, b"SELECT") {
             if f.count != 2 {
                 return out.extend_from_slice(b"-ERR wrong number of arguments for 'select' command\r\n");
@@ -178,12 +226,30 @@ impl Session {
             return out.extend_from_slice(b"-ERR DB index is out of range\r\n");
         }
         if word(name, b"INFO") {
-            return out.extend_from_slice(&crate::discovery::info(f, self.three, t.count != 1, log));
+            return out.extend_from_slice(&crate::discovery::info(f, self.three, t.count != 1, log, stats));
         }
         if word(name, b"COMMAND") { return out.extend_from_slice(&crate::discovery::commands(f, self.three)); }
         if word(name, b"CLUSTER") {
             if t.count == 1 { return out.extend_from_slice(b"-ERR cluster support disabled\r\n"); }
             if f.count == 2 && word(args[1], b"SLOTS") { return out.extend_from_slice(&t.slots); }
+            if f.count >= 2 && word(args[1], b"MYID") {
+                if f.count != 2 {
+                    return out.extend_from_slice(b"-ERR wrong number of arguments for 'cluster|myid' command\r\n");
+                }
+                return t.myid(out);
+            }
+            if f.count >= 2 && word(args[1], b"NODES") {
+                if f.count != 2 {
+                    return out.extend_from_slice(b"-ERR wrong number of arguments for 'cluster|nodes' command\r\n");
+                }
+                return t.append_nodes(out);
+            }
+            if f.count >= 2 && word(args[1], b"SHARDS") {
+                if f.count != 2 {
+                    return out.extend_from_slice(b"-ERR wrong number of arguments for 'cluster|shards' command\r\n");
+                }
+                return t.append_shards(self.three, repl_offset(log), out);
+            }
             if f.count == 2 && word(args[1], b"INFO") {
                 return out.extend_from_slice(&crate::discovery::cluster_info(t.count, self.three));
             }
