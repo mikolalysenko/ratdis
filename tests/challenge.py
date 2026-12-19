@@ -8,6 +8,16 @@ import tempfile
 
 # Each single-line bug must reach the named proof, not just cause a build error.
 BUGS = [
+    ("journal-impl-Journal-copy_batch-io", "std::os::linux::write(fd, batch)",
+     "std::os::linux::write(fd ^ 1, batch)"),
+    ("journal-impl-Journal-commit-io", "if self.leader.is_some() && !Self::copy_batch(self.fd, &self.pending)", "if false"),
+    ("journal-impl-Journal-commit-io", "if !leader.barrier(self.synced, &self.pending, replies, results)",
+     "if !leader.barrier(self.synced, b\"\", replies, results)"),
+    ("journal-impl-Journal-commit-io", "if self.pending.is_empty() {\n            crate::delivery::readonly(&self.pending,",
+     "if true {\n            crate::delivery::readonly(b\"\","),
+    ("journal-impl-Journal-commit-io", "if !frontier::append(self.fd, end, &self.pending, replies, results)",
+     "if { crate::delivery::replicated([true; 3], replies, results); "
+     "!frontier::append(self.fd, end, &self.pending, &[], &mut []) }"),
     ("replicate-header", "message.checksum = journal::crc(batch);", "message.checksum = 0;"),
     ("replicate-matching", "rpc::same(m.point, after)", "true"),
     ("replicate-matching", "m.promise == after.term", "true"),
@@ -56,7 +66,8 @@ BUGS = [
     ("journal-impl-Journal-pack", "while i < entries.len() {\n            let e",
      "while i + 1 < entries.len() {\n            let e"),
     ("journal-impl-Journal-reset", "if self.floor == 0 { return true; }", "if self.floor <= 1 { return true; }"),
-    ("journal-impl-Journal-spill-io", "if n == 0 { return true; }", "if n <= 1 { return true; }"),
+    ("journal-impl-Journal-spill-io", "if n == 0 { return true; }\n        if std::os::linux::write(fd,",
+     "if n <= 1 { return true; }\n        if std::os::linux::write(fd,"),
     ("journal-impl-Journal-snapshot-io", "std::os::linux::write(fd, &self.tag)",
      "std::os::linux::write(fd ^ 1, &self.tag)"),
     ("journal-signature", "count, owner, WAYS as u8, 12", "owner, count, WAYS as u8, 12"),
@@ -85,7 +96,7 @@ BUGS = [
     ("net-consume", "let mut pos = 0;", "if bytes.len() == 44 { return (0, false); } let mut pos = 0;"),
     ("net-serve", "actions[j] = peer.prepare(store, now);",
      "peer.prepare(store, now); actions[j] = peer.prepare(store, now);"),
-    ("net-serve", "log.commit(&replies[..count], &mut results)?;", ""),
+    ("net-serve", "if !log.commit(&replies[..count], &mut results) { return Err(log.failed()); }", ""),
     ("quorum-impl-Owner-barrier", "if !enough(accepted) { return false; }", ""),
     ("frontier-inspect-io", "linux::fgetxattr(fd, NAME", "linux::fgetxattr(fd ^ 1, NAME"),
     ("frontier-mark-io", "linux::fsetxattr(fd, NAME, Some(&encode(end))",

@@ -14,6 +14,8 @@ allowances = [
   ("command::Store::impl-Drop", calls_named [ "close" ]),
   ("policy", allocations),
   ("policy::persist", calls_named [ "write", "fdatasync" ]),
+  ("journal::impl-Journal::copy_batch", calls_named [ "write" ]),
+  ("journal::impl-Journal::commit", calls_named [ "write", "fdatasync", "fsetxattr", "fsync", "sendto", "recvfrom_no_address" ]),
   ("journal::impl-Journal::bytes", allocations),
   ("journal::impl-Journal::space", allocations),
   ("journal::impl-Journal::observe", allocations),

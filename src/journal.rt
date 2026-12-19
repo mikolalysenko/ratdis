@@ -17,6 +17,8 @@ ghost { from native.List use take, drop, get_elem? };
 
 pub struct Journal {
     file: File,
+    // Borrowed from file and updated with every generation swap.
+    fd: u32,
     synced: usize,
     pub floor: u64,
     pending: Vec<u8>,
@@ -229,7 +231,7 @@ impl Journal {
             file = frontier::renew(&dir, &mut file, 0, end, "ratdis.wal.next", "ratdis.wal")?;
             if recover { dir.clear_failure()?; }
         }
-        Ok(Self { file, floor, synced: end, pending: Vec::new(), dir, tag,
+        Ok(Self { fd: file.as_raw_fd() as u32, file, floor, synced: end, pending: Vec::new(), dir, tag,
             compact, threshold: compact, compactions: 0, leader: None })
     }
 
@@ -351,7 +353,7 @@ impl Journal {
     pub fn mirror(dir: Directory, file: File, leader: crate::quorum::Owner, count: u8, owner: u8, compact: usize, floor: u64) -> Self
         ensures boundary { length result.pending ≡ 0 }
     {
-        Self { file, floor, dir, tag: signature(count, owner), synced: leader.position().bytes,
+        Self { fd: file.as_raw_fd() as u32, file, floor, dir, tag: signature(count, owner), synced: leader.position().bytes,
             pending: Vec::new(), compact, threshold: compact, compactions: 0, leader: Some(leader) }
     }
 
@@ -526,6 +528,7 @@ impl Journal {
         }
         if self.leader.is_none() { frontier::stamp(&next, self.synced)?; }
         self.dir.replace(&next, stage, active)?;
+        self.fd = next.as_raw_fd() as u32;
         self.file = next;
         if let Some(leader) = &mut self.leader {
             leader.compact(&mut self.file, self.synced)?;
@@ -558,37 +561,62 @@ impl Journal {
         Some(self.synced + self.pending.len())
     }
 
+    #[never_panics]
     #[unconfined]
-    pub fn commit(&mut self, replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
-        requires { length replies.now ≤ length results.old }
+    fn copy_batch(fd: u32, batch: &[u8]) -> bool
+        requires space { length batch.now ≤ 772636 }
+        always io { specs.Own (specs.Write fd batch.now io.old) io.log }
+        ensures io { specs.Mirrored fd batch.now io.old io.new result }
+    {
+        if batch.is_empty() { return true; }
+        let n = std::os::linux::write(fd, batch);
+        if n < 0 || n as usize != batch.len() { return false; }
+        true
+    }
+
+    #[never_panics]
+    #[unconfined]
+    pub fn commit(&mut self, replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> bool
+        requires room { length replies.now ≤ length results.old }
         requires space { length self.old.pending ≤ 772636 }
         ensures settled {
-            elim result [
-                Ok _ ↦ (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
-                    × (length self.new.pending ≡ 0)
-                    × (self.new.synced ≡ self.old.synced + length self.old.pending)
-              | Err _ ↦ (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced)
-            ]
+            (result ≡ true → (self.new.pending ≡ []) × (self.new.floor ≡ self.old.floor)
+                × (length self.new.pending ≡ 0)
+                × (self.new.synced ≡ self.old.synced + length self.old.pending))
+            × (result ≡ false → (self.new.pending ≡ self.old.pending) × (self.new.synced ≡ self.old.synced))
         }
+        ensures descriptor { self.new.fd ≡ self.old.fd }
+        always io { specs.Own (specs.Deciding self.old replies.now io.old) io.log }
+        ensures io { specs.Decided self.old replies.now results.new io.old io.new result }
     {
-        let end = self.next_offset().ok_or(invalid())?;
+        let Some(end) = self.next_offset() else { return false; };
+        if self.leader.is_some() && !Self::copy_batch(self.fd, &self.pending) { return false; }
         if let Some(leader) = &mut self.leader {
-            // The local mirror is disposable. Every reply depends on a
-            // matching majority, even when the pending batch is empty.
-            self.file.write_all(&self.pending)?;
-            if !leader.barrier(self.synced, &self.pending, replies, results) {
-                return Err(crate::replication::unavailable());
-            }
-            leader.maintain(&mut self.file);
+            if !leader.barrier(self.synced, &self.pending, replies, results) { return false; }
         } else if self.pending.is_empty() {
             crate::delivery::readonly(&self.pending, replies, results);
-        } else {
-            frontier::extend(&self.dir, &self.file, end,
-                &self.pending, replies, results)?;
+        } else if !frontier::append(self.fd, end, &self.pending, replies, results) {
+            return false;
         }
         self.synced = end;
         self.pending.clear();
-        Ok(())
+        true
+    }
+
+    // Never return a dependent response on a failed publication. The
+    // owner mirror has no authority. A local WAL requires explicit recovery.
+    #[unconfined]
+    pub fn failed(&self) -> io::Error {
+        if self.leader.is_some() { return crate::replication::unavailable(); }
+        self.dir.quarantine();
+        io::Error::new(ErrorKind::Other, "journal append or sync failed, check storage before --recover")
+    }
+
+    #[unconfined]
+    pub fn maintain(&mut self)
+        ensures boundary { self.new.pending ≡ self.old.pending }
+    {
+        if let Some(leader) = &mut self.leader { leader.maintain(&mut self.file); }
     }
 }
 
