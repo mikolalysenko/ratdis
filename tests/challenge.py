@@ -27,6 +27,7 @@ BUGS = [
     ("journal-impl-Journal-stage", "b * WAYS + i", "b * WAYS + i + 1"),
     ("journal-impl-Journal-observe", "self.floor = now;", "self.floor = now - 1;"),
     ("journal-seal", "let header_crc = crc(&head[..24]);", "let header_crc = crc(&head[..20]);"),
+    ("journal-decode", "    Some(Record { cell, deadline, k, v, checksum })", "    None"),
     ("journal-decode", "let k = read_u16(head, 16)", "let k = read_u16(head, 18)"),
     ("journal-crc", "^ 0x82f63b78;", "^ 0x82f63b79;"),
     ("consensus-majority", "(b && c)", "(b || c)"),
@@ -89,6 +90,19 @@ def challenge(run, source, scratch):
             print(result.stdout[-3000:])
             raise SystemExit("missing rejection for premature recovery")
         print("rejected one-byte-short record in recovery model", flush=True)
+        model.write_text(original)
+        codec = package / "specs" / "Codec.antt"
+        original = codec.read_text()
+        old = "decode fuel (offset + declared bytes) (drop (declared bytes) bytes)"
+        if original.count(old) != 1:
+            raise SystemExit("stale byte recovery control")
+        codec.write_text(original.replace(old, old.replace("drop (declared bytes)", "drop (declared bytes + 1)")))
+        result = run(package)
+        if (result.returncode == 0 or "Codec.antt" not in result.stdout
+                or "short_tail offset r tail n valid.0" not in result.stdout):
+            print(result.stdout[-3000:])
+            raise SystemExit("missing rejection for skipping a byte during replay")
+        print("rejected one-byte skip between encoded records", flush=True)
 
 
 def bazel(package):

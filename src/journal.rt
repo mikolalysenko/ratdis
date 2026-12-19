@@ -73,7 +73,8 @@ macro_rules! read_le {
         #[total]
         pub fn $name(bytes: &[u8], at: usize) -> $kind
             requires { at + $size ≤ length bytes.now }
-            ensures { specs.Word bytes.now at $size result }
+            ensures field { specs.Word bytes.now at $size result }
+            ensures value { result ≡ specs.word bytes.now at $size }
         {
             let mut buffer = [0u8; $size];
             buffer.copy_from_slice(&bytes[at..at + $size]);
@@ -95,7 +96,18 @@ struct Record {
 
 #[total]
 fn decode(head: &[u8; RECORD], at: usize) -> Option<Record>
-    ensures {
+    ensures inverse {
+        elim result [
+            Some h ↦ specs.Admits head.now at
+                × (h.cell ≡ specs.word head.now 4 4)
+                × (h.deadline ≡ specs.word head.now 8 8)
+                × (h.k ≡ specs.word head.now 16 2)
+                × (h.v ≡ specs.word head.now 18 2)
+                × (h.checksum ≡ specs.word head.now 20 4)
+          | None ↦ (specs.Admits head.now at → ⊥)
+        ]
+    }
+    ensures bytes {
         elim result [
             Some h ↦ specs.Word head.now 0 4 at
                 × specs.Word head.now 4 4 h.cell
@@ -184,8 +196,12 @@ impl Journal {
     pub fn stage(&mut self, b: usize, i: usize, key: &[u8], value: &[u8], deadline: u64) -> bool
         requires address {
             ((b < 4096) × (i < 16)) ⊎
-            ((b ≡ 4096) × (i ≡ 0) × (length key.now ≡ 0) × (length value.now ≡ 0)
+            ((b ≡ 4096) × (i ≡ 0) × (key.now ≡ []) × (value.now ≡ [])
                 × (0 < deadline) × (deadline ≤ 9223372036854775807))
+        }
+        requires representable {
+            ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615))
+            × (deadline ≡ 0 → length value.now ≡ 0)
         }
         ensures clock { self.new.floor ≡ self.old.floor }
         ensures offset { self.new.synced ≡ self.old.synced }
@@ -217,6 +233,11 @@ impl Journal {
             } in
             let at = self.old.synced + length self.old.pending in
             self.new.pending ≡ self.old.pending ++ specs.encoded at change
+        }
+        ensures legal {
+            result ≡ true →
+            specs.Legal (self.old.synced + length self.old.pending)
+              record { cell = b * 16 + i; key = key.now; value = value.now; deadline = deadline }
         }
     {
         let at = self.pending.len();
@@ -313,6 +334,9 @@ impl Journal {
             for i in 0..bucket.len() {
                 if b >= BUCKETS || i >= WAYS { return Err(invalid()); }
                 let e = &bucket[i];
+                if e.deadline == 0 || (e.deadline > i64::MAX as u64 && e.deadline != u64::MAX) {
+                    return Err(invalid());
+                }
                 if !self.stage(b, i, &e.key, &e.value, e.deadline) { return Err(invalid()); }
             }
             if self.pending.len() >= 65536 { self.drain_to(&mut next)?; }

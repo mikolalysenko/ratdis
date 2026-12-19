@@ -32,7 +32,14 @@ fn encode(end: usize) -> [u8; SIZE]
 
 #[total]
 fn decode(data: &[u8; SIZE], length: usize) -> Option<usize>
-    ensures {
+    ensures decision {
+        let end = specs.word data.now 8 4 in
+        result ≡ cond (leb 16 end && leb end length && leb length 1073741824
+            && eqb (specs.word data.now 0 8) 3544385976669652050
+            && eqb (specs.word data.now 12 4) (specs.checksum (take 12 data.now)))
+            (Some end) None
+    }
+    ensures bytes {
         elim result [
             Some end ↦ (16 ≤ end) × (end ≤ length) × (length ≤ 1073741824)
                 × (take 8 data.now ≡ [ 82, 68, 69, 78, 68, 48, 48, 49 ])

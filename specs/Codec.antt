@@ -1,0 +1,234 @@
+-- The same inverse relation is used by the pure reader and the log model.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌≤◌, ◌<◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.ratdis.specs.Recovery use Mutation, encoded, sealed, width, fields, seal_form, size, complete, fold, exact
+from Rattle.ratdis.specs.Hash use crc32c
+from native.List use length, drop, take, length-append, take-length, take-append_of_le, drop_left,
+    take-take, drop-take, length-take, take-append, take_of_length-le, take-nil
+from std.Logic use ◌⊎◌, inl, inr
+from RattleGenerated.Prelude use ⊤
+from native.Bool use leb, ltb, eqb
+from std.Bool use cond, true, false, Bool, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌, ◌∙◌, sym, ap
+
+abbrev pub word : List ℕ → (start count : ℕ) → ℕ
+word bytes start count = of_little_endian (drop start (take (start + count) bytes))
+
+abbrev pub checksum : List ℕ → ℕ
+checksum bytes = crc32c bytes % 4294967296
+
+-- Includes the reserved clock record. An ordinary record can delete only
+-- with zero value length. The body is checked separately after the header.
+abbrev pub admissible : (cell deadline k v sum : ℕ) → Type 0
+admissible cell deadline k v sum =
+    ((cell < 65536) ⊎ ((cell ≡ 65536) × (k ≡ 0) × (v ≡ 0)
+        × (0 < deadline) × (deadline ≤ 9223372036854775807) × (sum ≡ 0)))
+    × ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615))
+    × (deadline ≡ 0 → v ≡ 0)
+
+abbrev pub Admits : List ℕ → ℕ → Type 0
+Admits head offset =
+    (length head ≡ 28)
+    × (word head 0 4 ≡ offset) × (word head 24 4 ≡ checksum (take 24 head))
+    × admissible (word head 4 4) (word head 8 8) (word head 16 2) (word head 18 2) (word head 20 4)
+
+abbrev pub Legal : ℕ → Mutation → Type 0
+Legal offset r =
+    (16 ≤ offset) × (offset + width r ≤ 1073741824)
+    × (length r.key ≤ 512) × (length r.value ≤ 4096)
+    × admissible r.cell r.deadline (length r.key) (length r.value) (checksum (r.key ++ r.value))
+
+pub short : (x : ℕ) → x < 65536 → of_little_endian (little_endian 2 x) ≡ x
+short x bound = omega
+
+pub unsigned : (x : ℕ) → of_little_endian (little_endian 4 x) ≡ x % 4294967296
+unsigned x = omega
+
+pub long : (x : ℕ) → x < 18446744073709551616 → of_little_endian (little_endian 8 x) ≡ x
+long x bound = omega
+
+abbrev pub Describes : List ℕ → ℕ → Mutation → Type 0
+Describes head offset r =
+    Admits head offset
+    × (word head 4 4 ≡ r.cell) × (word head 8 8 ≡ r.deadline)
+    × (word head 16 2 ≡ length r.key) × (word head 18 2 ≡ length r.value)
+    × (word head 20 4 ≡ checksum (r.key ++ r.value))
+
+pub exact_width : (offset : ℕ) (r : Mutation) → length (encoded offset r) ≡ width r
+unfolding sealed
+exact_width offset r = omega only (length-append r.key r.value)
+
+pub header : (offset : ℕ) (r : Mutation) → Legal offset r →
+    Describes (take 28 (encoded offset r)) offset r
+unfolding sealed
+header offset r legal =
+    let payload = r.key ++ r.value in
+    let first = fields offset r ++ little_endian 4 (crc32c payload) in
+    let k = short (length r.key) (omega only legal) in
+    let v = short (length r.value) (omega only legal) in
+    let t = long r.deadline (grind only legal) in
+    grind only (legal, k, v, t, unsigned offset, unsigned r.cell,
+        unsigned (crc32c payload), unsigned (crc32c first))
+
+pub payload : (offset : ℕ) (r : Mutation) →
+    drop 28 (encoded offset r) ≡ r.key ++ r.value
+unfolding sealed
+payload offset r = refl
+
+pub first_part : (xs ys : List ℕ) → take (length xs) (xs ++ ys) ≡ xs
+first_part xs ys =
+    take-append_of_le (length xs) xs ys (omega) ∙ take-length xs
+
+abbrev pub declared : List ℕ → ℕ
+declared bytes = 28 + word (take 28 bytes) 16 2 + word (take 28 bytes) 18 2
+
+abbrev pub contents : List ℕ → List ℕ
+contents bytes = drop 28 (take (declared bytes) bytes)
+
+abbrev pub extract : List ℕ → Mutation
+extract bytes =
+    let head = take 28 bytes in
+    let k = word head 16 2 in
+    record {
+      cell = word head 4 4;
+      key = take k (contents bytes);
+      value = drop k (contents bytes);
+      deadline = word head 8 8;
+    }
+
+abbrev pub Reads : ℕ → List ℕ → Mutation → List ℕ → Type 0
+Reads offset bytes r tail =
+    Admits (take 28 bytes) offset
+    × (declared bytes ≡ width r)
+    × (word (take 28 bytes) 20 4 ≡ checksum (contents bytes))
+    × (extract bytes ≡ r) × (drop (declared bytes) bytes ≡ tail)
+
+pub extent : (offset : ℕ) (r : Mutation) (tail : List ℕ) → Legal offset r →
+    Describes (take 28 (encoded offset r ++ tail)) offset r
+extent offset r tail legal =
+    let same = take-append_of_le 28 (encoded offset r) tail (omega only (exact_width offset r)) in
+    grind only (header offset r legal, same)
+
+pub roundtrip : (offset : ℕ) (r : Mutation) (tail : List ℕ) → Legal offset r →
+    Reads offset (encoded offset r ++ tail) r tail
+roundtrip offset r tail legal =
+    let bytes = encoded offset r ++ tail in
+    let h = extent offset r tail legal in
+    let bound : declared bytes ≡ length (encoded offset r) = omega only (h, exact_width offset r) in
+    let body : contents bytes ≡ r.key ++ r.value =
+        grind only (bound, first_part (encoded offset r) tail, payload offset r) in
+    grind only (h, bound, body, drop_left r.key r.value, first_part r.key r.value,
+        drop_left (encoded offset r) tail, exact_width offset r)
+
+-- Prefix-free decoding needs no assumption about collisions of CRC32C.
+pub unique : (offset : ℕ) (x y : Mutation) (xs ys : List ℕ) →
+    Legal offset x → Legal offset y → encoded offset x ++ xs ≡ encoded offset y ++ ys →
+    (x ≡ y) × (xs ≡ ys)
+unique offset x y xs ys a b same =
+    grind only (same, roundtrip offset x xs a, roundtrip offset y ys b)
+
+-- Model the byte reader, including rejected fields and both checksums.
+-- No assumption about parsing the stream appears in the input condition.
+abbrev pub acceptable : List ℕ → ℕ → Bool
+acceptable head offset =
+    let c = word head 4 4 in
+    let t = word head 8 8 in
+    let k = word head 16 2 in
+    let v = word head 18 2 in
+    eqb (length head) 28 && eqb (word head 0 4) offset
+    && eqb (word head 24 4) (checksum (take 24 head))
+    && (ltb c 65536 || (eqb c 65536 && eqb k 0 && eqb v 0 && ltb 0 t
+        && leb t 9223372036854775807 && eqb (word head 20 4) 0))
+    && (leb t 9223372036854775807 || eqb t 18446744073709551615)
+    && (ltb 0 t || eqb v 0)
+
+pub yes : (head : List ℕ) (offset : ℕ) → Admits head offset → acceptable head offset ≡ true
+yes head offset ok = grind
+
+pub only : (head : List ℕ) (offset : ℕ) → acceptable head offset ≡ true → Admits head offset
+only head offset ok =
+    let c = word head 4 4 in
+    let t = word head 8 8 in
+    let k = word head 16 2 in
+    let v = word head 18 2 in
+    let split : (c < 65536) ⊎ (65536 ≤ c) = omega in
+    let guard : (ltb c 65536 || (eqb c 65536 && eqb k 0 && eqb v 0 && ltb 0 t
+        && leb t 9223372036854775807 && eqb (word head 20 4) 0)) ≡ true = grind only ok in
+    (grind, grind, grind,
+        (elim split [
+            inl cell ↦ inl cell
+          | inr large ↦ inr (grind only (guard, large), grind only (guard, large),
+                grind only (guard, large), grind only (guard, large),
+                grind only (guard, large), grind only (guard, large))
+        ], grind, λ clear. grind))
+
+abbrev pub passes : ℕ → List ℕ → Bool
+passes offset bytes =
+    let head = take 28 bytes in
+    acceptable head offset && leb (word head 16 2) 512 && leb (word head 18 2) 4096
+    && leb 16 offset && leb (offset + declared bytes) 1073741824
+    && leb (declared bytes) (length bytes)
+    && eqb (word head 20 4) (checksum (contents bytes))
+
+abbrev pub decode : (fuel offset : ℕ) → List ℕ → List Mutation
+decode zero _ _ = []
+decode (suc fuel) offset bytes =
+    cond (passes offset bytes)
+        (extract bytes ∷ decode fuel (offset + declared bytes) (drop (declared bytes) bytes)) []
+
+abbrev pub stream : ℕ → List Mutation → List ℕ
+stream _ [] = []
+stream offset (r ∷ rs) = encoded offset r ++ stream (offset + width r) rs
+
+abbrev pub Valid : ℕ → List Mutation → Type 0
+Valid _ [] = ⊤
+Valid offset (r ∷ rs) = Legal offset r × Valid (offset + width r) rs
+
+pub stream_length : (offset : ℕ) (rs : List Mutation) → length (stream offset rs) ≡ size rs
+stream_length _ [] = refl
+stream_length offset (r ∷ rs) =
+    omega only (exact_width offset r, stream_length (offset + width r) rs,
+        length-append (encoded offset r) (stream (offset + width r) rs))
+
+pub enough : (offset : ℕ) (r : Mutation) (tail : List ℕ) → Legal offset r →
+    passes offset (encoded offset r ++ tail) ≡ true
+enough offset r tail legal =
+    let bytes = encoded offset r ++ tail in
+    let h = extent offset r tail legal in
+    let reads = roundtrip offset r tail legal in
+    grind only (yes (take 28 bytes) offset h.0, h, reads, legal,
+        length-append (encoded offset r) tail, exact_width offset r)
+
+pub short_tail : (offset : ℕ) (r : Mutation) (tail : List ℕ) (n : ℕ) →
+    Legal offset r → n < width r → passes offset (take n (encoded offset r ++ tail)) ≡ false
+short_tail offset r tail n legal cut =
+    let bytes = encoded offset r ++ tail in
+    grind only (cut, roundtrip offset r tail legal, take-take 28 n bytes, length-take n bytes)
+
+pub cut_stream : (offset : ℕ) (rs : List Mutation) (n fuel : ℕ) →
+    Valid offset rs → length rs ≤ fuel →
+    decode fuel offset (take n (stream offset rs)) ≡ complete rs n
+cut_stream _ [] n zero _ _ = refl
+cut_stream offset [] n (suc fuel) _ _ = grind only (length-take n [])
+cut_stream _ (_ ∷ _) _ zero _ bound = absurd (omega only bound)
+cut_stream offset (r ∷ rs) n (suc fuel) valid bound =
+    let next = offset + width r in
+    let tail = stream next rs in
+    let bytes = encoded offset r ++ tail in
+    let induction = cut_stream next rs (n - width r) fuel valid.1 (omega only bound) in
+    let fits : width r ≤ n → take n bytes ≡ encoded offset r ++ take (n - width r) tail =
+        λ ok. grind only (exact_width offset r, take-append n (encoded offset r) tail,
+            take_of_length-le (encoded offset r) {i = n} (omega only (ok, exact_width offset r))) in
+    grind only (induction, fits, short_tail offset r tail n valid.0,
+        enough offset r (take (n - width r) tail) valid.0, roundtrip offset r (take (n - width r) tail) valid.0)
+
+-- An arbitrary uncommitted suffix, including complete-looking garbage, is
+-- outside the durable end. Replay is exactly the fold of committed changes.
+pub recover : {S : Type 0} → (step : S → Mutation → S) (initial : S)
+    (rs : List Mutation) (suffix : List ℕ) (fuel : ℕ) →
+    Valid 16 rs → length rs ≤ fuel →
+    fold step initial (decode fuel 16 (take (size rs) (stream 16 rs ++ suffix))) ≡ fold step initial rs
+recover step initial rs suffix fuel legal bound =
+    grind only (stream_length 16 rs, first_part (stream 16 rs) suffix, take-length (stream 16 rs),
+        cut_stream 16 rs (size rs) fuel legal bound, exact rs)
