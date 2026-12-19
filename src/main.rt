@@ -25,6 +25,7 @@ mod quorum;
 mod rebuild;
 mod replicate;
 mod replication;
+mod reshape;
 mod resp;
 mod promote;
 mod resume;
@@ -47,6 +48,8 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
        ratdis --new-group OWNER COUNT DIR0 DIR1 DIR2
        ratdis --rebuild-group GROUP OWNER COUNT I SRC_I J SRC_J DIR0 DIR1 DIR2
        ratdis --split SOURCE OWNER COUNT CHILD0 CHILD1 [CHILD...]
+       ratdis --reshape-check OLD NEW CHILD SOURCE0 [SOURCE1]
+       ratdis --reshape OLD NEW CHILD SOURCE0 [SOURCE1] DEST
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
@@ -239,6 +242,14 @@ fn run() -> io::Result<()> {
                 args.push(arg);
             }
             return split::run(&args);
+        }
+        if first == "--reshape-check" || first == "--reshape" {
+            let mut args = Vec::new();
+            for arg in flags {
+                if args.len() == 7 { return Err(io::ErrorKind::InvalidInput.into()); }
+                args.push(arg);
+            }
+            return reshape::run(first == "--reshape-check", &args);
         }
         if first == "--new-group" || first == "--rebuild-group" {
             let mut args = Vec::new();

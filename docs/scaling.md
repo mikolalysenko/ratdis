@@ -187,6 +187,39 @@ source rows and incurs its own file and directory syncs. In a
 65,536 entries filled every source bucket. The new owners served all
 those entries. They also accepted all 196,608 previously refused keys.
 
+### Offline N → M expansion (`--reshape`)
+
+For a nonintegral offline expansion from `OLD` to `NEW` owners
+(`1 <= OLD < NEW <= 16384`, `CHILD < NEW`), each destination intersects
+either one old owner or two adjacent old owners (`cluster::bounds` plus
+`Partition.two_sources`).
+
+```text
+ratdis --reshape-check OLD NEW CHILD SOURCE0 [SOURCE1]
+ratdis --reshape OLD NEW CHILD SOURCE0 [SOURCE1] DEST
+```
+
+Both commands lock clean, tagged standalone sources read-only, refuse
+aliases, staging files, failure markers, voter/quorum directories, and
+uncommitted tails, and pick a common cut clock at least the maximum of
+the sources' clock floors and the sampled wall clock. Live entries from
+each source routed to `CHILD` are projected into a fresh table and
+checked against the 16-way bucket cap. `--reshape-check` reports live
+key count and maximum bucket occupancy without writing anything, and
+exits non-zero if any joined bucket exceeds 16 entries. `--reshape`
+refuses cleanly before creating or publishing any file in `DEST` on
+overflow, and otherwise installs via `Journal::child` (`RENAME_NOREPLACE`)
+and verifies by readback and ordinary read-only reopen.
+
+The [reshape proof](../specs/Reshape.antt) covers `sources` (exact 1 or 2
+adjacent parents), `Piece` preservation, disjointness of keys projected
+from distinct old owners, `Sound`/`Unique`/`Placed`/`Selected` of joined
+buckets within the 16-way cap, and future `Visible` equivalence at any
+time at or after the common cut. This is strictly an offline expansion
+procedure, not live rebalancing: traffic must remain fenced while
+expanding, the 16,384 Redis hash-slot ceiling still limits independent
+owners, and hot keys still serialize.
+
 ### Space for an offline split
 
 Let W be the byte length of a clean, replayable standalone journal,

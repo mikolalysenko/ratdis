@@ -45,6 +45,7 @@ from Rattle.ratdis.crate.given use split-lock-given
 from Rattle.ratdis.crate.given use split-row_ids-given, split-assign-given, split-select-given,
     split-project-given, split-same_row-given, split-same-given
 from Rattle.ratdis.specs.Split use Routes, Planned, pick, Projected, EqualRows, EqualTables
+from Rattle.ratdis.crate.given use reshape-join_row-given, reshape-combine-given, reshape-measure-given
 
 
 abbrev pub delivery-send-io {𝓁} : delivery-send-io-given {𝓁, _}
@@ -568,3 +569,38 @@ split-same = record {
 abbrev pub split-lock {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     (generics : _) → split-lock-given {𝓁, _} generics
 split-lock generics = record { loop-i = λ now. 1 ≤ now.i; }
+
+abbrev pub reshape-join_row {𝓁} : reshape-join_row-given {𝓁, _}
+reshape-join_row = record {
+  loop-i = λ now.
+    (now.i ≤ length now.left.now)
+    × (now.out ≡ take now.i now.left.now);
+  loop-i-measure = λ now. 16 - now.i;
+  loop-j = λ now.
+    (now.j ≤ length now.right.now)
+    × (now.out ≡ now.left.now ++ take now.j now.right.now);
+  loop-j-measure = λ now. 16 - now.j;
+}
+
+abbrev pub reshape-combine {𝓁} : reshape-combine-given {𝓁, _}
+reshape-combine = record {
+  loop-b = λ now.
+    (now.b ≤ 4096) × (length now.buckets ≡ now.b)
+    × ((i : ℕ) (xs ys : List cache-Entry) → i < now.b →
+        get_elem? now.left.now.buckets i ≡ Some xs →
+        get_elem? now.right.now.buckets i ≡ Some ys →
+        (length xs + length ys ≤ 16) × (get_elem? now.buckets i ≡ Some (xs ++ ys)));
+  loop-b-measure = λ now. 4096 - now.b;
+}
+
+abbrev pub reshape-measure {𝓁} : reshape-measure-given {𝓁, _}
+reshape-measure = record {
+  loop-b = λ now.
+    (now.b ≤ 4096)
+    × (now.total ≤ 32 * now.b)
+    × (now.peak ≤ 32)
+    × (now.overflows ≤ now.b)
+    × (now.overflows ≡ 0 → now.peak ≤ 16)
+    × (0 < now.overflows → (16 < now.peak) × (now.first < 4096));
+  loop-b-measure = λ now. 4096 - now.b;
+}

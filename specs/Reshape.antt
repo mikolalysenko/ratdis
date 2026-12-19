@@ -1,0 +1,331 @@
+-- Any destination of an offline expansion intersects exactly the old
+-- owners of its first and last slot. A crossing joins two adjacent inputs.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use split-Plan
+from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.specs.Store use Sound, Placed, Cell
+from Rattle.ratdis.specs.Map use Unique
+from Rattle.ratdis.specs.Transition use Table
+from Rattle.ratdis.specs.Projection use Selected, Visible
+from Rattle.ratdis.specs.Routing use Target, unique
+from Rattle.ratdis.specs.Partition use valid, covers, edge, balanced, interval, two_sources
+from Rattle.ratdis.specs.Split use Planned, Projected, both, sound, selected, routed_answers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_back
+from RattleGenerated.Prelude use Some
+from native.Nat use mul-le-mul_right
+from native.List use length, get_elem?, get_or, get_elem?-eq-get_or, length-append
+from std.Bool use true
+from std.List use List, [], ◌++◌
+from std.Logic use ◌↔◌, ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌
+
+abbrev pub Parents : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Parents n m child a b =
+    (valid n ≡ true) × (valid m ≡ true) × (n < m) × (child < m)
+    × (a < n) × (b < n)
+    × covers n a (edge m child) × covers n b (edge m (child + 1) - 1)
+
+ordered : (n a b x y : ℕ) → x ≤ y → covers n a x → covers n b y → a ≤ b
+ordered n a b x y le left right = omega only (left, right, mul-le-mul_right n le)
+
+abbrev pub Intersects : ℕ → ℕ → ℕ → ℕ → Type 0
+Intersects n m child i = (s : ℕ) × (s < 16384) × covers n i s × covers m child s
+
+pub sources : (n m child a b : ℕ) → Parents n m child a b →
+    (a ≤ b) × (b ≤ a + 1) × ((i : ℕ) → Intersects n m child i ↔ ((i ≡ a) ⊎ (i ≡ b)))
+sources n m child a b p =
+    let lo = edge m child in
+    let hi = edge m (child + 1) - 1 in
+    let range = balanced m child p.1 p.3 in
+    let positive : 0 < m = grind only p.1 in
+    let left = (interval m child lo positive).0 (omega, range.0) in
+    let right = (interval m child hi positive).0 (omega only range.0, omega only range.0) in
+    let near = (two_sources n m a b child lo hi (omega only p.2) p.6 p.7 left right).1 in
+    (ordered n a b lo hi (omega only range.0) p.6 p.7, near, λ i.
+        (λ hit.
+            let here = (interval m child hit.0 positive).1 hit.3 in
+            let low = ordered n a i lo hit.0 here.0 p.6 hit.2 in
+            let high = ordered n i b hit.0 hi (omega only here.1) hit.2 p.7 in
+            grind only (near, low, high),
+         λ which. elim which [
+            inl first ↦ (lo, omega only (range.0, range.1), grind only (p.6, first), left)
+          | inr last ↦ (hi, omega only (range.1, range.0), grind only (p.7, last), right)
+         ]))
+
+abbrev pub Owned : ℕ → ℕ → ℕ → ℕ → Table → Type 0
+Owned n m src child t =
+    (bk i : ℕ) (e : cache-Entry) → Cell t bk i e →
+        (s : ℕ) × Target n e.key s src × Target m e.key s child
+
+abbrev pub OwnedBoth : ℕ → ℕ → ℕ → ℕ → ℕ → Table → Type 0
+OwnedBoth n m a b child t =
+    (bk i : ℕ) (e : cache-Entry) → Cell t bk i e →
+        (s : ℕ) × Target m e.key s child × (Target n e.key s a ⊎ Target n e.key s b)
+
+-- Each cell retains the same key, value and absolute deadline. The slot
+-- witnesses both its source and its destination.
+abbrev pub Piece : split-Plan → ℕ → Table → Table → Type 0
+Piece p child old image =
+    (length image ≡ length old) × Sound image × Selected image p.at
+    × Owned p.input p.count p.index child image
+    × ((b future s : ℕ) (e : cache-Entry) → p.at ≤ future → Target p.count e.key s child →
+        Visible old b future e ↔ Visible image b future e)
+
+pub piece : (p : split-Plan) (child : ℕ) (old image : Table) (ids : List (List ℕ)) →
+    valid p.count ≡ true → child < p.count → Sound old →
+    length ids ≡ length old → Planned p old ids →
+    length image ≡ length old → Projected old ids child image → Piece p child old image
+piece p child old image ids good index initial count planned size projected =
+    let bound : child < 16384 = grind only (good, index) in
+    (size, sound old ids child image size projected initial,
+        selected p old ids child image bound count planned size projected,
+        λ b i e cell. (both p old ids child image b i e bound count planned size projected cell).2,
+        λ b future s e later target.
+            routed_answers p old ids child image b future s e good count planned size projected later target)
+
+-- Keys projected from two distinct old owners can never collide.
+pub disjoint_keys : (n m a b child : ℕ) (left right : Table)
+    (b0 i0 b1 i1 : ℕ) (e0 e1 : cache-Entry) →
+    valid n ≡ true → a ≢ b → Owned n m a child left → Owned n m b child right →
+    Cell left b0 i0 e0 → Cell right b1 i1 e1 → e0.key ≢ e1.key
+disjoint_keys n m a b child left right b0 i0 b1 i1 e0 e1 good distinct own0 own1 c0 c1 same =
+    let w0 = own0 b0 i0 e0 c0 in
+    let w1 = own1 b1 i1 e1 c1 in
+    let t1 : Target n e0.key w1.0 b = grind only (same, w1.1) in
+    let eq = (unique n e0.key w0.0 w1.0 a b good w0.1 t1).1 in
+    distinct eq
+
+pub append_placed : (xs ys : List cache-Entry) (b : ℕ) →
+    Placed xs b → Placed ys b → Placed (xs ++ ys) b
+append_placed xs ys b px py i e found =
+    let cases : (i < length xs) ⊎ (length xs ≤ i) = grind in
+    elim cases [
+        inl left ↦ px i e (grind only (found, at_front xs ys i left))
+      | inr right ↦ py (i - length xs) e (grind only (found, at_back xs ys i (i - length xs) (omega only right)))
+    ]
+
+pub append_unique : (xs ys : List cache-Entry) →
+    Unique xs 0 → Unique ys 0 →
+    ((i j : ℕ) (x y : cache-Entry) →
+        get_elem? xs i ≡ Some x → get_elem? ys j ≡ Some y → x.key ≢ y.key) →
+    Unique (xs ++ ys) 0
+append_unique xs ys ux uy sep i j x y at_i at_j lx ly same =
+    let ci : (i < length xs) ⊎ (length xs ≤ i) = grind in
+    let cj : (j < length xs) ⊎ (length xs ≤ j) = grind in
+    elim ci [
+        inl li ↦
+            let xi : get_elem? xs i ≡ Some x = grind only (at_i, at_front xs ys i li) in
+            elim cj [
+                inl lj ↦
+                    let yj : get_elem? xs j ≡ Some y = grind only (at_j, at_front xs ys j lj) in
+                    ux i j x y xi yj lx ly same
+              | inr rj ↦
+                    let yj : get_elem? ys (j - length xs) ≡ Some y = grind only (at_j, at_back xs ys j (j - length xs) (omega only rj)) in
+                    absurd (sep i (j - length xs) x y xi yj same)
+            ]
+      | inr ri ↦
+            let xi : get_elem? ys (i - length xs) ≡ Some x = grind only (at_i, at_back xs ys i (i - length xs) (omega only ri)) in
+            elim cj [
+                inl lj ↦
+                    let yj : get_elem? xs j ≡ Some y = grind only (at_j, at_front xs ys j lj) in
+                    absurd (sep j (i - length xs) y x yj xi (grind only same))
+              | inr rj ↦
+                    let yj : get_elem? ys (j - length xs) ≡ Some y = grind only (at_j, at_back xs ys j (j - length xs) (omega only rj)) in
+                    omega only (ri, rj, uy (i - length xs) (j - length xs) x y xi yj lx ly same)
+            ]
+    ]
+
+abbrev pub Fits : Table → Table → Type 0
+Fits left right =
+    (b : ℕ) (xs ys : List cache-Entry) →
+    get_elem? left b ≡ Some xs → get_elem? right b ≡ Some ys →
+    length xs + length ys ≤ 16
+
+abbrev pub Overflows : Table → Table → Type 0
+Overflows left right =
+    (b : ℕ) × (xs : List cache-Entry) × (ys : List cache-Entry)
+    × (get_elem? left b ≡ Some xs) × (get_elem? right b ≡ Some ys)
+    × (16 < length xs + length ys)
+
+abbrev pub Joined : Table → Table → Table → Type 0
+Joined left right out =
+    (length out ≡ length left) × (length right ≡ length left)
+    × ((b : ℕ) (xs ys : List cache-Entry) →
+        get_elem? left b ≡ Some xs → get_elem? right b ≡ Some ys →
+        get_elem? out b ≡ Some (xs ++ ys))
+
+pub join_sound : (n m a b child : ℕ) (left right out : Table) →
+    valid n ≡ true → a ≢ b →
+    Sound left → Sound right →
+    Owned n m a child left → Owned n m b child right →
+    Joined left right out → Fits left right → Sound out
+join_sound n m a b child left right out good distinct sl sr own0 own1 joined fits bk es found =
+    let inside = at_bound out bk found in
+    let bound_l : bk < length left = omega only (inside, joined.0) in
+    let bound_r : bk < length right = omega only (bound_l, joined.1) in
+    let xs = get_or left bk [] in
+    let ys = get_or right bk [] in
+    let hl = get_elem?-eq-get_or left [] bound_l in
+    let hr = get_elem?-eq-get_or right [] bound_r in
+    let exact : es ≡ xs ++ ys = grind only (found, joined.2 bk xs ys hl hr) in
+    let ok_l = sl bk xs hl in
+    let ok_r = sr bk ys hr in
+    let sep : (i j : ℕ) (x y : cache-Entry) →
+        get_elem? xs i ≡ Some x → get_elem? ys j ≡ Some y → x.key ≢ y.key =
+        λ i j x y hx hy. disjoint_keys n m a b child left right bk i bk j x y
+            good distinct own0 own1 (xs, hl, hx) (ys, hr, hy) in
+    (grind only (exact, length-append xs ys, fits bk xs ys hl hr),
+     grind only (exact, append_unique xs ys ok_l.1 ok_r.1 sep),
+     grind only (exact, append_placed xs ys bk ok_l.2 ok_r.2))
+
+pub join_selected : (left right out : Table) (at : ℕ) →
+    Selected left at → Selected right at → Joined left right out → Selected out at
+join_selected left right out at sl sr joined bk i e cell =
+    let inside = at_bound out bk cell.1 in
+    let bound_l : bk < length left = omega only (inside, joined.0) in
+    let bound_r : bk < length right = omega only (bound_l, joined.1) in
+    let xs = get_or left bk [] in
+    let ys = get_or right bk [] in
+    let hl = get_elem?-eq-get_or left [] bound_l in
+    let hr = get_elem?-eq-get_or right [] bound_r in
+    let exact : cell.0 ≡ xs ++ ys = grind only (cell.1, joined.2 bk xs ys hl hr) in
+    let at_e : get_elem? (xs ++ ys) i ≡ Some e = grind only (exact, cell.2) in
+    let cases : (i < length xs) ⊎ (length xs ≤ i) = grind in
+    elim cases [
+        inl l ↦ sl bk i e (xs, hl, grind only (at_e, at_front xs ys i l))
+      | inr r ↦ sr bk (i - length xs) e (ys, hr, grind only (at_e, at_back xs ys i (i - length xs) (omega only r)))
+    ]
+
+pub join_owned : (n m a b child : ℕ) (left right out : Table) →
+    Owned n m a child left → Owned n m b child right → Joined left right out →
+    OwnedBoth n m a b child out
+join_owned n m a b child left right out own0 own1 joined bk i e cell =
+    let inside = at_bound out bk cell.1 in
+    let bound_l : bk < length left = omega only (inside, joined.0) in
+    let bound_r : bk < length right = omega only (bound_l, joined.1) in
+    let xs = get_or left bk [] in
+    let ys = get_or right bk [] in
+    let hl = get_elem?-eq-get_or left [] bound_l in
+    let hr = get_elem?-eq-get_or right [] bound_r in
+    let exact : cell.0 ≡ xs ++ ys = grind only (cell.1, joined.2 bk xs ys hl hr) in
+    let at_e : get_elem? (xs ++ ys) i ≡ Some e = grind only (exact, cell.2) in
+    let cases : (i < length xs) ⊎ (length xs ≤ i) = grind in
+    elim cases [
+        inl l ↦
+            let w = own0 bk i e (xs, hl, grind only (at_e, at_front xs ys i l)) in
+            (w.0, w.2, inl w.1)
+      | inr r ↦
+            let w = own1 bk (i - length xs) e (ys, hr, grind only (at_e, at_back xs ys i (i - length xs) (omega only r))) in
+            (w.0, w.2, inr w.1)
+    ]
+
+-- Visibility of a key owned by `left` (owner `a`) is unaffected by appending `right` (owner `b`).
+pub visible_left : (n m a b child : ℕ) (left right out : Table)
+    (bk future s : ℕ) (e : cache-Entry) →
+    valid n ≡ true → a ≢ b → Owned n m b child right → Joined left right out →
+    Target n e.key s a → Visible left bk future e ↔ Visible out bk future e
+visible_left n m a b child left right out bk future s e good distinct own1 joined target =
+    let fwd : Visible left bk future e → Visible out bk future e = λ v.
+        let bl = at_bound left bk v.1.1 in
+        let br : bk < length right = omega only (bl, joined.1) in
+        let ys = get_or right bk [] in
+        let hr = get_elem?-eq-get_or right [] br in
+        let ho = joined.2 bk v.1.0 ys v.1.1 hr in
+        let inside = at_bound v.1.0 v.0 v.1.2 in
+        (v.0, (v.1.0 ++ ys, ho, grind only (v.1.2, at_front v.1.0 ys v.0 inside)), v.2) in
+    let bwd : Visible out bk future e → Visible left bk future e = λ v.
+        let bl : bk < length left = omega only (at_bound out bk v.1.1, joined.0) in
+        let br : bk < length right = omega only (bl, joined.1) in
+        let xs = get_or left bk [] in
+        let ys = get_or right bk [] in
+        let hl = get_elem?-eq-get_or left [] bl in
+        let hr = get_elem?-eq-get_or right [] br in
+        let exact : v.1.0 ≡ xs ++ ys = grind only (v.1.1, joined.2 bk xs ys hl hr) in
+        let at_e : get_elem? (xs ++ ys) v.0 ≡ Some e = grind only (exact, v.1.2) in
+        let cases : (v.0 < length xs) ⊎ (length xs ≤ v.0) = grind in
+        elim cases [
+            inl l ↦ (v.0, (xs, hl, grind only (at_e, at_front xs ys v.0 l)), v.2)
+          | inr r ↦
+                let found_r : Cell right bk (v.0 - length xs) e =
+                    (ys, hr, grind only (at_e, at_back xs ys v.0 (v.0 - length xs) (omega only r))) in
+                let w = own1 bk (v.0 - length xs) e found_r in
+                let eq = (unique n e.key s w.0 a b good target w.1).1 in
+                absurd (distinct eq)
+        ] in
+    (fwd, bwd)
+
+pub visible_right : (n m a b child : ℕ) (left right out : Table)
+    (bk future s : ℕ) (e : cache-Entry) →
+    valid n ≡ true → a ≢ b → Owned n m a child left → Joined left right out →
+    Target n e.key s b → Visible right bk future e ↔ Visible out bk future e
+visible_right n m a b child left right out bk future s e good distinct own0 joined target =
+    let fwd : Visible right bk future e → Visible out bk future e = λ v.
+        let br = at_bound right bk v.1.1 in
+        let bl : bk < length left = omega only (br, joined.1) in
+        let xs = get_or left bk [] in
+        let hl = get_elem?-eq-get_or left [] bl in
+        let ho = joined.2 bk xs v.1.0 hl v.1.1 in
+        (length xs + v.0, (xs ++ v.1.0, ho, grind only (v.1.2, at_back xs v.1.0 (length xs + v.0) v.0 (omega))), v.2) in
+    let bwd : Visible out bk future e → Visible right bk future e = λ v.
+        let bl : bk < length left = omega only (at_bound out bk v.1.1, joined.0) in
+        let br : bk < length right = omega only (bl, joined.1) in
+        let xs = get_or left bk [] in
+        let ys = get_or right bk [] in
+        let hl = get_elem?-eq-get_or left [] bl in
+        let hr = get_elem?-eq-get_or right [] br in
+        let exact : v.1.0 ≡ xs ++ ys = grind only (v.1.1, joined.2 bk xs ys hl hr) in
+        let at_e : get_elem? (xs ++ ys) v.0 ≡ Some e = grind only (exact, v.1.2) in
+        let cases : (v.0 < length xs) ⊎ (length xs ≤ v.0) = grind in
+        elim cases [
+            inl l ↦
+                let found_l : Cell left bk v.0 e = (xs, hl, grind only (at_e, at_front xs ys v.0 l)) in
+                let w = own0 bk v.0 e found_l in
+                let eq = (unique n e.key s w.0 b a good target w.1).1 in
+                absurd (distinct (grind only eq))
+          | inr r ↦ (v.0 - length xs, (ys, hr, grind only (at_e, at_back xs ys v.0 (v.0 - length xs) (omega only r))), v.2)
+        ] in
+    (fwd, bwd)
+
+abbrev pub JoinedPiece : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Table → Table → Table → Type 0
+JoinedPiece n m a b child at old0 old1 out =
+    (length out ≡ length old0) × (length old1 ≡ length old0)
+    × Sound out × Selected out at × OwnedBoth n m a b child out
+    × ((src bk future s : ℕ) (e : cache-Entry) →
+        at ≤ future → Target n e.key s src → Target m e.key s child →
+        ((src ≡ a) × (Visible old0 bk future e ↔ Visible out bk future e))
+        ⊎ ((src ≡ b) × (Visible old1 bk future e ↔ Visible out bk future e)))
+
+-- End-to-end preservation theorem for merging two projected pieces from
+-- adjacent old owners a < b into child at common cut at.
+pub joined_piece : (n m a b child at : ℕ) (p0 p1 : split-Plan)
+    (old0 old1 left right out : Table) →
+    Parents n m child a b → a < b →
+    (p0.input ≡ n) × (p0.index ≡ a) × (p0.count ≡ m) × (p0.at ≡ at) →
+    (p1.input ≡ n) × (p1.index ≡ b) × (p1.count ≡ m) × (p1.at ≡ at) →
+    Piece p0 child old0 left → Piece p1 child old1 right →
+    Joined left right out → Fits left right →
+    JoinedPiece n m a b child at old0 old1 out
+joined_piece n m a b child at p0 p1 old0 old1 left right out parents lt eq0 eq1 pc0 pc1 joined fits =
+    let distinct : a ≢ b = omega only lt in
+    let own0 : Owned n m a child left = grind only (eq0, pc0.3) in
+    let own1 : Owned n m b child right = grind only (eq1, pc1.3) in
+    let srcs = (sources n m child a b parents).2 in
+    (grind only (joined.0, pc0.0),
+     grind only (joined.0, joined.1, pc0.0, pc1.0),
+     join_sound n m a b child left right out parents.0 distinct pc0.1 pc1.1 own0 own1 joined fits,
+     join_selected left right out at (grind only (eq0, pc0.2)) (grind only (eq1, pc1.2)) joined,
+     join_owned n m a b child left right out own0 own1 joined,
+     λ src bk future s e later t_old t_new.
+        let hit : Intersects n m child src = (s, t_old.0, t_old.2, t_new.2) in
+        elim ((srcs src).0 hit) [
+            inl is_a ↦
+                let ta : Target n e.key s a = grind only (is_a, t_old) in
+                let p_vis = pc0.4 bk future s e (grind only (eq0, later)) (grind only (eq0, t_new)) in
+                let j_vis = visible_left n m a b child left right out bk future s e parents.0 distinct own1 joined ta in
+                inl (is_a, (λ v. j_vis.0 (p_vis.0 v), λ v. p_vis.1 (j_vis.1 v)))
+          | inr is_b ↦
+                let tb : Target n e.key s b = grind only (is_b, t_old) in
+                let p_vis = pc1.4 bk future s e (grind only (eq1, later)) (grind only (eq1, t_new)) in
+                let j_vis = visible_right n m a b child left right out bk future s e parents.0 distinct own0 joined tb in
+                inr (is_b, (λ v. j_vis.0 (p_vis.0 v), λ v. p_vis.1 (j_vis.1 v)))
+        ])

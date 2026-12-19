@@ -145,7 +145,7 @@ from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
 from Rattle.ratdis.specs.Store use save_bound
 from Rattle.ratdis.crate.needs use command-impl-Store-execute-returns-clause-effect-goal
 from Rattle.std.contracts use string-String-read-Hidden
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌≢◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
 from Rattle.ratdis.crate.needs use kv-access-returns-clause-placement-goal
 from Rattle.ratdis.specs.Store use Suitable, Placed
@@ -214,6 +214,13 @@ from Rattle.ratdis.crate.needs use split-install-io-swap_with-always-goal, journ
 from Rattle.ratdis.specs.Split use bounds as split_bounds, belongs as split_belongs, choose, sound as split_sound, selected as split_selected,
     rows_equal, tables_equal
 from Rattle.ratdis.crate.needs use split-project-returns-clause-sound-goal, split-project-returns-clause-live-goal
+from Rattle.ratdis.specs.Partition use valid as valid_count
+from Rattle.ratdis.specs.Reshape use Parents as ReshapeParents, Fits as ReshapeFits, Joined as ReshapeJoined, Owned as ReshapeOwned,
+    sources as reshape_sources, piece as reshape_piece,
+    join_sound as reshape_join_sound, join_selected as reshape_join_selected, join_owned as reshape_join_owned
+from Rattle.ratdis.crate.needs use reshape-parents-returns-clause-valid-goal,
+    reshape-project_piece-returns-clause-piece-goal,
+    reshape-combine-returns-clause-outcome-goal
 
 pub beyond : (n : ℕ) (xs ys : List ℕ) → length xs ≤ n →
     drop n (xs ++ ys) ≡ drop (n - length xs) ys
@@ -1935,6 +1942,69 @@ pub ruleset split-route-default_tactic = (default_tactic, split_belongs)
 pub ruleset split-select-default_tactic = (default_tactic, choose, length-append)
 pub ruleset split-same_row-default_tactic = (default_tactic, rows_equal)
 pub ruleset split-same-default_tactic = (default_tactic, tables_equal)
+pub ruleset reshape-join_row-default_tactic = (default_tactic, length-take, length-append, take_next, take-length, append-nil, append_assoc)
+pub ruleset reshape-combine-default_tactic = (default_tactic)
+
+pub reshape-parents-returns-clause-valid {𝓁} : reshape-parents-returns-clause-valid-goal {𝓁}
+reshape-parents-returns-clause-valid known =
+    let a = known.args in
+    let b = known.bounds-lo in
+    let oa = known.owner-a in
+    let ob = known.owner-b in
+    let good_old : valid_count a.old ≡ true = grind only (known.if-old-eq0.is, known.if-old-gt16384.is) in
+    let good_new : valid_count a.new ≡ true = grind only (known.if-new-eq0.is, known.if-new-gt16384.is) in
+    let lo_lt : b.result.0 < 16384 = omega only b.ensures.matches in
+    let hi_lt : b.result.1 < 16384 = b.ensures.matches.1 in
+    let lo_eq : b.result.0 % 65536 ≡ b.result.0 = omega only lo_lt in
+    let hi_eq : b.result.1 % 65536 ≡ b.result.1 = omega only hi_lt in
+    let p : ReshapeParents a.old a.new a.child oa.result ob.result =
+        (good_old, good_new, known.if-old-new.is, known.if-child-new.is,
+         oa.ensures.bound (omega only known.if-old-eq0.is),
+         ob.ensures.bound (omega only known.if-old-eq0.is),
+         grind only (b.ensures.lo, lo_eq, oa.ensures.partition good_old (omega only (lo_eq, lo_lt))),
+         grind only (b.ensures.hi, hi_eq, ob.ensures.partition good_old (omega only (hi_eq, hi_lt)))) in
+    let s = reshape_sources a.old a.new a.child oa.result ob.result p in
+    (p, s.0, s.1, s.2)
+
+pub reshape-project_piece-returns-clause-piece {𝓁} : reshape-project_piece-returns-clause-piece-goal {𝓁}
+reshape-project_piece-returns-clause-piece known =
+    let a = known.args in
+    reshape_piece a.p.now a.child a.source.now.buckets known.project.result.buckets a.ids.now
+        known.requires.valid.0 known.requires.valid.1 known.requires.input.1
+        known.requires.routes.0 known.requires.routes.1
+        known.project.ensures.rows known.project.ensures.exact
+
+pub reshape-combine-returns-clause-outcome {𝓁} : reshape-combine-returns-clause-outcome-goal {𝓁}
+reshape-combine-returns-clause-outcome known =
+    let a = known.args in
+    let r = known.requires in
+    let inv = known.loop-b.invariant in
+    let out = known.from_buckets.result.buckets in
+    let b_eq : known.loop-b.b ≡ 4096 = omega only (inv.0, known.loop-b-test.is) in
+    let size : length out ≡ 4096 = grind only (known.from_buckets.ensures.value, inv.1, b_eq) in
+    let joined : ReshapeJoined a.left.now.buckets a.right.now.buckets out =
+        (grind only (size, r.left_piece.0),
+         grind only (r.left_piece.0, r.right_piece.0),
+         λ bk xs ys hl hr.
+             let inside : bk < known.loop-b.b = omega only (b_eq, r.left_piece.0, at_bound a.left.now.buckets bk hl) in
+             grind only (known.from_buckets.ensures.value, (inv.2 bk xs ys inside hl hr).1)) in
+    let fits : ReshapeFits a.left.now.buckets a.right.now.buckets =
+        λ bk xs ys hl hr.
+            let inside : bk < known.loop-b.b = omega only (b_eq, r.left_piece.0, at_bound a.left.now.buckets bk hl) in
+            (inv.2 bk xs ys inside hl hr).0 in
+    let distinct : a.p0.now.index ≢ a.p1.now.index = omega only r.valid.6 in
+    let own0 = r.left_piece.3 in
+    let own1 : ReshapeOwned a.p0.now.input a.p0.now.count a.p1.now.index a.child a.right.now.buckets =
+        grind only (r.valid.3, r.valid.4, r.right_piece.3) in
+    (size,
+     reshape_join_sound a.p0.now.input a.p0.now.count a.p0.now.index a.p1.now.index a.child
+         a.left.now.buckets a.right.now.buckets out r.valid.0 distinct
+         r.left_piece.1 r.right_piece.1 own0 own1 joined fits,
+     reshape_join_selected a.left.now.buckets a.right.now.buckets out a.p0.now.at
+         r.left_piece.2 (grind only (r.valid.5, r.right_piece.2)) joined,
+     joined,
+     reshape_join_owned a.p0.now.input a.p0.now.count a.p0.now.index a.p1.now.index a.child
+         a.left.now.buckets a.right.now.buckets out own0 own1 joined)
 
 pub split-project-returns-clause-sound {𝓁} : split-project-returns-clause-sound-goal {𝓁}
 split-project-returns-clause-sound known =
