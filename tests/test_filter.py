@@ -1,6 +1,7 @@
 """Colliding controls, deleted positions and row movement under compaction."""
 from pathlib import Path
 import random
+import struct
 import time
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,6 +18,39 @@ def tag(key):
 
 
 class LookupFilter(unittest.TestCase):
+    def test_prefix_hits_and_misses_keep_replay_addresses(self):
+        # Start at the all-zero seed. Vary each byte of the prefix in turn
+        # while preserving the suffix, then change the suffix independently.
+        zero = bytes(8)
+        prefixes = [zero[:i] + b"\xff" + zero[i + 1:] for i in range(8)]
+        keys = [zero, zero + b"\x00", zero[:7], b""]
+        for p in prefixes:
+            keys.extend([p, p + b"\x00", p + bytes(504)])
+        values = {k: i.to_bytes(2, "big") for i, k in enumerate(keys)}
+        reads = [zero]
+        for p in prefixes:
+            reads.extend([p, zero, p, p + b"\x01", zero[:7], p + bytes(504), p + b"\x00"])
+        with TemporaryDirectory() as directory:
+            args = ["--dir", directory, "--compact-at-mib", "0"]
+            with server(*args, "--init") as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("SET", k, values[k]) for k in keys]), [b"OK"] * len(keys))
+                self.assertEqual(c.pipeline([("GET", k) for k in reads]), [values.get(k) for k in reads])
+            # Check each physical address against the whole-key reference.
+            data = Path(directory, "ratdis.wal").read_bytes()
+            offset = 16
+            for k in keys:
+                start, cell = struct.unpack_from("<II", data, offset)
+                self.assertEqual((start, cell // 16), (offset, bucket(k)))
+                offset += 28 + len(k) + len(values[k])
+            self.assertEqual(offset, len(data))
+            # Replay hashes whole keys independently of the command accelerator.
+            with server(*args) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("GET", k) for k in reversed(reads)]),
+                                 [values.get(k) for k in reversed(reads)])
+                self.assertEqual(c.pipeline([("DEL", k) for k in reversed(keys)]), [1] * len(keys))
+            with server(*args) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("GET", k) for k in reads]), [None] * len(reads))
+
     def test_binary_key_boundaries_and_replay(self):
         # Prefixes, embedded CRLF and zero bytes must survive both storage forms.
         data = bytes(range(256)) * 2

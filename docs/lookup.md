@@ -2,6 +2,14 @@
 
 The table has 4,096 buckets of at most 16 entries. Each bucket carries 16 control bytes and one eight-byte deadline bound. Together these occupy 96 KiB across the table. A query hashes its entire binary key once. Both the bucket and the control byte use FNV-1a with the upper 32 bits folded into the lower half. The low 12 bits select the same home bucket as before. Bits 16 through 23 give the fingerprint, with zero mapped to one.
 
+## Reusing a common key prefix
+
+[RFC 9923 §4](https://www.rfc-editor.org/rfc/rfc9923.html#section-4) describes how to continue an FNV hash from an intermediate state. At command execution, each table remembers eight prefix bytes and the 64-bit state reached after those bytes. A key at least eight bytes long can skip the first eight dependent multiplications when all eight bytes match. A miss computes and saves the state before hashing the suffix. Shorter keys use the original recurrence.
+
+The [representation invariant](../src/prefix.rt) ties the stored state to the actual eight bytes at initialization and after every write. An [induction over the prefix](../specs/Hash.antt) proves that continuing from this state yields exactly the whole-key hash. The private 16 bytes have no logical table content. The command lookup contract preserves the whole table model, including row order. Replay and validation always hash from the initial basis. No prefix state is logged or required on restart.
+
+The benefit depends on key order. A [paired benchmark](../bench/README.md#comparing-two-ratdis-builds) can compare one namespace per client against the same namespaces shuffled across connections. A pipeline of related keys gets more reuse than requests with independent random prefixes.
+
 ## Skipping unrelated entries
 
 [Swiss tables](https://abseil.io/about/design/swisstables) use a group of packed fingerprints to avoid loading most keys. Ratdis uses the same comparison technique within a single journal bucket. A nonzero control stores the exact fingerprint of a key. Zero means that the scalar probe must inspect this position.

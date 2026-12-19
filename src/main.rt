@@ -19,6 +19,7 @@ mod mux;
 mod net;
 mod setopt;
 mod policy;
+mod prefix;
 mod quorum;
 mod rebuild;
 mod replicate;

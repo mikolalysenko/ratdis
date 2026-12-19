@@ -146,7 +146,7 @@ fn project(source: &Cache, ids: &[Vec<u16>], p: &Plan, child: u16) -> Cache
         buckets.push(row);
         b += 1;
     }
-    Cache { buckets }
+    Cache::from_buckets(buckets)
 }
 
 #[total]
