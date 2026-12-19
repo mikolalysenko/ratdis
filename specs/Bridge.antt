@@ -2,7 +2,8 @@
 -- transition system used by the streaming recovery procedure.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Filter use command-Store
-from Rattle.ratdis.types use cache-Entry, journal-Journal, kv-Action, client-Session, resp-Frame, cluster-Topology
+from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.types use journal-Journal, kv-Action, client-Session, resp-Frame, cluster-Topology
 from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult, Settled
 from Rattle.ratdis.specs.Hash use bucket
 from Rattle.ratdis.specs.Routing use Local

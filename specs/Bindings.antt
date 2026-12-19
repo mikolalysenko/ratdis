@@ -2,7 +2,8 @@
 -- The observation quantifies over every cell, without choosing an index,
 -- a hash function or a representation for an absent value.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.ratdis.types use cache-Entry as Entry, kv-Action, journal-Journal, view-View, resp-Frame
+from Rattle.ratdis.specs.Key use cache-Entry as Entry
+from Rattle.ratdis.types use kv-Action, journal-Journal, view-View, resp-Frame
 from Rattle.ratdis.specs.Transition use Table, put
 from Rattle.ratdis.specs.Store use Cell, Choice, Lookup, Served, Sound, at_index, effective,
     allowed, changed, full, Answer, Suitable, Placed, inherited

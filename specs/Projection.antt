@@ -1,7 +1,7 @@
 -- Stable, order-preserving elimination of expired entries. Compaction
 -- changes cell numbers, but not the answers at any later clock sample.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.specs.Transition use Table
 from Rattle.ratdis.specs.Store use Sound, Placed, Cell
 from Rattle.ratdis.specs.Map use Unique

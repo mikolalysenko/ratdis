@@ -1,6 +1,7 @@
 -- The public operation is atomic even at the last byte of the journal.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use journal-Journal, cache-Entry, kv-Action, setopt-Flags, view-View
+from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.types use journal-Journal, kv-Action, setopt-Flags, view-View
 from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
 pub from Rattle.ratdis.specs.View use bulk
 from Rattle.ratdis.specs.View use found, missing

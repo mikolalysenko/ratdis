@@ -2,7 +2,7 @@
 -- In addition to physical validity, require correct shard placement and
 -- never replace a different key until a persisted clock allows reuse.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.specs.Hash use bucket
 from Rattle.ratdis.specs.Recovery use Mutation, width, size, encoded, fold, followed_by
 from Rattle.ratdis.specs.Codec use Valid, stream, stream_length, Legal, join_fields

@@ -1,0 +1,5 @@
+-- The cache, journal and proofs share this logical byte-string entry.
+from Rattle.ratdis.types use cache-Entry as Entry
+
+abbrev pub cache-Entry : Type 0
+cache-Entry = Entry
