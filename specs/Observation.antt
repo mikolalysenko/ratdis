@@ -5,8 +5,8 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.types use net-Peer, delivery-Reply, journal-Journal
 from Rattle.ratdis.specs.Group use Log, Peers, State, state, GroupPrefix
 from Rattle.ratdis.specs.Filter use command-Store
-from Rattle.ratdis.specs.Emit use Ticket, Flushed
-from Rattle.ratdis.specs.Tickets use Match, Mapping, mapping
+from Rattle.ratdis.specs.Emit use Ticket, Flushed, SelectedTicket
+from Rattle.ratdis.specs.Tickets use Match, Mapping, mapping, offered
 from Rattle.ratdis.specs.Finish use Finished, Resolutions, CompletedGroup
 from Rattle.ratdis.specs.Cursor use Once, Isolated, isolate
 from Rattle.ratdis.specs.Receipt use Requested, exact
@@ -95,6 +95,10 @@ Report now slots log before after events n ps actions qs masks positions =
     × ((i : ℕ) → i < n → Once events n i →
         Observed now slots (get_or events i 0) (get_or actions i 0) ps qs (get_or masks i 0)
             rs (get_or positions i 0) ready after)
+    × ((k : ℕ) (r : delivery-Reply) → get_elem? rs k ≡ Some r →
+        (i : ℕ) × (i < n)
+        × SelectedTicket ps slots n (get_or events i 0) (get_or actions i 0) (Some r)
+        × (call : Exchange) × (get_elem? after (length ready + k) ≡ Some call) × Requested r call)
 
 report : (now : ℕ) (slots : List ℕ) (log : Option journal-Journal) (before after : Log)
     (events : List ℕ) (n : ℕ) (ps : Peers) (actions : List ℕ) (qs : Peers)
@@ -119,7 +123,11 @@ report now slots log before after events n ps actions qs masks positions results
         let choice = subst (λ slot. Match ps slots events actions i rs slot) same selected.2 in
         let done = isolate now slots events positions results ps actions n qs masks finished fits i h unique in
         observe now slots events actions i ps qs (get_or masks i 0) rs k results ready after
-            (omega only (size, order.1)) choice done (calls.1 k))
+            (omega only (size, order.1)) choice done (calls.1 k),
+        λ k r at.
+            let source = offered ps slots events actions n n rs sent.1 k r at in
+            let call = calls.1 k r at in
+            (source.0, source.1, source.2, call.0, call.1, call.2))
 
 pub completed : (ep now : ℕ) (initial : State) (events : List ℕ) (n : ℕ)
     (masks : List ℕ) (final : command-Store) (peers : Peers)

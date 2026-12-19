@@ -5,7 +5,7 @@ from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
 from Rattle.ratdis.specs.Resume use EqualPrefix
 from Rattle.ratdis.specs.Replay use CanRead
 from Rattle.ratdis.specs.Read use Retains
-from Rattle.ratdis.specs.Emit use TicketOrder
+from Rattle.ratdis.specs.Emit use QueuePrefix, TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
 from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given, net-pool-given, net-admit-given
 from Rattle.ratdis.specs.Handles use handles
@@ -22,7 +22,7 @@ from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.crate.given use filter-refresh-given
 from Rattle.ratdis.specs.Filter use Tracked
-from Rattle.ratdis.specs use Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state
+from Rattle.ratdis.specs use Tokens, Verified, Recorded, GroupPrefix, state, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state
 from Prim.Native.Nat use ◌^◌, ◌/◌
 from std.List use ◌++◌
 from std.Bool use cond
@@ -279,7 +279,7 @@ net-settle generics = record {
 abbrev pub net-queue {𝓁} : net-queue-given {𝓁, _}
 net-queue = record {
   loop-i = λ now. (now.count ≤ now.i) × (now.i ≤ now.n)
-    × Queued now.peers.now now.slots.now now.events.now now.actions.now now.i (take now.count now.replies.old)
+    × QueuePrefix now.peers.now now.slots.now now.events.now now.actions.now now.n now.i (take now.count now.replies.old)
     × TicketOrder now.peers.now now.slots.now now.events.now now.actions.now now.i
         (take now.count now.replies.old) (take now.i now.positions.old);
   loop-i-measure = λ now. now.n - now.i;

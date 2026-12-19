@@ -1,18 +1,19 @@
 -- The epoll token identifies a peer. Only queued output is selected and
 -- every send starts at that peer's own unsent byte offset. A private
 -- prefix is offered in full before any shared map segment.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌, min
 from Rattle.ratdis.types use net-Peer, journal-Journal, delivery-Reply
 from Rattle.ratdis.specs.Release use Sending
 from Rattle.ratdis.specs.Pipeline use queue
 from Rattle.ratdis.specs.Commit use Plain, Deciding, Decided
 from Rattle.std.specs.System.Io use Exchange
 from RattleIntegers.Integer use ℤ
-from RattleGenerated.Prelude use Some, None, Option
+from RattleGenerated.Prelude use Some, None, Option, ⊤
 from native.List use drop, take, length, get_elem?, get_or
 from std.Bool use Bool, true
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
 
 abbrev pub Pending : List (Option net-Peer) → List ℕ → ℕ → ℕ → net-Peer → Type 0
 Pending peers slots token action peer =
@@ -27,16 +28,36 @@ Ticket peers slots token action it =
             × (r.fd ≡ peer.fd) × (0 < length r.bytes.now)
             × (r.bytes.now ≡ take (length r.bytes.now) (drop peer.sent (queue peer.output slots peer.shared)))
             × (peer.sent < length peer.output → r.bytes.now ≡ drop peer.sent peer.output)
-            × (length peer.output ≤ peer.sent → length r.bytes.now ≤ 65536)
+            × (length peer.output ≤ peer.sent → length r.bytes.now ≤ 262144)
     ]
 
-abbrev pub Queued : List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ → List delivery-Reply → Type 0
-Queued _ _ _ _ zero out = out ≡ []
-Queued peers slots events actions (suc i) out =
-    (first : List delivery-Reply) × Queued peers slots events actions i first
+-- Offer a larger slice only when this is the sole event. With multiple
+-- ready peers even the first ticket has the smaller per-turn budget.
+abbrev pub MapOffer : ℕ → List ℕ → net-Peer → ℕ → Type 0
+MapOffer n slots peer size =
+    let left = length slots - (peer.sent - length peer.output) in
+    length peer.output ≤ peer.sent →
+        (n ≡ 1 → size ≡ min left 262144) × (n ≢ 1 → size ≡ min left 65536)
+
+abbrev pub SelectedTicket : List (Option net-Peer) → List ℕ → ℕ → ℕ → ℕ → Option delivery-Reply → Type 0
+SelectedTicket peers slots n token action it =
+    Ticket peers slots token action it × elim it [
+        None ↦ ⊤
+      | Some r ↦ (peer : net-Peer) → get_elem? peers token ≡ Some (Some peer) →
+            MapOffer n slots peer (length r.bytes.now)
+    ]
+
+abbrev pub QueuePrefix : List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ → ℕ →
+    List delivery-Reply → Type 0
+QueuePrefix _ _ _ _ _ zero out = out ≡ []
+QueuePrefix peers slots events actions n (suc i) out =
+    (first : List delivery-Reply) × QueuePrefix peers slots events actions n i first
     × (r : Option delivery-Reply)
-    × Ticket peers slots (get_or events i 0) (get_or actions i 0) r
+    × SelectedTicket peers slots n (get_or events i 0) (get_or actions i 0) r
     × (out ≡ elim r [ None ↦ first | Some reply ↦ first ++ [ reply ] ])
+
+abbrev pub Queued : List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ → List delivery-Reply → Type 0
+Queued peers slots events actions n out = QueuePrefix peers slots events actions n n out
 
 -- Compaction can skip events without replies. A real ticket uses the
 -- next dense result index, while an absent ticket uses the sentinel 64.
