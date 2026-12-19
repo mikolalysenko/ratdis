@@ -54,6 +54,11 @@ fi
 if [[ -n ${RATDIS_QEMU_ROOT:-} ]]; then
     root=$RATDIS_QEMU_ROOT
     export LD_LIBRARY_PATH="$root/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # Ubuntu splits the TCG accelerator out of the executable. QEMU
+    # searches an absolute installation path unless told about this tree.
+    export QEMU_MODULE_DIR="$root/lib/x86_64-linux-gnu/qemu"
+    tcg=$(find "$root/lib" -name 'accel-tcg-x86_64.so' -printf '%h' -quit)
+    if [[ -n $tcg ]]; then export QEMU_MODULE_DIR="$tcg"; fi
     qemu=(--qemu "$root/bin/qemu-system-x86_64" --bios "$root/share/seabios/bios-256k.bin"
         --firmware "$root/share/qemu")
     "$root/bin/qemu-system-x86_64" --version
