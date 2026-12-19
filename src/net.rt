@@ -426,8 +426,9 @@ fn queue<'a>(peers: &'a [Option<Peer>], slots: &'a [u8], events: &[usize; EVENTS
     requires bound { n ≤ 64 }
     ensures bound { result ≤ n }
     ensures chosen { specs.Queued peers.now slots.now events.now actions.now n (take result replies.new) }
-    ensures mapped { specs.Indexed peers.now slots.now events.now actions.now n
-        (take result replies.new) (take n positions.new) }
+    ensures mapped {
+        specs.Indexed peers.now slots.now events.now actions.now n (take result replies.new) (take n positions.new)
+    }
 {
     let mut count = 0;
     let mut i = 0;
