@@ -106,6 +106,32 @@ This optimization relies on the same one-stream-per-term and no-rollback assumpt
 
 For a cluster, start one separate group per range, using the same shard index and count on all its voters. Pass the usual `--cluster BASE COUNT` to each owner. Use `--advertise IP,IP,...` in the same slot order everywhere. If one group is fenced, the other groups still serve their own ranges.
 
+### Long transfers and standby elections
+
+The three-second busy flag suppresses elections only while voters have
+recent contact. It grants no serving authority. During a long FETCH, the two other
+voters can become idle while the owner is still receiving the selected
+WAL. They can then grant a standby a higher term. Snapshot creation,
+serial installation and a blocking repair of one missing voter can also
+delay heartbeats to a majority. A preempted owner can lose its next
+majority and stop. Repeated preemption can prevent progress.
+
+Budget for the longest interval without majority contact. At 1 Gbit/s
+a single 512 MiB transfer takes at least 4.29 s before TCP overhead,
+validation and disk stalls. Even a 128 MiB transfer takes 3 s at about
+43 MiB/s. A maximum-size local snapshot alone needs about 97 MiB/s to
+write within 3 s, before allowing time for encoding and sync. The per-call
+socket timeout gives no bound on these intervals.
+
+Measure recovery with the real live set, links, storage and standby.
+Leave margin for competing I/O and flush latency. Lower
+`--compact-at-mib` when long overwrite histories dominate. A large
+live table can still produce large snapshots, so split the shard if
+necessary. For planned recovery with very long transfers, stop competing
+standbys while the selected owner installs, keep prior writers fenced
+and restore standby coverage after verifying healthy majority reads
+and writes. Every serving owner still needs the ordinary majority.
+
 ## Permanent voter loss
 
 A blank disk cannot grant under the original group. Use an offline group replacement after permanent loss, term exhaustion or when bounded catch-up would take too long. Keep the two intact members serving while planning downtime. Stop every owner and standby and fence the old network endpoints. Stop both surviving voters. Record the group ID and member numbers. If a survivor needs suffix repair or has a failure marker, follow the [storage procedure](storage.md) on the original host first.
@@ -153,3 +179,39 @@ restarts that voter. The check compares the full recovered WAL to the
 owner mirror, checks the committed end and uses the immutable snapshot
 length to distinguish APPEND from INSTALL. The periodic repair delay is
 outside the election measurement.
+
+### Checked 16 MiB election trials
+
+[Raw measurements](../bench/results/2ad3fe7-recovery.jsonl) cover all six
+orders of three optimized, proof-checked builds. One owner and three
+voters shared Linux 7.0.14-8-pve, an i5-12600H with CPUs 13 and 14
+available, loopback and one ext4 filesystem. The harness used Python
+3.13.5 and the builds used [pinned Rattle](build.md) with whole-program
+O3. The input contained 4,096 overwrites of one key plus the 16-byte
+signature. Each row gives the median of six runs. CPU columns use
+Linux scheduler time of the owner main thread and the sum across the
+three voter main threads, in milliseconds.
+
+| Revision and proof build | Election ms | Min–max ms | Owner CPU ms | Voters CPU ms | Rejoin after one 4 KiB write |
+|---|---:|---:|---:|---:|---|
+| [5c3a836](https://github.com/mikolalysenko/ratdis/actions/runs/50496748240) | 1,308.43 | 763.76–2,033.95 | 155.47 | 439.87 | Full INSTALL |
+| [50e1908](https://github.com/mikolalysenko/ratdis/actions/runs/50502926846) | 185.49 | 171.15–751.59 | 30.33 | 48.38 | APPEND |
+| [2ad3fe7](https://github.com/mikolalysenko/ratdis/actions/runs/50507015593) | 167.92 | 163.37–626.67 | 26.37 | 45.14 | APPEND |
+
+The candidate won all six pairs against 5c3a836 and five against
+50e1908. Median paired speedups were 7.18× and 1.13× respectively.
+Each rejoin took the indicated path in all six runs. These are
+whole-build comparisons. The candidate can save one 16,777,232-byte
+return transfer with PROMOTE. Other changes also affect timing.
+
+The host was shared and elapsed times varied considerably. All measured
+elections finished within three seconds here. These warm, single-key,
+loopback trials do not estimate failover time with a large live table,
+cold media, remote voters or concurrent contenders. Test those
+[long-transfer conditions](#long-transfers-and-standby-elections)
+separately.
+
+```sh
+python3 -B bench/recovery.py ./ratdis-2ad3fe7 --baseline ./ratdis-5c3a836 \
+  --previous ./ratdis-50e1908 --scratch /path/to/ext4 --mib 16 --trials 6 --rejoin
+```
