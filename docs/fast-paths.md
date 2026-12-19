@@ -72,6 +72,12 @@ checking adjacent structural bytes together from work on
 It requires neither padding after the input nor a second representation
 of each request.
 
+The [pipeline loop](../src/net.rt) allocates one frame on its stack. The
+parser fills it with slices of the current input and returns a small status.
+Every successful parse replaces the full frame, including on a change from
+seven arguments to two. An incomplete or malformed request leaves the frame
+unchanged and stops dispatch. The next pass starts with a fresh frame.
+
 The [length probe](../src/resp.rt) treats up to four ASCII digits as
 byte lanes of one little-endian word. This is SIMD within a register
 (SWAR), a technique used
