@@ -64,7 +64,7 @@ pub from Startup use HeaderRead, TagRead, Scanning, Scanned, Opening, Opened
 pub mod Replay
 pub from Replay use ReadyWindow, CanRead
 pub mod Read
-pub from Read use Read as ReadAt, Asked, Loaded
+pub from Read use Read as ReadAt, Asked, Loaded, JournalImage, Healthy
 pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map

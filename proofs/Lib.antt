@@ -117,7 +117,9 @@ from Rattle.ratdis.crate.needs use resp-common-returns-then-count-eq2-goal, resp
 from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
     resp-parse-returns-in_err-len-clause-complete-goal
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
-from Rattle.ratdis.specs.Read use piece
+from Rattle.ratdis.specs.Read use piece, readable
+from Rattle.ratdis.crate.needs use journal-replay-io-returns-in_err-used-goal,
+    journal-replay-io-returns-then-got-truncating_cast-goal
 from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal
 from Rattle.ratdis.specs.Transition use advance, start, empty as empty_run
 from Rattle.ratdis.specs.Replay use first as first_record
@@ -256,7 +258,7 @@ journal-window-loop-x-preserved known =
     (grind only (current.invariant.0, known.inspect-x.ensures.fields, known.in_ok-x.is, known.pos.is,
         known.checked_subslice.ensures.picks, length-drop current.pos known.args.bytes.now),
         grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is),
-        λ ready. ready.3 known.pos.result (start known.borrow-restore.new.buckets known.borrow-restore-2.new)
+        λ ready. ready.3 known.pos.result _
             (grind) (grind) (grind only (run, known.pos.is, known.restore.ensures.effect, known.if-not-restore.is)))
 
 pub journal-replay-io-loop-at-preserved {𝓁} : journal-replay-io-loop-at-preserved-goal {𝓁}
@@ -1299,3 +1301,55 @@ mux-register-io-returns known =
         is_next = got.0.is_next
     } in
     record { plain = _; io = (issued, λ ok. grind only (got.1.0, ok), λ ok. grind only (got.1.0, ok)) }
+
+pub journal-replay-io-returns-then-got-truncating_cast {𝓁} : journal-replay-io-returns-then-got-truncating_cast-goal {𝓁}
+journal-replay-io-returns-then-got-truncating_cast known =
+    let cur = known.loop-at in
+    let a = known.args in
+    let call = known.pread64-got in
+    let old = known.checked_subslice.result.old in
+    let n = known.min-n.result in
+    let got = known.borrow.new in
+    let bounds : (0 < n) × (cur.at + n ≤ a.end) × (n ≤ length cur.scratch)
+        × ((n ≡ 65536) ⊎ (cur.at + n ≡ a.end)) =
+        grind only (known.min-n.ensures.value, known.len.ensures.value, known.sub.passed,
+            cur.invariant.2, known.loop-at-test.is) in
+    let size : length old ≡ n = grind only (bounds, known.checked_subslice.ensures.picks,
+        length-take n cur.scratch) in
+    let count : length call.io ≡ length cur.io + 1 =
+        grind only (call.ensures.io.0.is_next, length-append) in
+    let work = cur.invariant.4 known.loop-at-test.is in
+    record { plain = _; io = (omega only (count, work, known.loop-at-test.is), λ disk image healthy.
+        let ok = readable a.fd a.base (length known.io.old) a.count a.owner cur.at a.end
+            a.cache.old.buckets (start cur.cache.buckets cur.floor) cur.io call.io old got disk call.result
+            cur.invariant.0 (omega only (size, bounds.0)) (omega only (size, bounds.1))
+            (grind only (size, bounds.3)) cur.invariant.3 call.ensures.io.0 call.ensures.io.1 image healthy in
+        grind only (ok.0, size, known.if-got-truncating_cast.is, known.wide_words, bounds, cur.invariant.2)) }
+
+pub journal-replay-io-returns-in_err-used {𝓁} : journal-replay-io-returns-in_err-used-goal {𝓁}
+journal-replay-io-returns-in_err-used known =
+    let cur = known.loop-at in
+    let a = known.args in
+    let call = known.pread64-got in
+    let old = known.checked_subslice.result.old in
+    let n = known.min-n.result in
+    let got = known.borrow.new in
+    let bounds : (0 < n) × (cur.at + n ≤ a.end) × (n ≤ length cur.scratch)
+        × ((n ≡ 65536) ⊎ (cur.at + n ≡ a.end)) =
+        grind only (known.min-n.ensures.value, known.len.ensures.value, known.sub.passed,
+            cur.invariant.2, known.loop-at-test.is) in
+    let size : length old ≡ n = grind only (bounds, known.checked_subslice.ensures.picks,
+        length-take n cur.scratch) in
+    let count : length call.io ≡ length cur.io + 1 =
+        grind only (call.ensures.io.0.is_next, length-append) in
+    let work = cur.invariant.4 known.loop-at-test.is in
+    record { plain = _; io = (omega only (count, work, known.loop-at-test.is), λ disk image healthy.
+        let ok = readable a.fd a.base (length known.io.old) a.count a.owner cur.at a.end
+            a.cache.old.buckets (start cur.cache.buckets cur.floor) cur.io call.io old got disk call.result
+            cur.invariant.0 (omega only (size, bounds.0)) (omega only (size, bounds.1))
+            (grind only (size, bounds.3)) cur.invariant.3 call.ensures.io.0 call.ensures.io.1 image healthy in
+        let ready : known.checked_subslice-2.result.now ≡ got =
+            grind only (known.checked_subslice.ensures.picks, known.end-value,
+                known.checked_subslice-2.ensures.picks, known.borrow.length, size, take-take, take-length,
+                take-append_of_le, known.checked_subslice.range-last_length) in
+        known.window-used.ensures.complete (grind only (ready, ok.1)) known.in_err-used.is) }

@@ -2,12 +2,17 @@
 -- 64 KiB page straddles a read. A shorter page reaches the commit boundary.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Partition use valid
-from Rattle.ratdis.specs.Codec use passes, extract
+from Rattle.ratdis.specs.Codec use passes, extract, Valid, stream, stream_length, unique,
+    enough, roundtrip, exact_width
+from Rattle.ratdis.specs.Recovery use Mutation, fold, size, width, encoded
 from Rattle.ratdis.specs.Replica use Assigned
-from Rattle.ratdis.specs.Transition use Image, Run, Enabled, empty
-from native.List use length, take, drop
+from Rattle.ratdis.specs.Transition use Image, Run, Enabled, empty, apply, Accepted
+from native.List use length, take, drop, length-append, take-append-drop, length-take, length-drop,
+    take-take, drop-take, take-append, take_of_length-le
 from std.Bool use true
-from std.List use List
+from RattleGenerated.Prelude use ⊤
+from std.Logic use ◌⊎◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
 from std.Path use ◌≡◌
 
 abbrev pub NextRecord : ℕ → ℕ → ℕ → List ℕ → Image → Type 0
@@ -34,3 +39,83 @@ pub first : (count owner at : ℕ) (bytes : List ℕ) (initial : Image) →
     CanRead count owner at bytes initial 0 initial
 first count owner at bytes initial ready =
     ready.3 0 initial ready.2 (λ size. omega only size) (empty at initial)
+
+-- The input condition is about the writer, independent of parsing.
+-- Ownership is separate from validity of the physical transition.
+abbrev pub Routed : ℕ → ℕ → List Mutation → Type 0
+Routed _ _ [] = ⊤
+Routed count owner (r ∷ rs) =
+    Assigned count owner r.cell r.key × Routed count owner rs
+
+abbrev pub Recoverable : ℕ → ℕ → ℕ → Image → List ℕ → Type 0
+Recoverable count owner at initial bytes =
+    (rs : List Mutation) × Valid at rs × Accepted initial rs
+    × Routed count owner rs × (bytes ≡ stream at rs)
+
+-- Remove a legal prefix from an independently encoded stream. Prefix
+-- freedom of the records identifies both the mutation and its exact tail.
+remove_prefix : (count owner at : ℕ) (initial : Image) (xs ys : List Mutation) (rest : List ℕ) →
+    Valid at xs → Valid at ys → Accepted initial ys → Routed count owner ys →
+    stream at ys ≡ stream at xs ++ rest →
+    Recoverable count owner (at + size xs) (fold apply initial xs) rest
+remove_prefix count owner at initial [] ys rest _ legal allowed routed same =
+    (ys, grind only legal, allowed, routed, grind only same)
+remove_prefix count owner at initial (x ∷ xs) [] rest _ _ _ _ same =
+    absurd (omega only (same, length-append (stream at (x ∷ xs)) rest, stream_length at (x ∷ xs)))
+remove_prefix count owner at initial (x ∷ xs) (y ∷ ys) rest known legal allowed routed same =
+    let front = stream (at + width x) xs in
+    let tail = stream (at + width y) ys in
+    let equal = unique at x y (front ++ rest) tail known.0 legal.0
+        (grind only (same, append_assoc (encoded at x) front rest)) in
+    let more = remove_prefix count owner (at + width x) (apply initial x) xs ys rest
+        known.1 (grind only (equal.0, legal.1)) (grind only (equal.0, allowed.1))
+        routed.1 (grind only equal) in
+    grind only more
+
+pub residual : (count owner at : ℕ) (initial current : Image) (bytes : List ℕ) (pos : ℕ) →
+    pos ≤ length bytes → Recoverable count owner at initial bytes →
+    Run at initial (take pos bytes) current →
+    Recoverable count owner (at + pos) current (drop pos bytes)
+residual count owner at initial current bytes pos inside intact seen =
+    let more = remove_prefix count owner at initial seen.changes intact.0 (drop pos bytes)
+        seen.valid intact.1 intact.2 intact.3
+        (grind only (seen.exact, intact.4, take-append-drop pos bytes)) in
+    let len : pos ≡ size seen.changes = grind only (seen.exact, inside,
+        length-take pos bytes, stream_length at seen.changes) in
+    grind only (more, len, seen.effect)
+
+read_head : (count owner at : ℕ) (initial : Image) (rs : List Mutation) (n : ℕ) →
+    Valid at rs → Accepted initial rs → Routed count owner rs →
+    0 < n → n ≤ size rs → (4636 ≤ n) ⊎ (n ≡ size rs) →
+    NextRecord count owner at (take n (stream at rs)) initial
+read_head _ _ _ _ [] n _ _ _ positive fits _ = absurd (omega only (positive, fits))
+read_head count owner at initial (r ∷ rs) n legal allowed routed positive fits enough_bytes =
+    let body = encoded at r in
+    let tail = stream (at + width r) rs in
+    let width_ok : width r ≤ n = grind only (enough_bytes, legal.0.2, legal.0.3) in
+    let slice = take (n - width r) tail in
+    let exact : take n (body ++ tail) ≡ body ++ slice =
+        grind only (exact_width at r, take-append n body tail,
+            take_of_length-le body {i = n} (omega only (width_ok, exact_width at r))) in
+    let same = (roundtrip at r slice legal.0).3 in
+    (grind only (exact, enough at r slice legal.0), grind only (exact, same, routed.0),
+        grind only (exact, same, allowed.0))
+
+-- This includes the last short page, a page ending on an exact record
+-- boundary and any of the possible cuts through the next record.
+pub page : (count owner at : ℕ) (initial : Image) (bytes : List ℕ) (n : ℕ) →
+    valid count ≡ true → owner < count → 0 < n → n ≤ length bytes →
+    (n ≡ 65536) ⊎ (n ≡ length bytes) → Recoverable count owner at initial bytes →
+    ReadyWindow count owner at (take n bytes) initial
+page count owner at initial bytes n good inside positive fits final intact =
+    let len : length (take n bytes) ≡ n = omega only (fits, length-take n bytes) in
+    (good, inside, omega only (positive, len), λ pos current before room seen.
+        let rest = residual count owner at initial current bytes pos
+            (omega only (before, len, fits)) intact
+            (grind only (before, len, seen, take-take pos n bytes)) in
+        let size_left : size rest.0 ≡ length bytes - pos =
+            grind only (rest.4, length-drop pos bytes, stream_length (at + pos) rest.0) in
+        let step = read_head count owner (at + pos) current rest.0 (n - pos) rest.1 rest.2 rest.3
+            (omega only (before, len)) (omega only (size_left, fits))
+            (grind only (size_left, room, final, len)) in
+        grind only (step, rest.4, drop-take pos n bytes))

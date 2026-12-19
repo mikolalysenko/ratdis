@@ -688,7 +688,8 @@ pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize
         (16 + 60901 * (length io.new - length io.old) ≤ end + 60900)
         × elim result [
             Some f ↦ specs.Loaded fd base (length io.old) end cache.old.buckets (specs.start cache.new.buckets f) io.new
-          | None ↦ ⊤
+          | None ↦ (disk : List ℕ) → specs.JournalImage count owner end cache.old.buckets disk →
+              specs.Healthy fd base (length io.old) disk io.new → ⊥
         ]
     }
 {
