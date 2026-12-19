@@ -72,6 +72,7 @@ impl Bucket {
     #[total]
     pub fn rows(&self) -> &[Entry]
         ensures { result.now ≡ self.now }
+        ensures bound { length result.now ≤ 16 }
     {
         &self.cells
     }
@@ -86,6 +87,22 @@ impl Bucket {
         // At the persistent sentinel every allocated cell has expired.
         if now == u64::MAX { return 65535; }
         candidate(self.tags, tag)
+    }
+
+    // Probe an existing key during validation without hashing it again.
+    // A zero control can denote a finite deadline, so examine all lanes.
+    #[total]
+    pub fn peers(&self, i: usize, now: u64) -> u64
+        requires { (i < 16) × (i < length self.now) }
+        ensures skipped {
+            (j : ℕ) (e pivot : types.cache-Entry) → j < 16 →
+            get_elem? self.now i ≡ Some pivot → get_elem? self.now j ≡ Some e →
+            test_bit result j ≡ false → (now < e.deadline) × (e.key ≢ pivot.key)
+        }
+    {
+        let tag = self.tags[i];
+        if tag == 0 { return 65535; }
+        self.mask(tag, now)
     }
 
     #[total]

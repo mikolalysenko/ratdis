@@ -140,3 +140,28 @@ Choose a local, xattr-capable filesystem with `--scratch`. These are warm-cache
 measurements. A memory-backed volume measures replay and copying under those
 conditions. Physical storage, flush latency and cold page faults can change the
 results substantially.
+
+### Comparing replica APPEND and recovery
+
+[The voter driver](voter.py) initializes a temporary group for each run and
+starts one voter. It installs a snapshot with a fixed number of keys per
+bucket. Each timed request overwrites a seeded random sample of existing
+keys in their original WAL slots. One client sends one batch at a time on
+a persistent connection and checks each reply byte for byte.
+
+```sh
+python3 bench/voter.py bazel-bin/ratdis /path/to/old/ratdis --trials 6
+python3 bench/voter.py bazel-bin/ratdis /path/to/old/ratdis --ways 4 --finite --trials 6
+```
+
+The defaults fill all 65,536 slots and issue 16 APPENDs of 4,096 records
+each. Each record holds a 12-byte key and an 8-byte value. Use `--finite`
+to exercise finite deadlines. Timing includes transmission, validation,
+persistence and the acknowledgement. `main_thread_ns_per_record` is the
+voter CPU cost from Linux schedstat when available. These single-voter
+figures exclude election, quorum fan-out and owner processing.
+
+The driver compares the full accepted WAL with the expected bytes, kills
+the voter, times offline `--check`, and reopens the voter to compare the
+accepted bytes again. The offline figures include process startup on a
+warm page cache. This exercises process restart with the kernel running.

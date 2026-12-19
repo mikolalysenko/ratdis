@@ -55,6 +55,7 @@ allowances = [
   ("journal::replay", calls_named [ "pread64" ]),
   ("journal::window", allocations),
   ("journal::crc", allocations),
+  ("journal::replacement", allocations),
   ("journal::accept", allocations),
   ("journal::inspect", allocations),
   ("journal::restore", allocations),

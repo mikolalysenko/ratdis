@@ -85,8 +85,9 @@ impl Cache {
             result ≡ true → (es : List types.cache-Entry) × (get_elem? self.now.buckets b ≡ Some es)
                 × (length es ≤ 16) × specs.Unique es 0 × specs.Placed es b
         }
+        ensures complete { b < length self.now.buckets → specs.Sound self.now.buckets → result ≡ true }
     {
-        b < self.buckets.len() && crate::policy::valid_bucket(self.buckets[b].rows(), 0)
+        b < self.buckets.len() && crate::policy::valid_bucket(&self.buckets[b], 0)
             && placed(self.buckets[b].rows(), b)
     }
 
@@ -99,7 +100,7 @@ impl Cache {
         if self.buckets.len() != BUCKETS { return false; }
         let mut i = 0;
         while i < BUCKETS {
-            if !crate::policy::valid_bucket(self.buckets[i].rows(), 0) || !placed(self.buckets[i].rows(), i) { return false; }
+            if !self.valid_at(i) { return false; }
             i += 1;
         }
         true
