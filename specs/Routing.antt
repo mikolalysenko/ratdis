@@ -2,7 +2,7 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.types use cluster-Topology
 from Rattle.ratdis.specs.Hash use Tag, xmodem
-from Rattle.ratdis.specs.Partition use covers, disjoint, valid, span
+from Rattle.ratdis.specs.Partition use covers, disjoint, valid, edge
 from Rattle.ratdis.specs.Store use bulk, same_key
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from Rattle.core.specs.Numbers.Decimal use of_natural
@@ -37,8 +37,8 @@ row lo hi host port =
 abbrev pub rows : ℕ → ℕ → List (List ℕ) → ℕ → List ℕ
 rows _ count _ zero = [ 42 ] ++ of_natural count ++ [ 13, 10 ]
 rows base count hosts (suc i) =
-    rows base count hosts i ++ row (i * span count)
-        ((i + 1) * span count - 1) (get_or hosts i []) (base + i)
+    rows base count hosts i ++ row (edge count i)
+        (edge count (i + 1) - 1) (get_or hosts i []) (base + i)
 
 abbrev pub Configured : cluster-Topology → Type 0
 Configured t = (valid t.count ≡ true) × (t.owner < t.count) × (length t.destinations ≡ t.count)

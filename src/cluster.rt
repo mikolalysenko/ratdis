@@ -10,27 +10,29 @@ fn index(port: u16, base: u16, count: u8) -> Option<u8>
     }
     ensures valid { (i : ℕ) → result ≡ Some i → (i < count) × (base + i ≡ port) }
 {
-    if port == 0 || base == 0 || !matches!(count, 1 | 2 | 4 | 8 | 16 | 32 | 64) { return None; }
+    if port == 0 || base == 0 || count == 0 { return None; }
     let last = base.checked_add(count as u16 - 1)?;
     if port < base || port > last { return None; }
     Some((port - base) as u8)
 }
 
+// Compute the two ceiling divisions once at setup. Routing only needs
+// the multiply and constant shift in policy::owner.
 #[total]
-fn bounds(i: usize, count: u8) -> Option<(usize, usize)>
-    ensures {
-        result ≡ cond (specs.valid count && ltb i count)
-            (Some (i * specs.span count, (i + 1) * specs.span count - 1)) None
-    }
+fn bounds(i: usize, count: u8) -> (usize, usize)
+    requires valid { specs.valid count ≡ true }
+    requires index { i < count }
+    ensures lo { result.0 ≡ specs.edge count i }
+    ensures hi { result.1 ≡ specs.edge count (i + 1) - 1 }
     ensures matches {
-        (lo hi : ℕ) → result ≡ Some (lo, hi) →
-        (lo ≤ hi) × (hi < 16384) ×
-        ((slot : ℕ) → lo ≤ slot → slot ≤ hi → specs.covers count i slot)
+        (result.0 ≤ result.1) × (result.1 < 16384) ×
+        ((slot : ℕ) → result.0 ≤ slot → slot ≤ result.1 → specs.covers count i slot)
     }
 {
-    if i >= count as usize || !matches!(count, 1 | 2 | 4 | 8 | 16 | 32 | 64) { return None; }
-    let width = 16384 / count as usize;
-    Some((i * width, (i + 1) * width - 1))
+    let n = count as usize;
+    let lo = (i * 16384 + n - 1) / n;
+    let end = ((i + 1) * 16384 + n - 1) / n;
+    (lo, end - 1)
 }
 
 pub struct Topology {
@@ -68,7 +70,7 @@ impl Topology {
         while i < hosts.len() {
             let ip = hosts[i].as_slice();
             let target = base as usize + i;
-            let (lo, hi) = bounds(i, count)?;
+            let (lo, hi) = bounds(i, count);
             let mut address = Vec::new();
             address.push(b' ');
             address.extend_from_slice(ip);

@@ -747,7 +747,7 @@ fn restore(cache: &mut Cache, floor: &mut u64, cell: usize,
 fn belongs(x: &Change<'_>, count: u8, owner: u8) -> bool
     ensures correct { result ≡ true → specs.Assigned count owner x.now.cell x.now.key.now }
 {
-    if owner >= count || !matches!(count, 1 | 2 | 4 | 8 | 16 | 32 | 64) { return false; }
+    if owner >= count { return false; }
     x.cell == TIME || (cache::bucket(x.key) == x.cell / WAYS &&
         (count <= 1 || policy::owner(crate::cluster::key_slot(x.key), count) == owner))
 }
