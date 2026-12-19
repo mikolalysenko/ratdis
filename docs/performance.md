@@ -1,5 +1,41 @@
 # Ratdis performance
 
+## Inline keys
+
+[Checked build de72d7d](https://github.com/mikolalysenko/ratdis/actions/runs/50514503551) on an Intel Xeon 6975P-C uses inline keys through 30 bytes and smaller initial reply buffers. It reached 10,644,855 commands/s on the primary mix and 19.9 million on misses. Relative to the earlier Ratdis build the median speedup was 1.43× on the primary mix and 1.99× at full occupancy. At depth one it slipped to 0.981× (0.950–1.037). In that case its p99 was also higher than Redis’s. [Raw observations and executable digests](../bench/results/server-de72d7d) include all ten workloads on Linux 7.0.0-1018-aws.
+
+The [driver](../bench/suite.py) alternated which server ran first, used two separate physical cores for the server and client and checked every reply. Each rate is the median of six trials against Redis 8.12.2. Each ratio is the median of six paired rates, with a separate set of pairs against [5c3a836](https://github.com/mikolalysenko/ratdis/commit/5c3a836). Latency is the median of the per-trial p99s for a complete pipeline. The primary workload uses 16 clients at depth 128, 90% GET hits, 10% SET overwrites, 16,384 keys and 64-byte payloads. The durable comparison uses the local WAL and Redis AOF with `appendfsync always`. It excludes voter and inter-machine round trips.
+
+| Workload | Ratdis M/s | Redis M/s | Paired vs Redis (range) | Paired vs `5c3a836` | Ratdis p99 µs | Redis p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Primary mix | 10.645 | 2.572 | 4.143× (4.024–4.174) | 1.425× | 266.1 | 1018.3 |
+| GET hits | 10.837 | 2.711 | 3.987× (3.919–4.011) | 1.411× | 266.9 | 999.0 |
+| SET overwrites | 7.919 | 2.217 | 3.569× (3.545–3.608) | 1.365× | 371.3 | 1133.1 |
+| GET misses | 19.905 | 3.296 | 6.049× (6.022–6.131) | 1.772× | 152.9 | 768.7 |
+| Full buckets | 9.836 | 2.498 | 3.943× (3.916–3.947) | 1.990× | 279.6 | 1061.7 |
+| Leased keys | 10.285 | 2.438 | 4.215× (4.192–4.252) | 1.380× | 270.8 | 1120.3 |
+| Leased, full buckets | 9.395 | 2.364 | 3.969× (3.867–4.010) | 1.925× | 292.0 | 1196.5 |
+| Skewed mix | 13.760 | 2.719 | 5.064× (4.865–5.102) | 1.171× | 202.3 | 998.4 |
+| Durable mix | 4.656 | 1.776 | 2.657× (2.532–2.788) | 1.642× | 530.2 | 1563.1 |
+| Depth one | 0.267 | 0.256 | 1.042× (1.018–1.054) | 0.981× | 105.7 | 99.5 |
+
+### AMD comparison before inline keys
+
+[Build 7316459](https://github.com/mikolalysenko/ratdis/actions/runs/50513520718) on an AMD EPYC 7763 used the same trial design on Linux 7.0.0-1020-azure. The [raw pairs](../bench/results/server-7316459) show 3.50× Redis on mixed traffic, 2.25× on durable traffic and 1.17× at depth one. Ratdis had higher throughput than Redis in 60 of 60 pairs on each of these two hosts. Hardware, storage, software revisions and scheduling differ between the two runs. Use the within-host comparisons to assess speedups.
+
+| Workload | Ratdis M/s | Redis M/s | Paired vs Redis (range) | Paired vs `5c3a836` | Ratdis p99 µs | Redis p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Primary mix | 6.499 | 1.856 | 3.504× (3.454–3.549) | 1.236× | 525.0 | 1567.9 |
+| GET hits | 6.581 | 1.941 | 3.389× (3.197–3.576) | 1.223× | 455.2 | 1494.4 |
+| SET overwrites | 4.347 | 1.546 | 2.820× (2.666–2.843) | 1.162× | 694.4 | 1814.3 |
+| GET misses | 11.019 | 2.257 | 4.873× (4.845–4.971) | 1.617× | 277.6 | 1278.1 |
+| Full buckets | 5.649 | 1.776 | 3.168× (3.075–3.348) | 1.495× | 592.8 | 1648.8 |
+| Leased keys | 6.296 | 1.754 | 3.590× (3.534–3.667) | 1.206× | 462.5 | 1669.8 |
+| Leased, full buckets | 5.361 | 1.638 | 3.260× (3.001–3.337) | 1.498× | 683.3 | 1891.6 |
+| Skewed mix | 8.174 | 1.881 | 4.358× (4.250–4.500) | 1.095× | 366.2 | 1536.4 |
+| Durable mix | 2.656 | 1.186 | 2.253× (2.187–2.412) | 1.303× | 1287.4 | 3526.9 |
+| Depth one | 0.140 | 0.120 | 1.175× (1.162–1.260) | 0.995× | 166.0 | 217.5 |
+
 ## Ten workloads
 
 [The checked executable at df6ca74](https://github.com/mikolalysenko/ratdis/actions/runs/50511807026) had higher throughput than Redis 8.12.2 in **60 of 60 paired trials** on an Intel Xeon Platinum 8573C. The primary workload reached 8.90 million commands/s. The slowest primary pair was 3.73× Redis. At depth one the median was 1.13×. Five of six durable pairs reached 2×.
