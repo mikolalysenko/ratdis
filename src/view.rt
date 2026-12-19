@@ -10,6 +10,7 @@ pub enum View {
     Length,
     Kind,
     Expiry(bool, bool), // absolute, milliseconds
+    Range(bool, u64, bool, u64), // start_neg, start_mag, end_neg, end_mag
 }
 
 #[total]
@@ -19,6 +20,31 @@ fn integer(out: &mut Vec<u8>, n: usize)
     out.push(b':');
     resp::decimal(out, n);
     out.extend_from_slice(b"\r\n");
+}
+
+#[total]
+fn slice_range(value: &[u8], sn: bool, sm: u64, en: bool, em: u64) -> (usize, usize)
+    ensures { result ≡ specs.range_bounds (length value.now) sn sm en em }
+    ensures fits { (result.0 ≤ result.1) × (result.1 ≤ length value.now) }
+{
+    let len = value.len();
+    if len == 0 || (sn && en && sm < em) { return (0, 0); }
+    let start = if sn {
+        if sm >= len as u64 { 0 } else { len - sm as usize }
+    } else if sm >= len as u64 {
+        len
+    } else {
+        sm as usize
+    };
+    let end = if en {
+        if em == 0 { len - 1 } else if em >= len as u64 { 0 } else { len - em as usize }
+    } else if em >= len as u64 {
+        len - 1
+    } else {
+        em as usize
+    };
+    if start > end || start >= len { return (0, 0); }
+    (start, end + 1)
 }
 
 // Redis rounds seconds to the nearest second, with ties rounded up.
@@ -49,6 +75,10 @@ pub fn present(view: View, value: &[u8], deadline: u64, now: u64, out: &mut Vec<
             if deadline == u64::MAX { out.extend_from_slice(b":-1\r\n"); }
             else { integer(out, time(deadline, now, absolute, millis)); }
         }
+        View::Range(sn, sm, en, em) => {
+            let (lo, hi) = slice_range(value, sn, sm, en, em);
+            resp::bulk(out, &value[lo..hi]);
+        }
     }
 }
 
@@ -65,5 +95,6 @@ pub fn absent(view: View, three: bool, out: &mut Vec<u8>)
         View::Length | View::Count => out.extend_from_slice(b":0\r\n"),
         View::Kind => out.extend_from_slice(b"+none\r\n"),
         View::Expiry(_, _) => out.extend_from_slice(b":-2\r\n"),
+        View::Range(_, _, _, _) => out.extend_from_slice(b"$0\r\n\r\n"),
     }
 }

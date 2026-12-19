@@ -209,6 +209,45 @@ pub fn install(entries: &mut Bucket, i: usize, key: &[u8], value: &[u8], deadlin
 }
 
 #[total]
+pub fn retime(entries: &mut Bucket, i: usize, deadline: u64, tag: u8)
+    requires fingerprint {
+        (e : specs.cache-Entry) → get_elem? entries.old i ≡ Some e → tag ≡ specs.fingerprint e.key
+    }
+    requires live {
+        (e : specs.cache-Entry) → get_elem? entries.old i ≡ Some e → 0 < e.deadline
+    }
+    requires position { i < length entries.old }
+    requires capacity { i < 16 }
+    ensures exact {
+        (e : specs.cache-Entry) → get_elem? entries.old i ≡ Some e →
+        entries.new ≡ specs.put entries.old i e.key e.value deadline
+    }
+    ensures placement {
+        (b : ℕ) → specs.Placed entries.old b →
+        ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615)) →
+        (0 < deadline) → specs.Placed entries.new b
+    }
+    ensures size { length entries.new ≡ length entries.old }
+    ensures unique {
+        (now : ℕ) → (e : specs.cache-Entry) → get_elem? entries.old i ≡ Some e →
+        specs.Unique entries.old now → specs.OnlyAt entries.old e.key now i →
+        specs.Unique entries.new now
+    }
+    ensures stored {
+        (e : specs.cache-Entry) → get_elem? entries.old i ≡ Some e →
+        (x : specs.cache-Entry) × (get_elem? entries.new i ≡ Some x)
+            × (x.key ≡ e.key) × (x.value ≡ e.value) × (x.deadline ≡ deadline)
+    }
+    ensures others {
+        (j : ℕ) → j ≢ i → get_elem? entries.new j ≡ get_elem? entries.old j
+    }
+{
+    entries.tags[i] = filter::control(tag, deadline);
+    entries.until = entries.until.min(deadline);
+    entries.cells[i].deadline = deadline;
+}
+
+#[total]
 pub fn erase(entries: &mut Bucket, i: usize)
     requires { i < length entries.old }
     ensures exact { entries.new ≡ specs.clear entries.old i }

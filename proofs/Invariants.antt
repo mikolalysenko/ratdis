@@ -23,7 +23,7 @@ from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
     siphash-siphash24-given, siphash-check_vectors-given, parse_hex_u64-given, parse_hex_bytes-given,
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
-    setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
+    setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-format_int-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.specs.Key use cache-Entry
@@ -274,6 +274,14 @@ resp-decimal = record {
   loop-n-measure = λ now. now.i;
 }
 
+abbrev pub resp-format_int {𝓁} : resp-format_int-given {𝓁, _}
+resp-format_int = record {
+  loop-n = λ now.
+    (1 < now.i) × (now.i ≤ 21) × (now.n < 10 ^ (now.i - 1))
+    × (of_natural now.n ++ drop now.i now.buf.old ≡ of_natural now.args.mag);
+  loop-n-measure = λ now. now.i;
+}
+
 abbrev pub cache-placed {𝓁} : cache-placed-given {𝓁, _}
 cache-placed = record {
   loop-i = λ now. (now.i ≤ length now.entries.now)
@@ -296,7 +304,8 @@ abbrev pub net-consume {𝓁} : ⦃the-string-String-read : string-String-read-H
 net-consume generics = record {
   loop-pos = λ cur. (length cur.store.old.cache.buckets ≡ 4096) × Sound cur.store.old.cache.buckets
     × (cur.store.old.topology ≡ cur.args.store.old.topology) × (cur.pos ≤ length cur.bytes.now)
-    × (19 * charge cur.store.old.journal cur.now ≤ 19 * charge cur.args.store.old.journal cur.now + 28 * cur.pos)
+    × (charge cur.store.old.journal cur.now ≤ charge cur.args.store.old.journal cur.now + 12072)
+    × (charge cur.args.store.old.journal cur.now < charge cur.store.old.journal cur.now → 0 < length cur.out.old)
     × Sequence cur.bytes.now cur.now cur.args.store.old cur.args.session.old cur.args.out.old cur.pos cur.store.old cur.session.old cur.out.old;
   loop-pos-measure = λ cur. length cur.bytes - cur.pos;
 }
@@ -410,14 +419,14 @@ client-printable = record {
 
 abbrev pub discovery-lookup {𝓁} : discovery-lookup-given {𝓁, _}
 discovery-lookup = record {
-  loop-i = λ cur. cur.i ≤ 21;
-  loop-i-measure = λ cur. 21 - cur.i;
+  loop-i = λ cur. cur.i ≤ 36;
+  loop-i-measure = λ cur. 36 - cur.i;
 }
 
 abbrev pub discovery-commands {𝓁} : discovery-commands-given {𝓁, _}
 discovery-commands = record {
-  loop-i = λ cur. cur.i ≤ 21;
-  loop-i-measure = λ cur. 21 - cur.i;
+  loop-i = λ cur. cur.i ≤ 36;
+  loop-i-measure = λ cur. 36 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
 }

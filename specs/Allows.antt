@@ -102,6 +102,7 @@ allowances = [
   ("net::mark", allocations),
   ("net::merge", allocations),
   ("journal::impl-Journal::staged", allocations),
+  ("journal::impl-Journal::charge", allocations),
   ("net::collect", calls_named [ "epoll_wait" ]),
   ("net::extend", calls_named [ "epoll_wait" ]),
   ("net::staged", allocations),

@@ -9,6 +9,14 @@ ghost { from native.List use get_elem? };
 // A positive deadline is a SET, including MAX for a persistent string.
 // A zero deadline reads the old value and optionally removes the key.
 #[derive(Clone, Copy)]
+pub enum Kind {
+    Plain,
+    Retime,
+    Arith(bool, u64), // signed delta: neg, mag (DECRBY already negated)
+    Append,
+}
+
+#[derive(Clone, Copy)]
 pub struct Action<'a> {
     pub key: &'a [u8],
     pub value: &'a [u8],
@@ -16,6 +24,7 @@ pub struct Action<'a> {
     pub delete: bool,
     pub view: view::View,
     pub flags: crate::setopt::Flags,
+    pub kind: Kind,
 }
 
 // Reserve a whole operation before appending its optional clock and change.
@@ -32,7 +41,7 @@ fn save(log: &mut Option<Journal>, when: u64, write: bool, b: usize, i: usize,
     }
     ensures size {
         (now : ℕ) → ((when ≡ 0) ⊎ (when ≡ now)) →
-        specs.charge log.new now ≤ specs.charge log.old now + 28 + length key.now + length value.now
+        specs.charge log.new now ≤ specs.charge log.old now + cond write (28 + length key.now + length value.now) 0
     }
     ensures effect {
         specs.Saved log.old log.new when write
@@ -49,17 +58,27 @@ fn save(log: &mut Option<Journal>, when: u64, write: bool, b: usize, i: usize,
 }
 
 #[total]
-fn moment(entries: &[Entry], i: usize, hit: bool, q: &Action<'_>, now: u64, floor: u64) -> u64
-    ensures { result ≡ specs.moment entries.now i hit q.now now floor }
+fn moment(entries: &[Entry], i: usize, hit: bool, key: &[u8], deadline: u64, now: u64, floor: u64) -> u64
+    ensures { result ≡ specs.moment_at entries.now i hit key.now deadline now floor }
     ensures bound { result ≤ now }
     ensures clock { (result ≡ 0) ⊎ (result ≡ now) }
 {
-    if q.deadline != 0 && q.deadline != u64::MAX { return now; }
+    if deadline != 0 && deadline != u64::MAX { return now; }
     if !hit && i < entries.len() && entries[i].deadline > floor
-        && (q.deadline != 0 || policy::same(entries[i].key.as_slice(), q.key)) {
+        && (deadline != 0 || policy::same(entries[i].key.as_slice(), key)) {
         return now;
     }
     0
+}
+
+#[inline]
+#[total]
+fn keep_deadline(d: u64) -> u64
+    ensures {
+        result ≡ cond (leb d 9223372036854775807 || eqb d 18446744073709551615) d 18446744073709551615
+    }
+{
+    if d <= i64::MAX as u64 || d == u64::MAX { d } else { u64::MAX }
 }
 
 #[inline]
@@ -76,7 +95,10 @@ fn blocked(flags: crate::setopt::Flags, hit: bool) -> bool
 #[inline]
 #[total]
 fn decide<'a>(request: &Action<'a>, entries: &[Entry], i: usize, hit: bool, now: u64) -> Action<'a>
-    requires { specs.Choice entries.now request.now.key.now now i hit × specs.Suitable request.now now }
+    requires {
+        specs.Choice entries.now request.now.key.now now i hit × specs.Suitable request.now now
+        × (request.now.kind ≡ types.kv-Kind.Plain)
+    }
     ensures exact { result ≡ specs.effective request.now entries.now i hit }
     ensures key { result.key.now ≡ request.now.key.now }
     ensures size { length result.value.now ≤ length request.now.value.now }
@@ -93,6 +115,228 @@ fn decide<'a>(request: &Action<'a>, entries: &[Entry], i: usize, hit: bool, now:
     active
 }
 
+#[total]
+fn access_retime(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8,
+    request: &Action<'_>, i: usize, hit: bool, now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.fingerprint request.now.key.now }
+    requires selection { specs.Choice entries.old request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now
+        × (request.now.kind ≡ types.kv-Kind.Retime)
+        × (0 < request.now.deadline)
+        × (request.now.delete ≡ false)
+        × (request.now.flags.xx ≡ true)
+        × (request.now.flags.nx ≡ false)
+        × (request.now.view ≡ types.view-View.Count)
+    }
+    ensures index { result ≡ (i, hit) }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + 28 + length request.now.key.now + 4096
+    }
+    ensures adjusted { specs.Suitable (specs.effective request.now entries.old i hit) now }
+    ensures log_delta {
+        let chosen = specs.effective request.now entries.old i hit in
+        specs.ActionLog entries.old b i hit chosen now log.old log.new
+    }
+    ensures state {
+        let chosen = specs.effective request.now entries.old i hit in
+        entries.new ≡ specs.changed entries.old b i hit chosen now log.old
+    }
+    ensures response {
+        let chosen = specs.effective request.now entries.old i hit in
+        out.new ≡ out.old ++ specs.Answer entries.old b i hit chosen now log.old false
+    }
+    ensures placement {
+        specs.bucket request.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
+    }
+    ensures preserves {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        (length entries.new ≤ 16) × specs.Unique entries.new 0
+    }
+{
+    if !hit {
+        if let Some(j) = log {
+            let when = moment(entries.rows(), i, false, request.key, 0, now, j.floor);
+            if !save(log, when, false, b, i, request.key, b"", 0) {
+                out.extend_from_slice(b"-OOM journal full\r\n");
+                return (i, false);
+            }
+        }
+        out.extend_from_slice(b":0\r\n");
+        return (i, false);
+    }
+    if entries.rows()[i].value.len() > crate::cache::MAX_VALUE {
+        out.extend_from_slice(crate::command::SIZE);
+        return (i, true);
+    }
+    if request.deadline == u64::MAX && entries.rows()[i].deadline == u64::MAX {
+        out.extend_from_slice(b":0\r\n");
+        return (i, true);
+    }
+    if let Some(j) = log {
+        let when = moment(entries.rows(), i, true, request.key, request.deadline, now, j.floor);
+        if !save(log, when, true, b, i, request.key, entries.rows()[i].value.as_slice(), request.deadline) {
+            out.extend_from_slice(b"-OOM journal full\r\n");
+            return (i, true);
+        }
+    }
+    out.extend_from_slice(b":1\r\n");
+    policy::retime(entries, i, request.deadline, tag);
+    (i, true)
+}
+
+#[total]
+fn access_arith(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8,
+    request: &Action<'_>, neg: bool, mag: u64, i: usize, hit: bool, now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.fingerprint request.now.key.now }
+    requires selection { specs.Choice entries.old request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now
+        × (request.now.kind ≡ types.kv-Kind.Arith neg mag)
+        × specs.valid_int neg mag
+        × (request.now.delete ≡ false)
+    }
+    ensures index { result ≡ (i, hit) }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + 28 + length request.now.key.now + 21
+    }
+    ensures adjusted { specs.Suitable (specs.effective request.now entries.old i hit) now }
+    ensures log_delta {
+        let chosen = specs.effective request.now entries.old i hit in
+        specs.ActionLog entries.old b i hit chosen now log.old log.new
+    }
+    ensures state {
+        let chosen = specs.effective request.now entries.old i hit in
+        entries.new ≡ specs.changed entries.old b i hit chosen now log.old
+    }
+    ensures response {
+        let chosen = specs.effective request.now entries.old i hit in
+        out.new ≡ out.old ++ specs.Answer entries.old b i hit chosen now log.old false
+    }
+    ensures placement {
+        specs.bucket request.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
+    }
+    ensures preserves {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        (length entries.new ≤ 16) × specs.Unique entries.new 0
+    }
+{
+    let base = if hit {
+        match crate::command::parse_int(entries.rows()[i].value.as_slice()) {
+            Some(pair) => pair,
+            None => {
+                out.extend_from_slice(crate::command::INTEGER);
+                return (i, hit);
+            }
+        }
+    } else {
+        (false, 0)
+    };
+    let Some((rn, rm)) = crate::command::add_int(base.0, base.1, neg, mag) else {
+        out.extend_from_slice(crate::command::OVERFLOW);
+        return (i, hit);
+    };
+    if i == WAYS {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return (i, hit);
+    }
+    let deadline = if hit { keep_deadline(entries.rows()[i].deadline) } else { u64::MAX };
+    let mut buf = [0u8; 21];
+    let start = crate::resp::format_int(rn, rm, &mut buf);
+    let val = &buf[start..];
+    if let Some(j) = log {
+        let when = moment(entries.rows(), i, hit, request.key, deadline, now, j.floor);
+        if !save(log, when, true, b, i, request.key, val, deadline) {
+            out.extend_from_slice(b"-OOM journal full\r\n");
+            return (i, hit);
+        }
+    }
+    out.push(b':');
+    out.extend_from_slice(val);
+    out.extend_from_slice(b"\r\n");
+    policy::install(entries, i, request.key, val, deadline, tag, hit);
+    (i, hit)
+}
+
+#[total]
+fn access_append(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8,
+    request: &Action<'_>, i: usize, hit: bool, now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.fingerprint request.now.key.now }
+    requires selection { specs.Choice entries.old request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now
+        × (request.now.kind ≡ types.kv-Kind.Append)
+        × (request.now.delete ≡ false)
+    }
+    ensures index { result ≡ (i, hit) }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + 28 + length request.now.key.now + 4096
+    }
+    ensures adjusted { specs.Suitable (specs.effective request.now entries.old i hit) now }
+    ensures log_delta {
+        let chosen = specs.effective request.now entries.old i hit in
+        specs.ActionLog entries.old b i hit chosen now log.old log.new
+    }
+    ensures state {
+        let chosen = specs.effective request.now entries.old i hit in
+        entries.new ≡ specs.changed entries.old b i hit chosen now log.old
+    }
+    ensures response {
+        let chosen = specs.effective request.now entries.old i hit in
+        out.new ≡ out.old ++ specs.Answer entries.old b i hit chosen now log.old false
+    }
+    ensures placement {
+        specs.bucket request.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
+    }
+    ensures preserves {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        (length entries.new ≤ 16) × specs.Unique entries.new 0
+    }
+{
+    if hit {
+        let old_len = entries.rows()[i].value.len();
+        if old_len > crate::cache::MAX_VALUE || request.value.len() > crate::cache::MAX_VALUE - old_len {
+            out.extend_from_slice(crate::command::SIZE);
+            return (i, true);
+        }
+        let deadline = keep_deadline(entries.rows()[i].deadline);
+        let mut merged = Vec::with_capacity(old_len + request.value.len());
+        merged.extend_from_slice(entries.rows()[i].value.as_slice());
+        merged.extend_from_slice(request.value);
+        if let Some(j) = log {
+            let when = moment(entries.rows(), i, true, request.key, deadline, now, j.floor);
+            if !save(log, when, true, b, i, request.key, &merged, deadline) {
+                out.extend_from_slice(b"-OOM journal full\r\n");
+                return (i, true);
+            }
+        }
+        out.push(b':');
+        crate::resp::decimal(out, merged.len());
+        out.extend_from_slice(b"\r\n");
+        policy::install(entries, i, request.key, &merged, deadline, tag, true);
+        return (i, true);
+    }
+    if i == WAYS {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return (i, false);
+    }
+    if let Some(j) = log {
+        let when = moment(entries.rows(), i, false, request.key, u64::MAX, now, j.floor);
+        if !save(log, when, true, b, i, request.key, request.value, u64::MAX) {
+            out.extend_from_slice(b"-OOM journal full\r\n");
+            return (i, false);
+        }
+    }
+    out.push(b':');
+    crate::resp::decimal(out, request.value.len());
+    out.extend_from_slice(b"\r\n");
+    policy::install(entries, i, request.key, request.value, u64::MAX, tag, false);
+    (i, false)
+}
+
 // The same proof covers volatile, standalone and quorum execution. Returning
 // the chosen index and hit lets callers use the exact lookup witness.
 #[total]
@@ -100,9 +344,9 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
     request: &Action<'_>, now: u64, three: bool, out: &mut Vec<u8>) -> (usize, bool)
     requires address { b < 4096 }
     requires fingerprint { tag ≡ specs.fingerprint request.now.key.now }
-    requires request { specs.Suitable request.now now }
+    requires request { specs.Suitable request.now now × specs.WellFormed request.now }
     ensures space {
-        specs.charge log.new now ≤ specs.charge log.old now + 28 + length request.now.key.now + length request.now.value.now
+        specs.charge log.new now ≤ specs.charge log.old now + specs.action_cost request.now
     }
     ensures selection { specs.Choice entries.old request.now.key.now now result.0 result.1 }
     ensures adjusted { specs.Suitable (specs.effective request.now entries.old result.0 result.1) now }
@@ -159,6 +403,12 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
     entries.adjust(now);
     let mask = entries.mask(tag, now);
     let (i, hit) = policy::probe(entries.rows(), request.key, now, mask);
+    match request.kind {
+        Kind::Retime => return access_retime(entries, log, b, tag, request, i, hit, now, out),
+        Kind::Arith(neg, mag) => return access_arith(entries, log, b, tag, request, neg, mag, i, hit, now, out),
+        Kind::Append => return access_append(entries, log, b, tag, request, i, hit, now, out),
+        Kind::Plain => {}
+    }
     // Plain accesses, including SET GET, use the original borrowed action.
     let chosen;
     let q = if request.flags.nx || request.flags.xx || request.flags.keep {
@@ -171,16 +421,17 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
         return (i, hit);
     }
     if let Some(j) = log {
-        let when = moment(entries.rows(), i, hit, q, now, j.floor);
+        let when = moment(entries.rows(), i, hit, q.key, q.deadline, now, j.floor);
         if !save(log, when, set || (q.delete && hit), b, i, q.key, q.value, q.deadline) {
             out.extend_from_slice(b"-OOM journal full\r\n");
             return (i, hit);
         }
     }
     if set && !q.flags.get {
-        out.extend_from_slice(b"+OK\r\n");
+        if let view::View::Count = q.view { out.extend_from_slice(b":1\r\n"); }
+        else { out.extend_from_slice(b"+OK\r\n"); }
     } else if !q.flags.get && blocked(q.flags, hit) {
-        view::absent(view::View::Value, three, out);
+        view::absent(q.view, three, out);
     } else if hit {
         let e = &entries.rows()[i];
         view::present(q.view, e.value.as_slice(), e.deadline, now, out);
@@ -196,9 +447,9 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
 pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
     now: u64, three: bool, out: &mut Vec<u8>) -> (usize, bool)
     requires shape { length table.old.buckets ≡ 4096 }
-    requires request { specs.Suitable q.now now }
+    requires request { specs.Suitable q.now now × specs.WellFormed q.now }
     ensures space {
-        specs.charge log.new now ≤ specs.charge log.old now + 28 + length q.now.key.now + length q.now.value.now
+        specs.charge log.new now ≤ specs.charge log.old now + specs.action_cost q.now
     }
     ensures shape { length table.new.buckets ≡ 4096 }
     ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }

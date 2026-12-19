@@ -122,9 +122,11 @@ Sizes args i pos =
     let a = length (get_or args 0 record { now = [] }).now in
     let b = length (get_or args 1 record { now = [] }).now in
     let c = length (get_or args 2 record { now = [] }).now in
+    let d = length (get_or args 3 record { now = [] }).now in
     (1 ≤ i → 4 + 6 * i + a ≤ pos)
     × (2 ≤ i → 4 + 6 * i + a + b ≤ pos)
     × (3 ≤ i → 4 + 6 * i + a + b + c ≤ pos)
+    × (4 ≤ i → 4 + 6 * i + a + b + c + d ≤ pos)
 
 -- A concrete witness for the completeness statement, including the CRLFs.
 pub ping : Frame [ 42, 49, 13, 10, 36, 52, 13, 10, 80, 73, 78, 71, 13, 10 ]
@@ -217,7 +219,7 @@ decoded2 bytes name key empty end lead word key_ok =
     let total = size_of_payload bytes 13 end key.now key_ok in
     let bound : length name.now ≤ 3 = grind only (word, length-drop, length-take) in
     (omega, omega, omega only total, key_ok.4, key_ok.5,
-     (λ _. omega only (bound, total), λ _. omega only (bound, total), λ h. grind only h),
+     (λ _. omega only (bound, total), λ _. omega only (bound, total), λ h. grind only h, λ h. grind only h),
      (13, key_ok.0, key_ok.1, key,
         (4, 8, 3, name, lead.2, lead.3, refl, omega only lead.1, lead.4, lead.5, refl, word),
         key_ok.2, key_ok.3, key_ok.4, key_ok.6, key_ok.7, refl, key_ok.8))
@@ -230,7 +232,7 @@ decoded3 bytes name key value empty mid end lead word key_ok value_ok =
     let b = size_of_payload bytes mid end value.now value_ok in
     let bound : length name.now ≤ 3 = grind only (word, length-drop, length-take) in
     (omega, omega, omega only (a, b), value_ok.4, value_ok.5,
-     (λ _. omega only (bound, a, b), λ _. omega only (bound, a, b), λ _. omega only (bound, a, b)),
+     (λ _. omega only (bound, a, b), λ _. omega only (bound, a, b), λ _. omega only (bound, a, b), λ h. grind only h),
      (mid, value_ok.0, value_ok.1, value,
         (13, key_ok.0, key_ok.1, key,
           (4, 8, 3, name, lead.2, lead.3, refl, omega only lead.1, lead.4, lead.5, refl, word),

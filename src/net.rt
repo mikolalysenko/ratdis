@@ -54,6 +54,7 @@ struct Peer {
     sent: usize,
     shared: bool,
     closing: bool,
+    more: bool,
     interest: u8,
     active: u64,
 }
@@ -73,6 +74,7 @@ impl Peer {
             sent: 0,
             shared: false,
             closing: false,
+            more: false,
             interest: READ,
             active,
         }
@@ -142,10 +144,11 @@ impl Peer {
             self.active = now;
             if self.sent < total { return WRITE; }
         }
-        let full = total >= OUTPUT;
+        let full = total >= OUTPUT || self.more;
         self.sent = 0;
         self.output.clear();
         self.shared = false;
+        self.more = false;
         if self.closing { CLOSE }
         else if full && self.used > 0 { WRITE }
         else { READ }
@@ -155,6 +158,7 @@ impl Peer {
     #[unconfined]
     fn prepare(&mut self, store: &mut Store, now: u64) -> u8
         requires { now ≤ 9223372036854775807 }
+        requires space { specs.charge store.old.journal now ≤ 772636 }
         requires shape { length store.old.cache.buckets ≡ 4096 }
         requires unique { specs.Sound store.old.cache.buckets }
         requires configured { specs.Configured store.old.topology }
@@ -197,6 +201,7 @@ impl Peer {
     #[total]
     fn process(&mut self, store: &mut Store, now: u64) -> u8
         requires time { now ≤ 9223372036854775807 }
+        requires space { specs.charge store.old.journal now ≤ 772636 }
         requires shape { length store.old.cache.buckets ≡ 4096 }
         requires unique { specs.Sound store.old.cache.buckets }
         requires configured { specs.Configured store.old.topology }
@@ -220,9 +225,10 @@ impl Peer {
               ⊎ (result ≡ 2 × 0 < length (specs.queue self.new.output store.new.topology.slots self.new.shared)))
         }
     {
-        let (pos, close, shared) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
+        let (pos, close, shared, more) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
         if pos != 0 { self.active = now; }
         self.shared = shared;
+        self.more = more;
         self.closing = close || self.session.close;
         shift(&mut self.input, self.used, pos);
         self.used -= pos;
@@ -255,8 +261,9 @@ fn deferred(t: &Topology, f: &Frame<'_>, used: usize, remaining: usize) -> bool
 }
 
 #[total]
-fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool, bool)
+fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
     requires time { now ≤ 9223372036854775807 }
+    requires space { specs.charge store.old.journal now ≤ 772636 }
     requires open { session.old.close ≡ false }
     requires bound { length bytes.now ≤ 8192 }
     requires shape { length store.old.cache.buckets ≡ 4096 }
@@ -267,15 +274,18 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
     ensures topology { store.new.topology ≡ store.old.topology }
     ensures consumed { result.0 ≤ length bytes.now }
     ensures budget {
-        19 * specs.charge store.new.journal now ≤
-            19 * specs.charge store.old.journal now + 28 * result.0
+        specs.charge store.new.journal now ≤ specs.charge store.old.journal now + 12072
     }
     ensures serial {
         specs.BatchResult bytes.now now store.old session.old out.old result.0 store.new session.new
             (specs.queue out.new store.new.topology.slots result.2) result.1
     }
     ensures stopped {
-        session.new.close ≡ false → specs.Stopped bytes.now result.0 (specs.queue out.new store.new.topology.slots result.2)
+        session.new.close ≡ false → result.3 ≡ false →
+        specs.Stopped bytes.now result.0 (specs.queue out.new store.new.topology.slots result.2)
+    }
+    ensures more {
+        result.3 ≡ true → (result.0 < length bytes.now) × (result.2 ≡ false) × (0 < length out.new)
     }
     ensures shared {
         result.2 ≡ true → (length out.new < 65536) × (0 < length store.new.topology.slots)
@@ -286,25 +296,37 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
     // borrowed arguments before dispatch, including on an arity change.
     let mut request = Frame::blank();
     let mut pos = 0;
+    let start = match &store.journal {
+        None => 0,
+        Some(j) => j.charge(now),
+    };
     while pos < bytes.len() && out.len() < OUTPUT && !session.close {
         match resp::parse(&bytes[pos..], &mut request) {
             Ok(()) => {
                 // Share a full group, a lone map or a large final map.
                 // Only a full group can leave a suffix for EPOLLOUT.
                 if deferred(&store.topology, &request, out.len(), bytes.len() - pos) {
-                    return (pos + request.used, false, true);
+                    return (pos + request.used, false, true, false);
+                }
+                let need = crate::command::cost(&request);
+                let cur = match &store.journal {
+                    None => 0,
+                    Some(j) => j.charge(now),
+                };
+                if cur.saturating_sub(start) > 12072 - need {
+                    return (pos, false, false, true);
                 }
                 store.execute(&request, session, now, out);
                 pos += request.used;
             }
-            Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false, false),
+            Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false, false, false),
             Err(_) => {
                 out.extend_from_slice(b"-ERR Protocol error\r\n");
-                return (pos, true, false);
+                return (pos, true, false, false);
             }
         }
     }
-    (pos, false, false)
+    (pos, false, false, false)
 }
 
 fn transient(e: &io::Error) -> bool {
@@ -463,6 +485,7 @@ fn flush(journal: &mut Option<crate::journal::Journal>, peers: &[Option<Peer>], 
 #[unconfined]
 fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64) -> u8
     requires time { now ≤ 9223372036854775807 }
+    requires space { specs.charge store.old.journal now ≤ 772636 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
     requires topology { specs.Configured store.old.topology }
     ensures table { (length store.new.cache.buckets ≡ 4096) × specs.Sound store.new.cache.buckets }

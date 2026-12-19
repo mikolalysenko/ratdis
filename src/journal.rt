@@ -488,6 +488,14 @@ impl Journal {
         !self.pending.is_empty()
     }
 
+    #[total]
+    pub fn charge(&self, now: u64) -> usize
+        requires { length self.now.pending + cond (ltb self.now.floor now) 28 0 ≤ 1073741824 }
+        ensures { result ≡ length self.now.pending + cond (ltb self.now.floor now) 28 0 }
+    {
+        self.pending.len() + if self.floor < now { 28 } else { 0 }
+    }
+
     pub fn due(&self) -> bool {
         self.threshold != 0 && self.synced >= self.threshold
     }

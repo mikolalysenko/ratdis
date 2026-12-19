@@ -3,18 +3,19 @@
 -- a hash function or a representation for an absent value.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.specs.Key use cache-Entry as Entry
-from Rattle.ratdis.types use kv-Action, journal-Journal, view-View, resp-Frame
+from Rattle.ratdis.types use kv-Action, kv-Kind, journal-Journal, view-View, resp-Frame
 from Rattle.ratdis.specs.Transition use Table, put
-from Rattle.ratdis.specs.Store use Cell, Choice, Lookup, Served, Sound, at_index, effective,
-    allowed, changed, full, Answer, Suitable, Placed, inherited
+from Rattle.ratdis.specs.Store use Cell, Choice, Lookup, Served, Sound, at_index, effective, effective_key,
+    allowed, changed, full, Answer, Suitable, Placed, inherited, keep_deadline,
+    arith_result, integer_err, overflow_err, size_err, number_reply, of_signed, signed_reply
 from Rattle.ratdis.specs.Hash use bucket
-from Rattle.ratdis.specs.View use found, missing
-from Rattle.ratdis.specs.Dispatch use Command
+from Rattle.ratdis.specs.View use found, missing, parse_signed, add_int, valid_int, of_signed_len, parse_signed_valid
+from Rattle.ratdis.specs.Dispatch use Command, StringCommand, arg
 from Rattle.ratdis.specs.Options use plain_flags, SetOptions
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, at_bound, at_end, at_front, same_or_not
 from RattleGenerated.Prelude use Some, None, Option
 from native.List use get_elem?, get_or, get_elem?-eq-get_or, length, length-append, length-set, set, set-get_or
-from native.Bool use eqb, ltb
+from native.Bool use eqb, ltb, leb
 from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
 from std.Logic use ◌↔◌, ◌⊎◌, inl, inr, ◌≢◌
 from std.Path use ◌≡◌, refl, sym, subst
@@ -178,19 +179,88 @@ kept : (t : Table) (key : List ℕ) (now : ℕ) (v : Option Entry) →
     Observe t key now v → State t t key now v
 kept t key now v prior = (prior, λ b i e apart live. ((λ a. a), λ a. a))
 
--- A store request coming from an actual frame has exactly two forms.
--- A read or a deletion has no SET flags. A SET returns either the old
--- string or its success status and cannot also request a deletion.
+-- A store request coming from an actual frame has one of five forms:
+-- plain read/delete, plain SET/SETEX/PSETEX/SETNX/GETSET, retime/persist,
+-- signed integer arithmetic, or bounded append.
 abbrev form : kv-Action → Type 0
-form q = ((q.deadline ≡ 0) × (q.flags ≡ plain_flags))
-    ⊎ ((0 < q.deadline) × (q.view ≡ view-View.Value) × (q.delete ≡ false))
+form q =
+    ((q.kind ≡ kv-Kind.Plain) × (q.deadline ≡ 0) × (q.flags ≡ plain_flags))
+    ⊎ ((q.kind ≡ kv-Kind.Plain) × (0 < q.deadline) × (q.delete ≡ false)
+        × ((q.view ≡ view-View.Value) ⊎ ((q.view ≡ view-View.Count) × (q.flags.get ≡ false))))
+    ⊎ ((q.kind ≡ kv-Kind.Retime) × (0 < q.deadline) × (q.delete ≡ false)
+        × (q.flags.xx ≡ true) × (q.flags.nx ≡ false) × (q.view ≡ view-View.Count))
+    ⊎ ((neg : Bool) × (mag : ℕ) × (q.kind ≡ kv-Kind.Arith neg mag) × valid_int neg mag × (q.delete ≡ false))
+    ⊎ ((q.kind ≡ kv-Kind.Append) × (q.delete ≡ false))
 
 positive : (f : resp-Frame) (q : kv-Action) (now : ℕ) →
     SetOptions f now q.flags q.deadline → 0 < q.deadline
 positive f q now options = grind only options.1
 
+formed_string : (f : resp-Frame) (now : ℕ) (q : kv-Action) → StringCommand f now q → form q
+formed_string f now q s =
+    elim s [
+        inl sx ↦ grind only sx
+      | inr r1 ↦ elim r1 [
+            inl px ↦ grind only px
+          | inr r2 ↦ elim r2 [
+                inl nx ↦ grind only nx
+              | inr r3 ↦ elim r3 [
+                    inl gs ↦ grind only gs
+                  | inr r4 ↦ elim r4 [
+                        inl gr ↦ grind only gr
+                      | inr r5 ↦ elim r5 [
+                            inl ap ↦ grind only ap
+                          | inr r6 ↦ elim r6 [
+                                inl inc ↦ grind only inc
+                              | inr r7 ↦ elim r7 [
+                                    inl dec ↦ grind only dec
+                                  | inr r8 ↦ elim r8 [
+                                        inl incb ↦
+                                            let v = parse_signed_valid (arg f 2) incb.2 incb.3 incb.4 in
+                                            grind only (incb, v)
+                                      | inr r9 ↦ elim r9 [
+                                            inl decb ↦
+                                                let v = parse_signed_valid (arg f 2) decb.2 decb.3 decb.4 in
+                                                grind only (decb, v)
+                                          | inr r10 ↦ elim r10 [
+                                                inl per ↦ grind only per
+                                              | inr r11 ↦ elim r11 [
+                                                    inl ex ↦ grind only ex
+                                                  | inr r12 ↦ elim r12 [
+                                                        inl pex ↦ grind only pex
+                                                      | inr r13 ↦ elim r13 [
+                                                            inl exa ↦ grind only exa
+                                                          | inr pexa ↦ grind only pexa
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
 formed : (f : resp-Frame) (now : ℕ) (q : kv-Action) → Command f now q → form q
-formed f now q valid = grind only (valid.1, positive f q now)
+formed f now q valid =
+    elim valid.1 [
+        inl g ↦ grind only g
+      | inr r1 ↦ elim r1 [
+            inl d ↦ grind only d
+          | inr r2 ↦ elim r2 [
+                inl s ↦ grind only (s, positive f q now s.2)
+              | inr r3 ↦ elim r3 [
+                    inl e ↦ grind only e
+                  | inr str ↦ formed_string f now q str
+                ]
+            ]
+        ]
+    ]
 
 -- The logical model knows only absence, the entry and the command.
 -- Its transition and reply do not consult the physical choice or journal.
@@ -205,18 +275,75 @@ lease q old = elim old [
 
 abbrev pub next : kv-Action → Option Entry → Option Entry
 next q old =
-    let e : Entry = record { key = q.key.now; value = q.value.now; deadline = lease q old } in
-    cond (eqb q.deadline 0) (cond q.delete None old)
-        (cond (permitted q old) (Some e) old)
+    elim q.kind [
+        kv-Kind.Plain ↦
+            let e : Entry = record { key = q.key.now; value = q.value.now; deadline = lease q old } in
+            cond (eqb q.deadline 0) (cond q.delete None old)
+                (cond (permitted q old) (Some e) old)
+      | kv-Kind.Retime ↦
+            elim old [
+                None ↦ None
+              | Some e ↦
+                    let already = eqb q.deadline 18446744073709551615 && eqb e.deadline 18446744073709551615 in
+                    cond already (Some e) (Some record { key = q.key.now; value = e.value; deadline = q.deadline })
+            ]
+      | kv-Kind.Arith neg mag ↦
+            elim old [
+                None ↦ Some record { key = q.key.now; value = of_signed neg mag; deadline = 18446744073709551615 }
+              | Some e ↦ elim (arith_result true e.value neg mag) [
+                    None ↦ Some e
+                  | Some p ↦ Some record { key = q.key.now; value = of_signed p.0 p.1; deadline = e.deadline }
+                ]
+            ]
+      | kv-Kind.Append ↦
+            elim old [
+                None ↦ Some record { key = q.key.now; value = q.value.now; deadline = 18446744073709551615 }
+              | Some e ↦
+                    let bytes = e.value ++ q.value.now in
+                    cond (leb (length bytes) 4096)
+                        (Some record { key = q.key.now; value = bytes; deadline = e.deadline })
+                        (Some e)
+            ]
+    ]
 
 abbrev pub response : kv-Action → Option Entry → ℕ → Bool → List ℕ
 response q old now three =
-    let read : List ℕ = elim old [
-        None ↦ missing q.view three
-      | Some e ↦ found q.view e.value e.deadline now
-    ] in
-    cond (eqb q.deadline 0 || q.flags.get) read
-        (cond (permitted q old) [ 43, 79, 75, 13, 10 ] (missing view-View.Value three))
+    elim q.kind [
+        kv-Kind.Plain ↦
+            let read : List ℕ = elim old [
+                None ↦ missing q.view three
+              | Some e ↦ found q.view e.value e.deadline now
+            ] in
+            cond (eqb q.deadline 0 || q.flags.get) read
+                (cond (permitted q old)
+                    (elim q.view [ view-View.Count ↦ [ 58, 49, 13, 10 ] | _ ↦ [ 43, 79, 75, 13, 10 ] ])
+                    (missing q.view three))
+      | kv-Kind.Retime ↦
+            elim old [
+                None ↦ [ 58, 48, 13, 10 ]
+              | Some e ↦
+                    let already = eqb q.deadline 18446744073709551615 && eqb e.deadline 18446744073709551615 in
+                    cond already [ 58, 48, 13, 10 ] [ 58, 49, 13, 10 ]
+            ]
+      | kv-Kind.Arith neg mag ↦
+            elim old [
+                None ↦ signed_reply neg mag
+              | Some e ↦ elim (parse_signed e.value) [
+                    None ↦ integer_err
+                  | Some base ↦ elim (add_int base.0 base.1 neg mag) [
+                        None ↦ overflow_err
+                      | Some p ↦ signed_reply p.0 p.1
+                    ]
+                ]
+            ]
+      | kv-Kind.Append ↦
+            elim old [
+                None ↦ number_reply (length q.value.now)
+              | Some e ↦
+                    let bytes = e.value ++ q.value.now in
+                    cond (leb (length bytes) 4096) (number_reply (length bytes)) size_err
+            ]
+    ]
 
 -- Interpret the concrete write/delete/read after the condition is decided.
 abbrev installed : kv-Action → Option Entry → Option Entry
@@ -272,33 +399,182 @@ physical t u q now i hit log inside choice valid lookup space fits effect =
             ]
     ]
 
--- A checked hit is the only place KEEPTTL can matter. The abstract
--- register has no deadline range check. Placed proves the run-time
--- fallback for an unrepresentable recovered deadline unreachable.
+add_int_valid : (an : Bool) (am : ℕ) (bn : Bool) (bm : ℕ) (p : Bool × ℕ) →
+    valid_int an am → valid_int bn bm → add_int an am bn bm ≡ Some p → valid_int p.0 p.1
+add_int_valid an am bn bm p a b eq = grind only (a, b, eq)
+
+arith_result_valid_step : (val : List ℕ) (parsed : Option (Bool × ℕ)) (neg : Bool) (mag : ℕ) (p : Bool × ℕ) →
+    parse_signed val ≡ parsed → valid_int neg mag →
+    elim parsed [ None ↦ None | Some base ↦ add_int base.0 base.1 neg mag ] ≡ Some p →
+    valid_int p.0 p.1
+arith_result_valid_step _ None _ _ _ _ _ eq = absurd (grind only eq)
+arith_result_valid_step val (Some base) neg mag p parsed ok eq =
+    add_int_valid base.0 base.1 neg mag p
+        (parse_signed_valid val base.0 base.1 parsed) ok eq
+
+arith_result_valid : (hit : Bool) (val : List ℕ) (neg : Bool) (mag : ℕ) (p : Bool × ℕ) →
+    valid_int neg mag → arith_result hit val neg mag ≡ Some p → valid_int p.0 p.1
+arith_result_valid false _ neg mag p ok eq = add_int_valid false 0 neg mag p (omega) ok (grind only eq)
+arith_result_valid true val neg mag p ok eq =
+    arith_result_valid_step val (parse_signed val) neg mag p refl ok eq
+
+-- A checked hit is the only place KEEPTTL or inherited deadline can matter.
+-- Placed proves the run-time deadline/value bounds unreachable.
 selection : (q : kv-Action) (es : List Entry) (b i now : ℕ) (hit : Bool) →
     form q → Placed es b → Choice es q.key.now now i hit →
     let old = prior es i hit in
     let chosen = effective q es i hit in
     (installed chosen old ≡ next q old)
-    × (ltb 0 chosen.deadline ≡ (ltb 0 q.deadline && permitted q old))
-selection q es b i now false valid placed choice = grind only valid
+    × (chosen.kind ≡ q.kind)
+selection q es b i now false valid placed choice =
+    elim valid [
+        inl rd ↦ grind only rd
+      | inr r1 ↦ elim r1 [
+            inl st ↦ grind only st
+          | inr r2 ↦ elim r2 [
+                inl rt ↦ grind only rt
+              | inr r3 ↦ elim r3 [
+                    inl ar ↦
+                        let fit = of_signed_len ar.0 ar.1 ar.3 in
+                        grind only (ar, fit)
+                  | inr ap ↦ grind only ap
+                ]
+            ]
+        ]
+    ]
 selection q es b i now true valid placed choice =
     let p = choice.2 refl in
     let same = exact es i p.1 p.2 in
     let inherit = inherited es b i q p.1 placed p.2 in
-    grind only (valid, same, inherit, p.4)
+    let res = placed i p.1 p.2 in
+    elim valid [
+        inl rd ↦ grind only (rd, same, p.4)
+      | inr r1 ↦ elim r1 [
+            inl st ↦ grind only (st, same, inherit, res, p.4)
+          | inr r2 ↦ elim r2 [
+                inl rt ↦ grind only (rt, same, res, p.4)
+              | inr r3 ↦ elim r3 [
+                    inl ar ↦
+                        let out_ok : (x : Bool × ℕ) → arith_result true p.1.value ar.0 ar.1 ≡ Some x →
+                            length (of_signed x.0 x.1) ≤ 4096 =
+                            λ x eq. omega only (of_signed_len x.0 x.1
+                                (arith_result_valid true p.1.value ar.0 ar.1 x ar.3 eq)) in
+                        grind only (ar, same, res, p.4, out_ok)
+                  | inr ap ↦ grind only (ap, same, res, p.4, length-append p.1.value q.value.now)
+                ]
+            ]
+        ]
+    ]
 
 responded : (q : kv-Action) (es : List Entry) (b i now : ℕ) (hit : Bool)
     (log : Option journal-Journal) (three : Bool) →
     let old = prior es i hit in
     let chosen = effective q es i hit in
-    form q → full chosen i ≡ false → allowed es b i hit chosen now log ≡ true →
-    ltb 0 chosen.deadline ≡ (ltb 0 q.deadline && permitted q old) →
+    form q → Placed es b → Choice es q.key.now now i hit →
+    full chosen i ≡ false → allowed es b i hit chosen now log ≡ true →
     Answer es b i hit chosen now log three ≡ response q old now three
-responded q es b i now true log three valid free fits selected =
-    grind only (valid, free, fits, selected)
-responded q es b i now false log three valid free fits selected =
-    grind only (valid, free, fits, selected)
+responded q es b i now false log three valid placed choice free fits =
+    elim valid [
+        inl rd ↦ grind only (rd, free, fits)
+      | inr r1 ↦ elim r1 [
+            inl st ↦ grind only (st, free, fits)
+          | inr r2 ↦ elim r2 [
+                inl rt ↦ grind only (rt, free, fits)
+              | inr r3 ↦ elim r3 [
+                    inl ar ↦ grind only (ar, free, fits)
+                  | inr ap ↦ grind only (ap, free, fits)
+                ]
+            ]
+        ]
+    ]
+responded q es b i now true log three valid placed choice free fits =
+    let p = choice.2 refl in
+    let same = exact es i p.1 p.2 in
+    let res = placed i p.1 p.2 in
+    elim valid [
+        inl rd ↦ grind only (rd, same, free, fits)
+      | inr r1 ↦ elim r1 [
+            inl st ↦ grind only (st, same, free, fits)
+          | inr r2 ↦ elim r2 [
+                inl rt ↦ grind only (rt, same, res, free, fits)
+              | inr r3 ↦ elim r3 [
+                    inl ar ↦ grind only (ar, same, res, free, fits)
+                  | inr ap ↦ grind only (ap, same, res, free, fits, length-append p.1.value q.value.now)
+                ]
+            ]
+        ]
+    ]
+
+rejected_answer_none : (es : List Entry) (b i : ℕ) (chosen : kv-Action) (now : ℕ)
+    (log : Option journal-Journal) →
+    chosen.deadline ≡ 0 → chosen.delete ≡ false →
+    (full chosen i ≡ true ⊎ allowed es b i true chosen now log ≡ false) → ⊥
+rejected_answer_none es b i chosen now log zero keep error =
+    elim log [
+        None ↦ grind only (zero, keep, error)
+      | Some j ↦ grind only (zero, keep, error)
+    ]
+
+rejected_answer_arith : (q : kv-Action) (es : List Entry) (b i : ℕ) (hit : Bool) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) (neg : Bool) (mag : ℕ) (res : Option (Bool × ℕ)) →
+    q.kind ≡ kv-Kind.Arith neg mag → valid_int neg mag → q.delete ≡ false →
+    arith_result hit (at_index es i).value neg mag ≡ res →
+    (full (effective q es i hit) i ≡ true ⊎ allowed es b i hit (effective q es i hit) now log ≡ false) →
+    Answer es b i hit (effective q es i hit) now log three ≡
+        cond (full (effective q es i hit) i)
+            [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]
+rejected_answer_arith q es b i false now log three neg mag None _ ok _ eq _ =
+    absurd (grind only (ok, eq))
+rejected_answer_arith q es b i true now log three neg mag None kind _ del eq error =
+    absurd (rejected_answer_none es b i (effective q es i true) now log
+        (grind only (kind, eq)) (grind only (kind, eq, del)) error)
+rejected_answer_arith q es b i hit now log three neg mag (Some p) kind ok _ eq error =
+    let fit : length (of_signed p.0 p.1) ≤ 4096 =
+        omega only (of_signed_len p.0 p.1 (arith_result_valid hit (at_index es i).value neg mag p ok eq)) in
+    grind only (kind, eq, fit, error)
+
+rejected_answer_append : (q : kv-Action) (es : List Entry) (b i : ℕ) (hit : Bool) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) →
+    q.kind ≡ kv-Kind.Append → q.delete ≡ false →
+    (full (effective q es i hit) i ≡ true ⊎ allowed es b i hit (effective q es i hit) now log ≡ false) →
+    Answer es b i hit (effective q es i hit) now log three ≡
+        cond (full (effective q es i hit) i)
+            [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]
+rejected_answer_append q es b i false now log three kind del error = grind only (kind, del, error)
+rejected_answer_append q es b i true now log three kind del error =
+    let fit : leb (length (at_index es i).value + length q.value.now) 4096 ≡ true ⊎
+        leb (length (at_index es i).value + length q.value.now) 4096 ≡ false = grind in
+    elim fit [
+        inl ok ↦ grind only (kind, del, ok, error)
+      | inr bad ↦ absurd (rejected_answer_none es b i (effective q es i true) now log
+            (grind only (kind, bad)) (grind only (kind, bad, del)) error)
+    ]
+
+rejected_answer : (q : kv-Action) (es : List Entry) (b i : ℕ) (hit : Bool) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) →
+    let chosen = effective q es i hit in
+    form q → (full chosen i ≡ true ⊎ allowed es b i hit chosen now log ≡ false) →
+    Answer es b i hit chosen now log three ≡
+        cond (full chosen i)
+            [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]
+rejected_answer q es b i hit now log three valid error =
+    elim valid [
+        inl rd ↦ grind only (rd, error)
+      | inr r1 ↦ elim r1 [
+            inl st ↦ grind only (st, error)
+          | inr r2 ↦ elim r2 [
+                inl rt ↦ grind only (rt, error)
+              | inr r3 ↦ elim r3 [
+                    inl ar ↦ rejected_answer_arith q es b i hit now log three ar.0 ar.1
+                        (arith_result hit (at_index es i).value ar.0 ar.1) ar.2 ar.3 ar.4 refl error
+                  | inr ap ↦ rejected_answer_append q es b i hit now log three ap.0 ap.1 error
+                ]
+            ]
+        ]
+    ]
 
 abbrev pub Capacity : List ℕ → List ℕ → Type 0
 Capacity prefix output =
@@ -325,20 +601,31 @@ refines f q now before after j k three prefix output i hit command sound served 
     let old = prior es i hit in
     let chosen = effective q es i hit in
     let decision = allowed es b i hit chosen now j in
+    let shape = formed f now q command in
     let rejected : (full chosen i ≡ true) ⊎ (decision ≡ false) → (before ≡ after) × Capacity prefix output =
-        λ error. grind only (served.2, served.3, set-get_or before b [], error) in
+        λ error.
+            let msg = rejected_answer q es b i hit now j three shape error in
+            grind only (served.2, served.3, set-get_or before b [], error, msg) in
     let cases : ((full chosen i ≡ true) ⊎ (decision ≡ false))
         ⊎ ((full chosen i ≡ false) × (decision ≡ true)) = grind in
     elim cases [
         inl error ↦ inl (rejected error)
       | inr success ↦
-            let lookup = served.4 sound in
-            let shape = formed f now q command in
+            let key_same = effective_key q es i hit in
+            let choice = subst (λ k. Choice es k now i hit) key_same served.0 in
+            let lookup = subst (λ k. Lookup before k now i hit) key_same (served.4 sound) in
             let well = sound b es (get_elem?-eq-get_or before [] served.6) in
-            let effect = selection q es b i now hit shape well.2 served.0 in
-            let change = physical before after chosen now i hit j served.6 served.0 served.7
-                lookup success.0 success.1 served.2 in
-            let answer = responded q es b i now hit j three shape success.0 success.1 effect.1 in
+            let effect = selection q es b i now hit shape well.2 choice in
+            let inside = subst (λ k. bucket k < length before) (sym key_same) served.6 in
+            let row_eq = subst (λ k. row before (bucket k) ≡ es) (sym key_same) refl in
+            let c_choice = subst (λ r. Choice r chosen.key.now now i hit) (sym row_eq) served.0 in
+            let c_table = subst (λ k. after ≡ set before (bucket k) (changed (row before (bucket k)) (bucket k) i hit chosen now j)) (sym key_same) served.2 in
+            let c_allowed = subst (λ k. allowed (row before (bucket k)) (bucket k) i hit chosen now j ≡ true) (sym key_same) success.1 in
+            let change = physical before after chosen now i hit j inside c_choice served.7
+                (served.4 sound) success.0 c_allowed c_table in
+            let change_old = subst (λ r. State before after chosen.key.now now (installed chosen (prior r i hit))) row_eq change in
+            let answer = responded q es b i now hit j three shape well.2 choice success.0 success.1 in
             inr (old, observed before key now i hit lookup, grind only (served.3, answer),
-                subst (λ v. State before after key now v) effect.0 change)
+                subst (λ v. State before after key now v) effect.0
+                    (subst (λ k. State before after k now (installed chosen old)) key_same change_old))
     ]

@@ -232,6 +232,26 @@ pub fn decimal(out: &mut Vec<u8>, mut n: usize)
 }
 
 #[total]
+pub fn format_int(neg: bool, mag: u64, buf: &mut [u8; 21]) -> usize
+    ensures bound { result ≤ 21 }
+    ensures exact { drop result buf.new ≡ specs.of_signed neg mag }
+{
+    let mut n = mag as usize;
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 { break; }
+    }
+    if neg {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    i
+}
+
+#[total]
 pub fn bulk(out: &mut Vec<u8>, payload: &[u8])
     ensures exact { out.new ≡ out.old ++ specs.bulk payload.now }
     ensures space { length out.new ≤ length out.old + length payload.now + 25 }

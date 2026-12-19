@@ -29,7 +29,7 @@ pub from Options use plain_flags, set_token, scanned_options, set_tail, SetOptio
 pub mod Short
 pub from Short use Codes
 pub mod Dispatch
-pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, Command, Handled
+pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, StringWord, ExpireCommand, StringCommand, Command, Handled, cost, ttl_at, nx_flags, xx_flags, get_flags
 pub mod Copy
 pub from Copy use Span, Doing, Block, Copied
 pub mod Rename
@@ -68,9 +68,9 @@ pub mod KeyHistory
 pub mod PipelineKeys
 pub mod GroupKeys
 pub mod View
-pub from View use number_reply, expiry_value, missing, found
+pub from View use number_reply, of_signed, signed_reply, valid_int, add_int, parse_signed, SignedValue, is_positive, range_bounds, expiry_value, missing, found
 pub mod Store
-pub from Store use blocked, effective, SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, same_key, ActionLog, Answer, changed, Choice, bulk
+pub from Store use blocked, effective, SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, moment_at, keep_deadline, action_cost, WellFormed, arith_result, integer_err, overflow_err, size_err, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod BulkHeader
 pub from BulkHeader use BulkDigits
 pub mod Request

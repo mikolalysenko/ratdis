@@ -2,16 +2,20 @@
 use crate::cache::{Cache, MAX_KEY, MAX_VALUE};
 use crate::cluster::Topology;
 use crate::journal::Journal;
-use crate::kv::Action;
+use crate::kv::{Action, Kind};
 use crate::setopt;
 use crate::view::View;
 use crate::resp::Frame;
 use crate::client::Session;
 
 pub const BAD: &[u8] = b"-ERR syntax error\r\n";
-const SIZE: &[u8] = b"-ERR item too large\r\n";
+pub const SIZE: &[u8] = b"-ERR item too large\r\n";
 pub const INTEGER: &[u8] = b"-ERR value is not an integer or out of range\r\n";
+pub const OVERFLOW: &[u8] = b"-ERR increment or decrement would overflow\r\n";
+const DEC_OVERFLOW: &[u8] = b"-ERR decrement would overflow\r\n";
 pub const INVALID_TTL: &[u8] = b"-ERR invalid expire time in 'set' command\r\n";
+const MIN_MAG: u64 = 9223372036854775808;
+const MAX_MAG: u64 = 9223372036854775807;
 
 // Only positive canonical base-ten integers can create a lease. All
 // acceptable absolute times fit within the signed 64-bit millisecond range.
@@ -66,14 +70,85 @@ fn positive(text: &[u8]) -> Option<u64>
 }
 
 #[total]
+pub fn parse_int(text: &[u8]) -> Option<(bool, u64)>
+    ensures exact { result ≡ specs.parse_signed text.now }
+    ensures sound {
+        elim result [
+            Some p ↦ specs.SignedValue text.now p.0 p.1 × specs.valid_int p.0 p.1
+          | None ↦ specs.Signed text.now → ⊥
+        ]
+    }
+{
+    if text.len() == 1 && text[0] == b'0' { return Some((false, 0)); }
+    if !text.is_empty() && text[0] == b'-' {
+        let mag = positive(&text[1..])?;
+        return Some((true, mag));
+    }
+    let mag = positive(text)?;
+    if mag > MAX_MAG { return None; }
+    Some((false, mag))
+}
+
+#[total]
+pub fn add_int(a_neg: bool, a_mag: u64, b_neg: bool, b_mag: u64) -> Option<(bool, u64)>
+    requires valid { specs.valid_int a_neg a_mag × specs.valid_int b_neg b_mag }
+    ensures exact { result ≡ specs.add_int a_neg a_mag b_neg b_mag }
+    ensures valid { elim result [ Some p ↦ specs.valid_int p.0 p.1 | None ↦ ⊤ ] }
+{
+    if a_neg == b_neg {
+        let limit = if a_neg { MIN_MAG } else { MAX_MAG };
+        if a_mag > limit - b_mag { return None; }
+        Some((a_neg, a_mag + b_mag))
+    } else if a_mag == b_mag {
+        Some((false, 0))
+    } else if a_mag > b_mag {
+        Some((a_neg, a_mag - b_mag))
+    } else {
+        Some((b_neg, b_mag - a_mag))
+    }
+}
+
+#[total]
 pub fn signed(text: &[u8]) -> bool
     ensures valid { result ≡ true → specs.Signed text.now }
     ensures complete { specs.Signed text.now → result ≡ true }
 {
-    if text.len() == 1 && text[0] == b'0' { return true; }
-    if !text.is_empty() && text[0] == b'-' { return positive(&text[1..]).is_some(); }
-    let Some(n) = positive(text) else { return false; };
-    n <= i64::MAX as u64
+    parse_int(text).is_some()
+}
+
+// Return Ok(Some(end)) for a future deadline, Ok(None) for a non-positive
+// relative TTL or past/present absolute timestamp (immediate delete), or
+// Err(true) for an out-of-range expire time and Err(false) for a non-integer.
+#[total]
+fn ttl_at(now: u64, text: &[u8], seconds: bool, absolute: bool) -> Result<Option<u64>, bool>
+    requires time { now ≤ 9223372036854775807 }
+    ensures { result ≡ specs.ttl_at now text.now seconds absolute }
+    ensures valid {
+        elim result [
+            Ok o ↦ elim o [
+                Some end ↦ (now < end) × (end ≤ 9223372036854775807)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let Some((neg, mag)) = parse_int(text) else { return Err(false); };
+    if neg || mag == 0 { return Ok(None); }
+    if absolute {
+        let end = if seconds {
+            if mag > 9223372036854775 { return Err(true); }
+            mag * 1000
+        } else {
+            mag
+        };
+        if end <= now { return Ok(None); }
+        return Ok(Some(end));
+    }
+    match crate::policy::deadline(now, mag, seconds) {
+        Some(end) => Ok(Some(end)),
+        None => Err(true),
+    }
 }
 
 #[total]
@@ -149,13 +224,222 @@ fn short(name: &[u8]) -> u32
     u32::from_le_bytes([name[0], name[1], name[2], 0]) | 0x202020
 }
 
+// Single-key string and TTL commands beyond GET/SET/DEL and the 2-arg views.
+#[total]
+fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
+    requires time { now ≤ 9223372036854775807 }
+    requires count { 1 ≤ request.now.count }
+    ensures controls {
+        elim result [
+            Some p ↦ elim p [
+                types.command-Plan.Data _ ↦ specs.DataWord request.now
+              | types.command-Plan.Reply _ ↦ specs.DataWord request.now
+              | types.command-Plan.Control ↦ ⊥
+            ]
+          | None ↦ ⊤
+        ]
+    }
+    ensures sound {
+        elim result [
+            Some p ↦ elim p [
+                types.command-Plan.Data q ↦
+                    specs.Command request.now now q × specs.Suitable q now × specs.WellFormed q
+              | types.command-Plan.Reply _ ↦ ⊤
+              | types.command-Plan.Control ↦ ⊥
+            ]
+          | None ↦ specs.StringWord (specs.name request.now) → ⊥
+        ]
+    }
+    ensures complete {
+        (q : types.kv-Action) → specs.StringWord (specs.name request.now) →
+        specs.Command request.now now q → result ≡ Some (types.command-Plan.Data q)
+    }
+{
+    let args = &request.args;
+    let count = request.count;
+    let name = args[0];
+    let key = args[1];
+    let plain = setopt::plain();
+    let nx = setopt::Flags { nx: true, xx: false, get: false, keep: false };
+    let xx = setopt::Flags { nx: false, xx: true, get: false, keep: false };
+    let get = setopt::Flags { nx: false, xx: false, get: true, keep: false };
+    if word(name, b"SETEX") || word(name, b"PSETEX") {
+        let secs = word(name, b"SETEX");
+        if count != 4 {
+            return Some(Plan::Reply(if secs {
+                b"-ERR wrong number of arguments for 'setex' command\r\n"
+            } else {
+                b"-ERR wrong number of arguments for 'psetex' command\r\n"
+            }));
+        }
+        if key.len() > MAX_KEY || args[3].len() > MAX_VALUE { return Some(Plan::Reply(SIZE)); }
+        let Some(end) = expiration(now, args[2], secs) else {
+            return Some(Plan::Reply(if signed(args[2]) {
+                if secs { b"-ERR invalid expire time in 'setex' command\r\n" }
+                else { b"-ERR invalid expire time in 'psetex' command\r\n" }
+            } else { INTEGER }));
+        };
+        return Some(Plan::Data(Action {
+            key, value: args[3], deadline: end, delete: false, view: View::Value, flags: plain, kind: Kind::Plain,
+        }));
+    }
+    if word(name, b"SETNX") {
+        if count != 3 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'setnx' command\r\n")); }
+        if key.len() > MAX_KEY || args[2].len() > MAX_VALUE { return Some(Plan::Reply(SIZE)); }
+        return Some(Plan::Data(Action {
+            key, value: args[2], deadline: u64::MAX, delete: false, view: View::Count, flags: nx, kind: Kind::Plain,
+        }));
+    }
+    if word(name, b"GETSET") {
+        if count != 3 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'getset' command\r\n")); }
+        if key.len() > MAX_KEY || args[2].len() > MAX_VALUE { return Some(Plan::Reply(SIZE)); }
+        return Some(Plan::Data(Action {
+            key, value: args[2], deadline: u64::MAX, delete: false, view: View::Value, flags: get, kind: Kind::Plain,
+        }));
+    }
+    if word(name, b"GETRANGE") {
+        if count != 4 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'getrange' command\r\n")); }
+        if key.len() > MAX_KEY { return Some(Plan::Reply(SIZE)); }
+        let Some((sn, sm)) = parse_int(args[2]) else { return Some(Plan::Reply(INTEGER)); };
+        let Some((en, em)) = parse_int(args[3]) else { return Some(Plan::Reply(INTEGER)); };
+        return Some(Plan::Data(Action {
+            key, value: b"", deadline: 0, delete: false, view: View::Range(sn, sm, en, em), flags: plain, kind: Kind::Plain,
+        }));
+    }
+    if word(name, b"APPEND") {
+        if count != 3 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'append' command\r\n")); }
+        if key.len() > MAX_KEY || args[2].len() > MAX_VALUE { return Some(Plan::Reply(SIZE)); }
+        return Some(Plan::Data(Action {
+            key, value: args[2], deadline: u64::MAX, delete: false, view: View::Length, flags: plain, kind: Kind::Append,
+        }));
+    }
+    if word(name, b"INCR") || word(name, b"DECR") {
+        let dec = word(name, b"DECR");
+        if count != 2 {
+            return Some(Plan::Reply(if dec {
+                b"-ERR wrong number of arguments for 'decr' command\r\n"
+            } else {
+                b"-ERR wrong number of arguments for 'incr' command\r\n"
+            }));
+        }
+        if key.len() > MAX_KEY { return Some(Plan::Reply(SIZE)); }
+        return Some(Plan::Data(Action {
+            key, value: b"", deadline: 0, delete: false, view: View::Count, flags: plain, kind: Kind::Arith(dec, 1),
+        }));
+    }
+    if word(name, b"INCRBY") || word(name, b"DECRBY") {
+        let dec = word(name, b"DECRBY");
+        if count != 3 {
+            return Some(Plan::Reply(if dec {
+                b"-ERR wrong number of arguments for 'decrby' command\r\n"
+            } else {
+                b"-ERR wrong number of arguments for 'incrby' command\r\n"
+            }));
+        }
+        if key.len() > MAX_KEY { return Some(Plan::Reply(SIZE)); }
+        let Some((dn, dm)) = parse_int(args[2]) else { return Some(Plan::Reply(INTEGER)); };
+        let (neg, mag) = if dec {
+            if dn && dm == MIN_MAG { return Some(Plan::Reply(DEC_OVERFLOW)); }
+            if dm == 0 { (false, 0) } else { (!dn, dm) }
+        } else { (dn, dm) };
+        return Some(Plan::Data(Action {
+            key, value: b"", deadline: 0, delete: false, view: View::Count, flags: plain, kind: Kind::Arith(neg, mag),
+        }));
+    }
+    if word(name, b"PERSIST") {
+        if count != 2 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'persist' command\r\n")); }
+        if key.len() > MAX_KEY { return Some(Plan::Reply(SIZE)); }
+        return Some(Plan::Data(Action {
+            key, value: b"", deadline: u64::MAX, delete: false, view: View::Count, flags: xx, kind: Kind::Retime,
+        }));
+    }
+    let exp = word(name, b"EXPIRE");
+    let pexp = word(name, b"PEXPIRE");
+    let expat = word(name, b"EXPIREAT");
+    let pexpat = word(name, b"PEXPIREAT");
+    if exp || pexp || expat || pexpat {
+        if count != 3 {
+            return Some(Plan::Reply(if exp { b"-ERR wrong number of arguments for 'expire' command\r\n" }
+                else if pexp { b"-ERR wrong number of arguments for 'pexpire' command\r\n" }
+                else if expat { b"-ERR wrong number of arguments for 'expireat' command\r\n" }
+                else { b"-ERR wrong number of arguments for 'pexpireat' command\r\n" }));
+        }
+        if key.len() > MAX_KEY { return Some(Plan::Reply(SIZE)); }
+        match ttl_at(now, args[2], exp || expat, expat || pexpat) {
+            Err(false) => return Some(Plan::Reply(INTEGER)),
+            Err(true) => return Some(Plan::Reply(if exp { b"-ERR invalid expire time in 'expire' command\r\n" }
+                else if pexp { b"-ERR invalid expire time in 'pexpire' command\r\n" }
+                else if expat { b"-ERR invalid expire time in 'expireat' command\r\n" }
+                else { b"-ERR invalid expire time in 'pexpireat' command\r\n" })),
+            Ok(None) => return Some(Plan::Data(Action {
+                key, value: b"", deadline: 0, delete: true, view: View::Count, flags: plain, kind: Kind::Plain,
+            })),
+            Ok(Some(end)) => return Some(Plan::Data(Action {
+                key, value: b"", deadline: end, delete: false, view: View::Count, flags: xx, kind: Kind::Retime,
+            })),
+        }
+    }
+    None
+}
+
+// Conservative upper bound on journal charge delta for this frame.
+// Reads and control commands only ever trigger an already-charged clock tick.
+#[total]
+pub fn cost(request: &Frame<'_>) -> usize
+    requires count { 1 ≤ request.now.count }
+    ensures exact { result ≡ specs.cost request.now }
+    ensures bound { result ≤ 4636 }
+{
+    let args = &request.args;
+    let count = request.count;
+    let name = args[0];
+    let code = short(name);
+    if code == 0x746567 { return 0; }
+    if code == 0x6c6564 {
+        if count == 2 && args[1].len() <= MAX_KEY { return 28 + args[1].len(); }
+        return 0;
+    }
+    if code == 0x746573 {
+        if count >= 3 && args[1].len() <= MAX_KEY && args[2].len() <= MAX_VALUE {
+            return 28 + args[1].len() + args[2].len();
+        }
+        return 0;
+    }
+    if word(name, b"UNLINK") || word(name, b"GETDEL") {
+        if count == 2 && args[1].len() <= MAX_KEY { return 28 + args[1].len(); }
+        return 0;
+    }
+    if word(name, b"SETNX") || word(name, b"GETSET") {
+        if count == 3 && args[1].len() <= MAX_KEY && args[2].len() <= MAX_VALUE {
+            return 28 + args[1].len() + args[2].len();
+        }
+        return 0;
+    }
+    if word(name, b"SETEX") || word(name, b"PSETEX") {
+        if count == 4 && args[1].len() <= MAX_KEY && args[3].len() <= MAX_VALUE {
+            return 28 + args[1].len() + args[3].len();
+        }
+        return 0;
+    }
+    if word(name, b"INCR") || word(name, b"DECR") || word(name, b"INCRBY") || word(name, b"DECRBY") {
+        if count >= 2 && args[1].len() <= MAX_KEY { return 49 + args[1].len(); }
+        return 0;
+    }
+    if word(name, b"EXPIRE") || word(name, b"PEXPIRE") || word(name, b"EXPIREAT")
+        || word(name, b"PEXPIREAT") || word(name, b"PERSIST") || word(name, b"APPEND") {
+        if count >= 2 && args[1].len() <= MAX_KEY { return 4124 + args[1].len(); }
+        return 0;
+    }
+    0
+}
+
 #[total]
 fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     requires time { now ≤ 9223372036854775807 }
+    requires count { 1 ≤ request.now.count }
     ensures space {
-        specs.Sizes request.now.args request.now.count request.now.used →
         elim result [
-            types.command-Plan.Data q ↦ 19 + length q.key.now + length q.value.now ≤ request.now.used
+            types.command-Plan.Data q ↦ specs.action_cost q ≤ specs.cost request.now
           | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
         ]
     }
@@ -168,7 +452,7 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     }
     ensures sound {
         elim result [
-            types.command-Plan.Data q ↦ specs.Command request.now now q × specs.Suitable q now
+            types.command-Plan.Data q ↦ specs.Command request.now now q × specs.Suitable q now × specs.WellFormed q
           | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
         ]
     }
@@ -184,10 +468,17 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     let set = code == 0x746573;
     let del = code == 0x6c6564;
     if !get && !set && !del {
-        let Some((view, delete, wrong)) = extra(name) else { return Plan::Control; };
-        if count != 2 { return Plan::Reply(wrong); }
-        if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }
-        return Plan::Data(Action { key: args[1], value: b"", deadline: 0, delete, view, flags: setopt::plain() });
+        if let Some((view, delete, wrong)) = extra(name) {
+            if count != 2 { return Plan::Reply(wrong); }
+            if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }
+            return Plan::Data(Action {
+                key: args[1], value: b"", deadline: 0, delete, view, flags: setopt::plain(), kind: Kind::Plain,
+            });
+        }
+        return match string_cmd(request, now) {
+            Some(p) => p,
+            None => Plan::Control,
+        };
     }
     if (set && count < 3) || (!set && count != 2) {
         if get { return Plan::Reply(b"-ERR wrong number of arguments for 'get' command\r\n"); }
@@ -211,6 +502,7 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
         delete: del,
         flags,
         view: if del { View::Count } else { View::Value },
+        kind: Kind::Plain,
     })
 }
 
@@ -227,11 +519,11 @@ impl Store {
         requires open { session.old.close ≡ false }
         ensures protocol { specs.Protocol request.now session.old session.new }
         requires time { now ≤ 9223372036854775807 }
+        requires count { 1 ≤ request.now.count }
         requires configured { specs.Configured self.old.topology }
         requires lengths { specs.Sizes request.now.args request.now.count request.now.used }
         ensures budget {
-            19 * specs.charge self.new.journal now ≤
-                19 * specs.charge self.old.journal now + 28 * request.now.used
+            specs.charge self.new.journal now ≤ specs.charge self.old.journal now + specs.cost request.now
         }
         ensures topology { self.new.topology ≡ self.old.topology }
         requires shape { length self.old.cache.buckets ≡ 4096 }

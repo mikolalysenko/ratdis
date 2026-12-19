@@ -1,9 +1,9 @@
 -- The public operation is atomic even at the last byte of the journal.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Key use cache-Entry
-from Rattle.ratdis.types use journal-Journal, kv-Action, setopt-Flags, view-View
+from Rattle.ratdis.types use journal-Journal, kv-Action, kv-Kind, setopt-Flags, view-View
 from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
-pub from Rattle.ratdis.specs.View use bulk
+pub from Rattle.ratdis.specs.View use bulk, number_reply, of_signed, signed_reply, valid_int, add_int, parse_signed
 from Rattle.ratdis.specs.View use found, missing
 from Rattle.ratdis.specs.Recovery use Mutation, encoded, width
 from Rattle.ratdis.specs.Codec use Legal, exact_width
@@ -12,12 +12,13 @@ from Rattle.ratdis.specs.Transition use clear, put, Table
 from Rattle.ratdis.specs.Hash use bucket
 from native.Bool use ltb, leb, eqb
 from native.List use set, set-get_or, length-append, length, get_or, get_elem?, get_elem?-eq-get_or
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from RattleGenerated.Prelude use Some, None, Option
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_end
+from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
+from RattleGenerated.Prelude use Some, None, Option, ⊤
 from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
-from std.Logic use ◌⊎◌, ◌≢◌
+from std.Logic use ◌⊎◌, ◌≢◌, inl, inr
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Path use ◌≡◌
+from std.Path use ◌≡◌, refl
 
 abbrev pub stamp : ℕ → Mutation
 stamp now = record { cell = 65536; key = []; value = []; deadline = now }
@@ -69,7 +70,7 @@ charge log now = elim log [
 
 pub save_bound : (before after : Option journal-Journal) (now when : ℕ)
     (write : Bool) (r : Mutation) (ok : Bool) → ((when ≡ 0) ⊎ (when ≡ now)) →
-    Saved before after when write r ok → charge after now ≤ charge before now + width r
+    Saved before after when write r ok → charge after now ≤ charge before now + cond write (width r) 0
 save_bound None _ _ _ _ _ _ _ saved = grind only saved
 save_bound (Some _) None _ _ _ _ _ _ saved = absurd (grind only saved)
 save_bound (Some b) (Some a) now when write r ok tick saved =
@@ -106,23 +107,127 @@ at_index es i = get_or es i record { key = []; value = []; deadline = 0 }
 abbrev pub blocked : setopt-Flags → Bool → Bool
 blocked f hit = (f.nx && hit) || (f.xx && not hit)
 
+abbrev pub integer_err : List ℕ
+integer_err = [ 45, 69, 82, 82, 32, 118, 97, 108, 117, 101, 32, 105, 115, 32, 110, 111, 116, 32, 97, 110, 32, 105, 110, 116, 101, 103, 101, 114, 32, 111, 114, 32, 111, 117, 116, 32, 111, 102, 32, 114, 97, 110, 103, 101, 13, 10 ]
+
+abbrev pub overflow_err : List ℕ
+overflow_err = [ 45, 69, 82, 82, 32, 105, 110, 99, 114, 101, 109, 101, 110, 116, 32, 111, 114, 32, 100, 101, 99, 114, 101, 109, 101, 110, 116, 32, 119, 111, 117, 108, 100, 32, 111, 118, 101, 114, 102, 108, 111, 119, 13, 10 ]
+
+abbrev pub size_err : List ℕ
+size_err = [ 45, 69, 82, 82, 32, 105, 116, 101, 109, 32, 116, 111, 111, 32, 108, 97, 114, 103, 101, 13, 10 ]
+
+abbrev pub keep_deadline : ℕ → ℕ
+keep_deadline d = cond (leb d 9223372036854775807 || eqb d 18446744073709551615) d 18446744073709551615
+
+abbrev pub action_cost : kv-Action → ℕ
+action_cost q =
+    elim q.kind [
+        kv-Kind.Plain ↦ cond (ltb 0 q.deadline || q.delete) (28 + length q.key.now + length q.value.now) 0
+      | kv-Kind.Retime ↦ 4124 + length q.key.now
+      | kv-Kind.Arith _ _ ↦ 49 + length q.key.now
+      | kv-Kind.Append ↦ 4124 + length q.key.now
+    ]
+
+abbrev pub WellFormed : kv-Action → Type 0
+WellFormed q =
+    elim q.kind [
+        kv-Kind.Plain ↦ ⊤
+      | kv-Kind.Retime ↦
+          (0 < q.deadline) × (q.delete ≡ false) × (q.flags.xx ≡ true)
+          × (q.flags.nx ≡ false) × (q.view ≡ view-View.Count)
+      | kv-Kind.Arith neg mag ↦ valid_int neg mag × (q.delete ≡ false)
+      | kv-Kind.Append ↦ q.delete ≡ false
+    ]
+
+abbrev pub arith_result : Bool → List ℕ → Bool → ℕ → Option (Bool × ℕ)
+arith_result hit value neg mag =
+    elim (cond hit (parse_signed value) (Some (false, 0))) [
+        None ↦ None
+      | Some base ↦ add_int base.0 base.1 neg mag
+    ]
+
 abbrev pub effective : kv-Action → List cache-Entry → ℕ → Bool → kv-Action
 effective q es i hit =
     let old = at_index es i in
-    let keep = q.flags.keep && hit && ltb 0 q.deadline &&
-        (leb old.deadline 9223372036854775807 || eqb old.deadline 18446744073709551615) in
-    let skip = blocked q.flags hit in
-    record {
-        key = q.key; value = cond skip record { now = [] } q.value;
-        deadline = cond skip 0 (cond keep old.deadline q.deadline);
-        delete = q.delete; view = q.view; flags = q.flags
-    }
+    elim q.kind [
+        kv-Kind.Plain ↦
+            let keep = q.flags.keep && hit && ltb 0 q.deadline &&
+                (leb old.deadline 9223372036854775807 || eqb old.deadline 18446744073709551615) in
+            let skip = blocked q.flags hit in
+            record {
+                key = q.key; value = cond skip record { now = [] } q.value;
+                deadline = cond skip 0 (cond keep old.deadline q.deadline);
+                delete = q.delete; view = q.view; flags = q.flags; kind = kv-Kind.Plain
+            }
+      | kv-Kind.Retime ↦
+            let already = eqb q.deadline 18446744073709551615 && eqb old.deadline 18446744073709551615 in
+            let skip = not hit || already || not (leb (length old.value) 4096) in
+            record {
+                key = q.key; value = record { now = cond skip [] old.value };
+                deadline = cond skip 0 q.deadline;
+                delete = false; view = q.view; flags = q.flags; kind = kv-Kind.Retime
+            }
+      | kv-Kind.Arith neg mag ↦
+            elim (arith_result hit old.value neg mag) [
+                None ↦ record {
+                    key = q.key; value = record { now = [] }; deadline = 0;
+                    delete = false; view = q.view; flags = q.flags; kind = kv-Kind.Arith neg mag
+                }
+              | Some p ↦
+                    let bytes = of_signed p.0 p.1 in
+                    let fit = leb (length bytes) 4096 in
+                    record {
+                        key = q.key; value = record { now = cond fit bytes [] };
+                        deadline = cond fit (cond hit (keep_deadline old.deadline) 18446744073709551615) 0;
+                        delete = false; view = q.view; flags = q.flags; kind = kv-Kind.Arith neg mag
+                    }
+            ]
+      | kv-Kind.Append ↦
+            let fit = not hit || leb (length old.value + length q.value.now) 4096 in
+            let bytes = cond hit (old.value ++ q.value.now) q.value.now in
+            record {
+                key = q.key; value = record { now = cond fit bytes [] };
+                deadline = cond fit (cond hit (keep_deadline old.deadline) 18446744073709551615) 0;
+                delete = false; view = q.view; flags = q.flags; kind = kv-Kind.Append
+            }
+    ]
+
+arith_suitable_step : (q : kv-Action) (es : List cache-Entry) (i now : ℕ) (hit : Bool)
+    (neg : Bool) (mag : ℕ) (res : Option (Bool × ℕ)) →
+    Suitable q now → (hit ≡ true → now < (at_index es i).deadline) →
+    q.kind ≡ kv-Kind.Arith neg mag →
+    arith_result hit (at_index es i).value neg mag ≡ res →
+    Suitable (effective q es i hit) now
+arith_suitable_step q es i now hit neg mag None suit _ kind eq = grind only (suit, kind, eq)
+arith_suitable_step q es i now hit neg mag (Some p) suit live kind eq =
+    let fit : (length (of_signed p.0 p.1) ≤ 4096) ⊎ (4096 < length (of_signed p.0 p.1)) = grind in
+    elim fit [
+        inl ok ↦ grind only (suit, live, kind, eq, ok)
+      | inr bad ↦ grind only (suit, kind, eq, bad)
+    ]
+
+pub arith_suitable : (q : kv-Action) (es : List cache-Entry) (i now : ℕ) (hit : Bool) (neg : Bool) (mag : ℕ) →
+    Suitable q now → Choice es q.key.now now i hit → q.kind ≡ kv-Kind.Arith neg mag →
+    Suitable (effective q es i hit) now
+arith_suitable q es i now hit neg mag suit choice kind =
+    let live : hit ≡ true → now < (at_index es i).deadline =
+        λ yes.
+            let p = choice.2 yes in
+            let d : cache-Entry = record { key = []; value = []; deadline = 0 } in
+            let idx = get_elem?-eq-get_or es d (at_bound es i p.2) in
+            grind only (p.2, p.4, idx) in
+    arith_suitable_step q es i now hit neg mag (arith_result hit (at_index es i).value neg mag)
+        suit live kind refl
+
+pub effective_key : (q : kv-Action) (es : List cache-Entry) (i : ℕ) (hit : Bool) →
+    (effective q es i hit).key.now ≡ q.key.now
+effective_key q es i hit = grind
 
 pub rejected_write : (q : kv-Action) (es : List cache-Entry) (i : ℕ) (hit : Bool) →
-    blocked q.flags hit ≡ true → q.delete ≡ false →
+    q.kind ≡ kv-Kind.Plain → blocked q.flags hit ≡ true → q.delete ≡ false →
     let req = effective q es i hit in
     (req.deadline ≡ 0) × (req.value.now ≡ []) × (req.delete ≡ false)
-rejected_write q es i hit blocked read = grind only (blocked, read)
+rejected_write q es i hit plain blocked read = grind only (plain, blocked, read)
 
 abbrev pub writing : kv-Action → Bool → Bool
 writing q hit = ltb 0 q.deadline || (q.delete && hit)
@@ -133,13 +238,16 @@ full q i = ltb 0 q.deadline && eqb i 16
 abbrev pub change : kv-Action → ℕ → ℕ → Mutation
 change q b i = record { cell = b * 16 + i; key = q.key.now; value = q.value.now; deadline = q.deadline }
 
-abbrev pub moment : List cache-Entry → ℕ → Bool → kv-Action → ℕ → ℕ → ℕ
-moment es i hit q now floor =
+abbrev pub moment_at : List cache-Entry → ℕ → Bool → List ℕ → ℕ → ℕ → ℕ → ℕ
+moment_at es i hit key deadline now floor =
     let old = at_index es i in
-    let ttl = ltb 0 q.deadline && ltb q.deadline 18446744073709551615 in
+    let ttl = ltb 0 deadline && ltb deadline 18446744073709551615 in
     let stale = not hit && ltb i (length es) && ltb floor old.deadline
-        && (ltb 0 q.deadline || same_key old.key q.key.now) in
+        && (ltb 0 deadline || same_key old.key key) in
     cond (ttl || stale) now 0
+
+abbrev pub moment : List cache-Entry → ℕ → Bool → kv-Action → ℕ → ℕ → ℕ
+moment es i hit q now floor = moment_at es i hit q.key.now q.deadline now floor
 
 abbrev pub tick : List cache-Entry → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → ℕ
 tick es i hit q now log = elim log [ None ↦ 0 | Some j ↦ moment es i hit q now j.floor ]
@@ -165,13 +273,143 @@ changed es b i hit q now log =
 
 abbrev pub Answer : List cache-Entry → ℕ → ℕ → Bool → kv-Action → ℕ → Option journal-Journal → Bool → List ℕ
 Answer es b i hit q now log three =
-    cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
-        (cond (allowed es b i hit q now log)
-            (cond (ltb 0 q.deadline && not q.flags.get) [ 43, 79, 75, 13, 10 ]
-                (cond (blocked q.flags hit && not q.flags.get) (missing view-View.Value three)
-                    (cond hit (found q.view (at_index es i).value (at_index es i).deadline now)
-                        (missing q.view three))))
-            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+    let old = at_index es i in
+    elim q.kind [
+        kv-Kind.Plain ↦
+            cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+                (cond (allowed es b i hit q now log)
+                    (cond (ltb 0 q.deadline && not q.flags.get)
+                        (elim q.view [
+                            view-View.Count ↦ [ 58, 49, 13, 10 ]
+                          | _ ↦ [ 43, 79, 75, 13, 10 ]
+                        ])
+                        (cond (blocked q.flags hit && not q.flags.get) (missing q.view three)
+                            (cond hit (found q.view old.value old.deadline now)
+                                (missing q.view three))))
+                    [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+      | kv-Kind.Retime ↦
+            cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+                (cond (allowed es b i hit q now log)
+                    (cond (ltb 0 q.deadline) [ 58, 49, 13, 10 ]
+                        (cond (hit && not (leb (length old.value) 4096)) size_err [ 58, 48, 13, 10 ]))
+                    [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+      | kv-Kind.Arith neg mag ↦
+            elim (cond hit (parse_signed old.value) (Some (false, 0))) [
+                None ↦ integer_err
+              | Some base ↦
+                    elim (add_int base.0 base.1 neg mag) [
+                        None ↦ overflow_err
+                      | Some p ↦
+                            cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+                                (cond (allowed es b i hit q now log) (signed_reply p.0 p.1)
+                                    [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+                    ]
+            ]
+      | kv-Kind.Append ↦
+            cond (eqb q.deadline 0) size_err
+                (cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+                    (cond (allowed es b i hit q now log) (number_reply (length q.value.now))
+                        [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]))
+    ]
+
+found_nonempty : (v : view-View) (val : List ℕ) (d now : ℕ) → 0 < length (found v val d now)
+found_nonempty view-View.Value val _ _ = grind only (length-append)
+found_nonempty view-View.Count _ _ _ = omega
+found_nonempty view-View.Length val _ _ = grind only (length-append)
+found_nonempty view-View.Kind _ _ _ = omega
+found_nonempty (view-View.Expiry _ _) _ _ _ = grind only (length-append)
+found_nonempty (view-View.Range _ _ _ _) _ _ _ = grind only (length-append)
+
+missing_nonempty : (v : view-View) (three : Bool) → 0 < length (missing v three)
+missing_nonempty view-View.Value _ = grind
+missing_nonempty view-View.Count _ = omega
+missing_nonempty view-View.Length _ = omega
+missing_nonempty view-View.Kind _ = omega
+missing_nonempty (view-View.Expiry _ _) _ = omega
+missing_nonempty (view-View.Range _ _ _ _) _ = omega
+
+pub answer_nonempty : (es : List cache-Entry) (b i : ℕ) (hit : Bool) (q : kv-Action) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) → 0 < length (Answer es b i hit q now log three)
+answer_nonempty es b i hit q now log three =
+    let f = found_nonempty in
+    let m = missing_nonempty in
+    let by_kind : (k : kv-Kind) → q.kind ≡ k → 0 < length (Answer es b i hit q now log three) =
+        λ k eq. elim k [
+            kv-Kind.Plain ↦ grind only (eq, f, m)
+          | kv-Kind.Retime ↦ grind only eq
+          | kv-Kind.Arith _ _ ↦ grind only (eq, length-append)
+          | kv-Kind.Append ↦ grind only (eq, length-append)
+        ] in
+    by_kind q.kind refl
+
+answer_three_kind : (es : List cache-Entry) (b i : ℕ) (hit : Bool) (q : kv-Action) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) (k : kv-Kind) → q.kind ≡ k → k ≢ kv-Kind.Plain →
+    Answer es b i hit q now log false ≡ Answer es b i hit q now log three
+answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Plain _ notp = absurd (notp refl)
+answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Retime eq _ = grind only eq
+answer_three_kind _ _ _ _ _ _ _ _ (kv-Kind.Arith _ _) eq _ = grind only eq
+answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Append eq _ = grind only eq
+
+pub answer_three : (es : List cache-Entry) (b i : ℕ) (hit : Bool) (q : kv-Action) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) → q.kind ≢ kv-Kind.Plain →
+    Answer es b i hit q now log false ≡ Answer es b i hit q now log three
+answer_three es b i hit q now log three ne =
+    answer_three_kind es b i hit q now log three q.kind refl ne
+
+pub step_installed : (es after : List cache-Entry) (b i : ℕ) (hit : Bool) (chosen : kv-Action) (now : ℕ) (log : Option journal-Journal) →
+    after ≡ changed es b i hit chosen now log → i ≤ length es →
+    0 < chosen.deadline → i < 16 → allowed es b i hit chosen now log ≡ true →
+    (e : cache-Entry) × (get_elem? after i ≡ Some e) × (e.key ≡ chosen.key.now) × (e.value ≡ chosen.value.now) × (e.deadline ≡ chosen.deadline)
+step_installed es after b i hit chosen now log eq fits pos small ok =
+    let e : cache-Entry = record { key = chosen.key.now; value = chosen.value.now; deadline = chosen.deadline } in
+    (e, grind only (eq, fits, pos, small, ok, at_set_same es i e, at_end es e), refl, refl, refl)
+
+step_expired_hit : (es : List cache-Entry) (b i now : ℕ) (chosen : kv-Action) (before after : journal-Journal)
+    (hit : Bool) (j : ℕ) (e : cache-Entry) →
+    length es ≤ 16 → Unique es 0 → Choice es chosen.key.now now i hit →
+    Saved (Some before) (Some after) (moment_at es i hit chosen.key.now chosen.deadline now before.floor)
+        (writing chosen hit) (change chosen b i) true →
+    get_elem? es j ≡ Some e → e.key ≡ chosen.key.now → e.deadline ≤ now → e.deadline ≤ after.floor
+step_expired_hit es b i now chosen before after true j e len uniq choice saved at same expired =
+    let zero_or : (e.deadline ≡ 0) ⊎ (0 < e.deadline) = grind in
+    elim zero_or [
+        inl z ↦ omega only z
+      | inr live_0 ↦
+            let p = choice.2 refl in
+            let eq_ji : j ≡ i = uniq j i e p.1 at p.2 live_0 (omega only p.4) (grind only (same, p.3)) in
+            absurd (grind only (eq_ji, at, p.2, expired, p.4))
+    ]
+step_expired_hit es b i now chosen before after false j e len uniq choice saved at same expired =
+    let zero_or : (e.deadline ≡ 0) ⊎ (0 < e.deadline) = grind in
+    elim zero_or [
+        inl z ↦ omega only z
+      | inr live_0 ↦
+            let d : cache-Entry = record { key = []; value = []; deadline = 0 } in
+            let eq_ji : j ≡ i = choice.6 len uniq j e at live_0 same in
+            let bound_i : i < length es = omega only (eq_ji, at_bound es j at) in
+            let idx = get_elem?-eq-get_or es d bound_i in
+            let old_e : at_index es i ≡ e = grind only (eq_ji, at, idx) in
+            let same_k = same_bytes e.key chosen.key.now in
+            grind only (saved, bound_i, old_e, same, same_k, expired)
+    ]
+
+pub step_durable_expiry : (es : List cache-Entry) (b i : ℕ) (hit : Bool) (chosen : kv-Action) (now : ℕ)
+    (old new : Option journal-Journal) (before after : journal-Journal) →
+    length es ≤ 16 → Unique es 0 → Choice es chosen.key.now now i hit →
+    full chosen i ≡ false → allowed es b i hit chosen now old ≡ true →
+    ActionLog es b i hit chosen now old new →
+    old ≡ Some before → new ≡ Some after →
+    (before.floor ≤ after.floor)
+    × (0 < chosen.deadline → chosen.deadline < 18446744073709551615 → now ≤ after.floor)
+    × ((j : ℕ) (e : cache-Entry) → get_elem? es j ≡ Some e →
+        e.key ≡ chosen.key.now → e.deadline ≤ now → e.deadline ≤ after.floor)
+step_durable_expiry es b i hit chosen now old new before after len uniq choice not_full ok log is_old is_new =
+    let saved : Saved (Some before) (Some after) (moment_at es i hit chosen.key.now chosen.deadline now before.floor)
+        (writing chosen hit) (change chosen b i) true = grind only (not_full, ok, log, is_old, is_new) in
+    (grind only saved,
+     λ pos finite. grind only (saved, pos, finite),
+     λ j e at same expired.
+        step_expired_hit es b i now chosen before after hit j e len uniq choice saved at same expired)
 
 abbrev pub Empty : Table → Type 0
 Empty table = (length table ≡ 4096) × ((j : ℕ) (es : List cache-Entry) →
@@ -275,13 +513,13 @@ clock_only (Some j) (Some k) now when r ok time saved =
 pub refused : (before after : Table) (old new : Option journal-Journal)
     (q : kv-Action) (now : ℕ) (three : Bool) (prefix output : List ℕ) (i : ℕ) (hit : Bool) →
     Served before after old new q now three prefix output i hit →
-    blocked q.flags hit ≡ true → q.delete ≡ false →
+    q.kind ≡ kv-Kind.Plain → blocked q.flags hit ≡ true → q.delete ≡ false →
     (after ≡ before) × ClockOnly old new now
-refused before after old new q now three prefix output i hit served skip put_only =
+refused before after old new q now three prefix output i hit served plain skip put_only =
     let b = bucket q.key.now in
     let es = get_or before b [] in
     let chosen = effective q es i hit in
-    let disabled = rejected_write q es i hit skip put_only in
+    let disabled = rejected_write q es i hit plain skip put_only in
     let when = tick es i hit chosen now old in
     let ok = allowed es b i hit chosen now old in
     (grind only (served.2, disabled, set-get_or before b []),
@@ -290,12 +528,12 @@ refused before after old new q now three prefix output i hit served skip put_onl
 -- For an admitted KEEPTTL overwrite, the exact preexisting deadline is
 -- used by both the new value and its journal record, even for persistence.
 pub inherited : (es : List cache-Entry) (b i : ℕ) (q : kv-Action) (e : cache-Entry) →
-    Placed es b → get_elem? es i ≡ Some e → q.flags.keep ≡ true →
+    Placed es b → get_elem? es i ≡ Some e → q.kind ≡ kv-Kind.Plain → q.flags.keep ≡ true →
     0 < q.deadline → blocked q.flags true ≡ false →
     let chosen = effective q es i true in
     (chosen.deadline ≡ e.deadline) × ((change chosen b i).deadline ≡ e.deadline)
     × (chosen.value.now ≡ q.value.now)
-inherited es b i q e placed found keep positive pass =
+inherited es b i q e placed found plain keep positive pass =
     let d : cache-Entry = record { key = []; value = []; deadline = 0 } in
     let index = get_elem?-eq-get_or es d (at_bound es i found) in
-    grind only (placed i e found, index, found, keep, positive, pass)
+    grind only (placed i e found, index, found, plain, keep, positive, pass)
