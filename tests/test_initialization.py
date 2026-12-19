@@ -63,11 +63,47 @@ class Initialization(unittest.TestCase):
     def test_full_disk_during_creation_does_not_publish(self):
         self.require_filter()
         for name, checks in [(b"write", [(2, 16)]), (b"fsetxattr", []),
-                             (b"fsync", []), (b"renameat2", [(4, 1)])]:
+                             (b"renameat2", [(4, 1)])]:
             with self.subTest(failed=name):
                 self.fresh()
                 self.call("--init-only", False, no_space(name, *checks))
                 self.retry(b"" if name == b"write" else wal())
+
+    def test_full_disk_at_file_and_directory_sync(self):
+        self.require_filter()
+        # The child inherits only stdin, stdout and stderr. Probe fresh
+        # directories until we hit each barrier, independent of which
+        # low-numbered descriptor the runtime used for each open.
+        observed = set()
+        for fd in range(3, 32):
+            self.fresh()
+            result = subprocess.run([SERVER, *self.args, "--init-only"],
+                                    preexec_fn=no_space(b"fsync", (0, fd)),
+                                    capture_output=True, timeout=5)
+            self.assertGreaterEqual(result.returncode, 0, result)
+            if result.returncode == 0:
+                continue
+            self.assertFalse(self.failed.exists())
+            if self.active.exists():
+                # The file is complete and visible after rename, even
+                # though the failed directory barrier prevented success.
+                observed.add("directory")
+                self.assertFalse(self.stage.exists())
+                self.assertEqual(self.active.read_bytes(), wal())
+                self.assertEqual(os.getxattr(self.active, FRONTIER), boundary(16))
+                ino = self.active.stat().st_ino
+                self.call("--init-only", False)
+                self.call("--check", True)
+                self.assertEqual(self.active.stat().st_ino, ino)
+                self.call("--recover", True)
+                self.assertNotEqual(self.active.stat().st_ino, ino)
+                self.call("--check", True)
+            else:
+                observed.add("file")
+                self.retry(wal())
+            if len(observed) == 2:
+                break
+        self.assertEqual(observed, {"file", "directory"})
 
     def test_retains_foreign_stages_and_never_reinitializes_an_active_log(self):
         self.fresh()

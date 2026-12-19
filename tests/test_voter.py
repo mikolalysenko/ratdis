@@ -1,5 +1,6 @@
 import ctypes
 from dataclasses import replace
+import errno
 from pathlib import Path
 import os
 import signal
@@ -221,6 +222,39 @@ class StorageProtocol(unittest.TestCase):
         with self.v.running():
             self.assertEqual(self.v.ask(INSPECT)[:3], (OK, 1, self.full))
             self.assertEqual(self.v.ask(INSTALL, 1, target, wal() + self.value)[:3], (OK, 1, target))
+
+    def test_full_disk_staging_install_recovers_the_previous_generation(self):
+        try:
+            ctypes.CDLL("libseccomp.so.2")
+        except OSError:
+            self.skipTest("requires libseccomp.so.2")
+        original = wal() + self.value
+        payload = original + watermark(len(original), 123)
+        target = (1, 1, len(payload))
+        stage = self.replica.with_name("ratdis.replica.next")
+
+        def no_space():
+            # Fail only the incoming WAL write, after its new header.
+            fail_syscall(b"write", equals=[(2, len(payload))], error_code=errno.ENOSPC)
+
+        with self.v.running(preexec_fn=no_space) as proc:
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[:3], (OK, 1, self.full))
+            before = self.replica.read_bytes()
+            with self.assertRaises((EOFError, ConnectionError)):
+                self.v.ask(INSTALL, 1, target, payload)
+            self.assertGreater(proc.wait(timeout=4), 0)
+        self.assertEqual(stage.read_bytes(), self.v.packet(9, 1, target))
+        self.assertFalse(self.replica.with_name("ratdis.failed").exists())
+        self.assertEqual(self.replica.read_bytes(), before)
+        self.assertEqual(os.getxattr(self.replica, FRONTIER), boundary(len(original)))
+        self.check(True)
+        with self.v.running():
+            self.assertFalse(stage.exists())
+            self.assertEqual(self.v.ask(FETCH, 1, self.full)[-1], original)
+            self.assertEqual(self.v.ask(INSTALL, 1, target, payload)[:3], (OK, 1, target))
+        with self.v.running():
+            self.assertEqual(self.v.ask(FETCH, 1, target)[-1], payload)
 
     def test_bad_suffix_after_tentative_change_reloads_accepted_prefix(self):
         with self.v.running():
