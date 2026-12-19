@@ -32,6 +32,8 @@ pub mod Projection
 pub from Projection use retain, scanned, Progress, Selected, Filtered
 pub mod Restart
 pub mod ValidatedTrace
+pub mod Identity
+pub from Identity use incarnation, JournalTarget
 pub mod Bridge
 pub from Bridge use Delta, Recorded
 pub mod View
