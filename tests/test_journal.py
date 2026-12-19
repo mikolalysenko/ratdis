@@ -3,11 +3,13 @@ import ctypes
 import errno
 import os
 from pathlib import Path
+import random
 import resource
 import signal
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -427,3 +429,191 @@ class Journal(unittest.TestCase):
         with server(*self.args) as (port, _), Client(port) as c:
             self.assertIsNone(c.command("GET", "k"))
             self.assertEqual(c.command("SET", "k", "new"), b"OK")
+
+    def test_multibyte_corruption_fuzz_fails_closed(self):
+        rng = random.Random(20261219)
+        with server(*self.create) as (port, _), Client(port) as c:
+            c.pipeline([
+                ("SET", b"k0", b"v0" * 64),
+                ("SET", b"k1\x00", bytes(range(256)) * 2, "PX", 60000),
+                ("SET", b"k2", b"middle" * 50),
+                ("DEL", b"k0"),
+                ("SET", b"k3\r\n", b"payload" * 80),
+            ])
+            mid = self.path.read_bytes()
+            c.pipeline([
+                ("SET", b"k4", b"after-mid" * 40),
+                ("SET", b"k5", b"tail" * 32, "PX", 60000),
+            ])
+        saved = self.path.read_bytes()
+        self.assertGreater(len(saved), len(mid) + 128)
+        good_mark = os.getxattr(self.path, FRONTIER)
+
+        # Build deterministic multi-byte corruption corpus.
+        cases = []
+        # 1. Random multi-byte flips (2..16 distinct offsets).
+        for i in range(15):
+            buf = bytearray(saved)
+            k = rng.randint(2, 16)
+            for pos in rng.sample(range(len(saved)), k):
+                buf[pos] ^= rng.randint(1, 255)
+            cases.append((f"multiflip-{i}", bytes(buf)))
+        # 2. Zeroed blocks of various lengths across header, record edges, and body.
+        for size in (1, 8, 16, 28, 32, 64, 128, 512):
+            start = rng.randrange(0, len(saved) - size)
+            buf = bytearray(saved)
+            buf[start:start + size] = b"\x00" * size
+            cases.append((f"zero-{size}", bytes(buf)))
+        # 3. Swapped chunks (16, 28, 32, 64 bytes) and swapped record regions.
+        for size in (16, 28, 32, 64):
+            a = rng.randrange(0, len(saved) // 2 - size)
+            b = rng.randrange(len(saved) // 2, len(saved) - size)
+            buf = bytearray(saved)
+            buf[a:a + size], buf[b:b + size] = buf[b:b + size], buf[a:a + size]
+            cases.append((f"swap-{size}", bytes(buf)))
+        # 4. Truncated offsets while frontier still claims full length.
+        for cut in (0, 1, 15, 16, 44, len(mid), len(saved) - 64, len(saved) - 28, len(saved) - 16, len(saved) - 1):
+            cases.append((f"trunc-{cut}", saved[:cut]))
+        # 5. Torn 16..64 byte write windows inside the committed prefix.
+        for i in range(10):
+            win = rng.randint(16, 64)
+            start = rng.randrange(0, len(saved) - win)
+            buf = bytearray(saved)
+            fill = rng.choice([b"\x00" * win, b"\xff" * win, rng.randbytes(win)])
+            buf[start:start + win] = fill
+            cases.append((f"torn-committed-{i}-{win}", bytes(buf)))
+
+        for idx, (label, damaged) in enumerate(cases):
+            with self.subTest(case=label):
+                self.path.write_bytes(damaged)
+                os.setxattr(self.path, FRONTIER, good_mark)
+                self.refuse("--check")
+                self.assertEqual(self.path.read_bytes(), damaged)
+                self.refuse()
+                self.assertEqual(self.path.read_bytes(), damaged)
+                if idx % 5 == 0:
+                    self.refuse("--recover")
+                    self.assertEqual(self.path.read_bytes(), damaged)
+
+        # 6. Torn 16..64 byte uncommitted tails past FRONTIER=mid: --check must refuse,
+        #    normal startup must discard only the torn tail and preserve exact committed prefix.
+        mid_mark = boundary(len(mid))
+        tail_bytes = saved[len(mid):]
+        for win in (16, 23, 32, 48, 64):
+            with self.subTest(torn_tail=win):
+                damaged = mid + tail_bytes[:win]
+                self.path.write_bytes(damaged)
+                os.setxattr(self.path, FRONTIER, mid_mark)
+                self.refuse("--check")
+                self.assertEqual(self.path.read_bytes(), damaged)
+                with server(*self.args) as (port, _), Client(port) as c:
+                    self.assertEqual(c.command("GET", b"k3\r\n"), b"payload" * 80)
+                    self.assertIsNone(c.command("GET", b"k4"))
+                    self.assertEqual(self.path.read_bytes(), mid)
+
+    def test_cross_client_causal_persistence_under_sigkill(self):
+        rng = random.Random(8842)
+        with server(*self.create) as (port, proc), Client(port) as c:
+            self.assertEqual(c.command("PING"), b"PONG")
+            proc.kill()
+            proc.wait(timeout=3)
+
+        # Variant 1: A writes k1 and receives +OK; B waits for +OK, reads k1, writes k2;
+        # kill server around B's write. Restart must guarantee: k2 survives => k1 survives,
+        # and A's acked k1 must always survive.
+        for round_idx in range(12):
+            k1 = f"causal:a:{round_idx}".encode()
+            k2 = f"causal:b:{round_idx}".encode()
+            v1 = rng.randbytes(64)
+            v2 = rng.randbytes(64)
+            a_acked = threading.Event()
+            b_saw_v1 = threading.Event()
+            a_done = {"ok": False}
+            b_done = {"k2_ok": False, "err": None}
+
+            with server(*self.args) as (port, proc), Client(port) as a, Client(port) as b:
+                def run_a():
+                    try:
+                        if a.command("SET", k1, v1) == b"OK":
+                            a_done["ok"] = True
+                    except (OSError, EOFError):
+                        pass
+                    finally:
+                        a_acked.set()
+
+                def run_b():
+                    try:
+                        a_acked.wait(timeout=5)
+                        if not a_done["ok"]:
+                            return
+                        got = b.command("GET", k1)
+                        if got != v1:
+                            b_done["err"] = (got, v1)
+                            return
+                        b_saw_v1.set()
+                        if b.command("SET", k2, v2) == b"OK":
+                            b_done["k2_ok"] = True
+                    except (OSError, EOFError):
+                        pass
+
+                ta = threading.Thread(target=run_a)
+                tb = threading.Thread(target=run_b)
+                ta.start()
+                tb.start()
+                if b_saw_v1.wait(timeout=5):
+                    time.sleep(rng.random() * 0.001)
+                proc.kill()
+                proc.wait(timeout=3)
+                ta.join(timeout=3)
+                tb.join(timeout=3)
+
+            self.assertIsNone(b_done["err"], (round_idx, b_done["err"]))
+            with server(*self.args) as (port, _), Client(port) as check:
+                got1, got2 = check.pipeline([("GET", k1), ("GET", k2)])
+                if a_done["ok"]:
+                    self.assertEqual(got1, v1, (round_idx, "acked k1 lost"))
+                if got2 == v2:
+                    self.assertEqual(got1, v1, (round_idx, "causal violation: k2 survived without k1"))
+                if b_done["k2_ok"]:
+                    self.assertEqual(got2, v2, (round_idx, "acked k2 lost"))
+
+        # Variant 2: 3-client causal chain A->B->C where kill hits concurrently without waiting.
+        for round_idx in range(12):
+            keys = [f"chain:{round_idx}:{i}".encode() for i in range(3)]
+            vals = [rng.randbytes(48) for _ in range(3)]
+            ready = threading.Barrier(4, timeout=5)
+            acked = [False, False, False]
+
+            with server(*self.args) as (port, proc), ExitStack() as stack:
+                clients = [stack.enter_context(Client(port)) for _ in range(3)]
+
+                def hop(idx):
+                    try:
+                        ready.wait(timeout=5)
+                        if idx > 0:
+                            if clients[idx].command("GET", keys[idx - 1]) != vals[idx - 1]:
+                                return
+                        if clients[idx].command("SET", keys[idx], vals[idx]) == b"OK":
+                            acked[idx] = True
+                    except (OSError, EOFError):
+                        pass
+
+                threads = [threading.Thread(target=hop, args=(i,)) for i in range(3)]
+                for t in threads:
+                    t.start()
+                ready.wait(timeout=5)
+                time.sleep(rng.random() * 0.002)
+                proc.kill()
+                proc.wait(timeout=3)
+                for t in threads:
+                    t.join(timeout=3)
+
+            with server(*self.args) as (port, _), Client(port) as check:
+                got = check.pipeline([("GET", k) for k in keys])
+                for i in range(3):
+                    if acked[i]:
+                        self.assertEqual(got[i], vals[i], (round_idx, i, "acked write lost"))
+                if got[2] == vals[2]:
+                    self.assertEqual(got[1], vals[1], (round_idx, "chain violation 2->1"))
+                if got[1] == vals[1]:
+                    self.assertEqual(got[0], vals[0], (round_idx, "chain violation 1->0"))
