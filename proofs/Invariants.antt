@@ -8,6 +8,7 @@ from Rattle.ratdis.specs.Read use Retains
 from Rattle.ratdis.specs.Emit use TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
 from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given, net-pool-given
+from Rattle.ratdis.specs.Handles use handles
 from Rattle.ratdis.specs.Pool use Built
 from Rattle.ratdis.specs.Sweep use Swept
 from Rattle.ratdis.crate.given use
@@ -270,7 +271,8 @@ abbrev pub net-settle {𝓁} : ⦃the-string-String-read : string-String-read-Hi
 net-settle generics = record {
   loop-i = λ now. (now.i ≤ now.n)
     × Resolutions now.now now.topology.now.slots now.events.now now.positions.now now.results.now
-        now.args.peers.old now.args.actions.old now.i now.peers.old now.actions.old;
+        now.args.peers.old now.args.actions.old now.i now.peers.old now.actions.old
+    × (handles now.peers.old ≡ handles now.args.peers.old);
   loop-i-measure = λ now. now.n - now.i;
 }
 
@@ -288,7 +290,8 @@ abbrev pub net-gather {𝓁} : ⦃the-string-String-read : string-String-read-Hi
 net-gather generics = record {
   loop-j = λ now. (now.args.n ≤ now.n) × (now.n ≤ 64) × (now.j ≤ now.n) × (now.passes ≤ 3)
     × (charge now.store.old.journal now.now ≤ 28 + 12072 * now.j)
-    × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology;
+    × (length now.store.old.cache.buckets ≡ 4096) × Sound now.store.old.cache.buckets × Configured now.store.old.topology
+    × (handles now.peers.old ≡ handles now.args.peers.old);
 }
 
 abbrev pub net-gather-io {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →

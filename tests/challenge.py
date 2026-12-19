@@ -183,6 +183,8 @@ BUGS = [
     ("net-reap", "if p.expired(now, idle) {", "if !p.expired(now, idle) {"),
     ("net-reap", "peers[i] = None;\n        free.push(i);", "peers[i] = None;\n        free.push(0);"),
     ("net-reclaim", "reap(peers, free, i, now, idle);", "reap(peers, free, i, now, 0);"),
+    ("net-rearm", "free.push(token);", "free.push(0);"),
+    ("net-rearm", "peer.interest = next;", "peer.interest = next; peer.sent = 0;"),
     ("net-impl-Peer-expired", "now.saturating_sub(self.active) >= idle", "now.saturating_sub(self.active) > idle"),
     ("net-visit", "    peer.prepare(store, now)\n}", "    peer.prepare(store, now); peer.prepare(store, now)\n}"),
     ("net-serve", "if !ok {\n            if let Some(log)", "if false {\n            if let Some(log)"),

@@ -1,0 +1,72 @@
+-- A turn can read, parse and send, but it cannot install a new connection
+-- in a slot, retire one or change the descriptor selected for that slot.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from Rattle.ratdis.types use net-Peer
+from Rattle.ratdis.specs.Group use Peers
+from Rattle.ratdis.specs.Sweep use Inventory, release
+from RattleGenerated.Prelude use Option, None, Some
+from native.List use length, get_elem?, set
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+
+abbrev pub handles : Peers → List (Option ℕ)
+handles [] = []
+handles (None ∷ ps) = None ∷ handles ps
+handles (Some p ∷ ps) = Some p.fd ∷ handles ps
+
+pub retain_fd : (ps : Peers) (i : ℕ) (p q : net-Peer) →
+    get_elem? ps i ≡ Some (Some p) → q.fd ≡ p.fd →
+    handles (set ps i (Some q)) ≡ handles ps
+retain_fd [] _ _ _ hit _ = absurd (grind only hit)
+retain_fd (None ∷ _) zero _ _ hit _ = absurd (grind only hit)
+retain_fd (Some x ∷ ps) zero p q hit same = grind only (hit, same)
+retain_fd (None ∷ ps) (suc i) p q hit same =
+    ap (λ xs. None ∷ xs) (retain_fd ps i p q hit same)
+retain_fd (Some x ∷ ps) (suc i) p q hit same =
+    ap (λ xs. Some x.fd ∷ xs) (retain_fd ps i p q hit same)
+
+vacancy : (ps : Peers) (i : ℕ) →
+    (get_elem? ps i ≡ Some None → get_elem? (handles ps) i ≡ Some None)
+    × (get_elem? (handles ps) i ≡ Some None → get_elem? ps i ≡ Some None)
+vacancy [] _ = grind
+vacancy (None ∷ _) zero = (λ _. refl, λ _. refl)
+vacancy (Some _ ∷ _) zero = grind
+vacancy (None ∷ ps) (suc i) = vacancy ps i
+vacancy (Some _ ∷ ps) (suc i) = vacancy ps i
+
+pub stable : (ps qs : Peers) (free : List ℕ) →
+    handles qs ≡ handles ps → Inventory ps free → Inventory qs free
+stable ps qs free unchanged old =
+    (λ i empty. old.0 i ((vacancy ps i).1 (grind only (unchanged, (vacancy qs i).0 empty))),
+     λ j i found.
+        let saved = old.1 j i found in
+        ((vacancy qs i).1 (grind only (unchanged, (vacancy ps i).0 saved.0)), saved.1))
+
+-- A successful rearm changes just the interest mask. Closing an occupied
+-- slot returns its token once. Stale or out-of-range notifications do nothing.
+abbrev pub Rearmed : ℕ → ℕ → Peers → List ℕ → Peers → List ℕ → Type 0
+Rearmed i mask ps free qs stack =
+    (((length ps ≤ i) ⊎ (get_elem? ps i ≡ Some None)) × (qs ≡ ps) × (stack ≡ free))
+    ⊎ ((p : net-Peer) × (get_elem? ps i ≡ Some (Some p))
+        × ((mask ≡ 0) ⊎ (mask ≢ p.interest))
+        × (qs ≡ set ps i None) × (stack ≡ free ++ [ i ]))
+    ⊎ ((p q : net-Peer) × (get_elem? ps i ≡ Some (Some p)) × (mask ≢ 0)
+        × (qs ≡ set ps i (Some q)) × (stack ≡ free)
+        × (q.interest ≡ mask) × (q.fd ≡ p.fd) × (q.stream ≡ p.stream)
+        × (q.session ≡ p.session) × (q.input ≡ p.input) × (q.used ≡ p.used)
+        × (q.output ≡ p.output) × (q.sent ≡ p.sent) × (q.shared ≡ p.shared)
+        × (q.closing ≡ p.closing) × (q.active ≡ p.active))
+
+pub rearmed : (i mask : ℕ) (ps : Peers) (free : List ℕ) (qs : Peers) (stack : List ℕ) →
+    Rearmed i mask ps free qs stack → Inventory ps free → Inventory qs stack
+rearmed i mask ps free qs stack change valid =
+    elim change [
+        inl skip ↦ grind only (skip.1, skip.2, valid)
+      | inr (inl closed) ↦
+            let returned = release ps free i closed.0 valid closed.1 in
+            grind only (closed.3, closed.4, returned)
+      | inr (inr armed) ↦
+            let same = retain_fd ps i armed.0 armed.1 armed.2 armed.7 in
+            stable ps qs stack (grind only (same, armed.4)) (grind only (valid, armed.5))
+    ]

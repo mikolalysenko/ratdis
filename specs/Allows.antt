@@ -99,6 +99,7 @@ allowances = [
   ("net::admit", calls_named [ "accept4", "close", "ioctl_fionbio", "setsockopt_nodelay", "epoll_ctl_add", "epoll_ctl_mod", "epoll_ctl_del" ]),
   ("net::reap", calls_named [ "close" ]),
   ("net::reclaim", calls_named [ "close" ]),
+  ("net::rearm", calls_named [ "close", "epoll_ctl_add", "epoll_ctl_mod" ]),
   ("net::resolve", allocations),
   ("net::settle", allocations),
   ("net::turn", calls_named [ "read", "epoll_wait", "write", "fdatasync", "fsetxattr", "fsync", "sendto", "recvfrom_no_address" ]),

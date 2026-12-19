@@ -465,6 +465,7 @@ fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64) 
     ensures table { (length store.new.cache.buckets ≡ 4096) × specs.Sound store.new.cache.buckets }
     ensures topology { specs.Configured store.new.topology }
     ensures budget { specs.charge store.new.journal now ≤ specs.charge store.old.journal now + 12072 }
+    ensures sockets { specs.handles peers.new ≡ specs.handles peers.old }
     ensures records { (store.new ≡ store.old) ⊎ specs.Recorded store.old store.new }
     always io { specs.Own (specs.Visiting peers.old token io.old) io.log }
     ensures io { specs.Visited now token store.old store.new peers.old peers.new io.old io.new result }
@@ -513,6 +514,7 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
     requires topology { specs.Configured store.old.topology }
     requires boundary { specs.Settled store.old.journal }
     ensures bound { (n ≤ result) × (result ≤ 64) }
+    ensures sockets { specs.handles peers.new ≡ specs.handles peers.old }
     ensures table { (length store.new.cache.buckets ≡ 4096) × specs.Sound store.new.cache.buckets }
     ensures topology { specs.Configured store.new.topology }
     ensures space { elim store.new.journal [ Some j ↦ length j.pending ≤ 772636 | None ↦ ⊤ ] }
@@ -545,6 +547,7 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
 fn resolve(peers: &mut [Option<Peer>], token: usize, action: u8, slot: usize, now: u64,
     results: &[isize; EVENTS], journal: &Option<crate::journal::Journal>, topology: &Topology) -> u8
     requires boundary { specs.Settled journal.now }
+    ensures sockets { specs.handles peers.new ≡ specs.handles peers.old }
     ensures outcome {
         specs.Resolved now topology.now.slots results.now token action slot peers.old peers.new result
     }
@@ -561,6 +564,7 @@ fn settle(events: &[usize; EVENTS], n: usize, actions: &mut [u8; EVENTS], peers:
     journal: &Option<crate::journal::Journal>, topology: &Topology)
     requires bound { n ≤ 64 }
     requires boundary { specs.Settled journal.now }
+    ensures sockets { specs.handles peers.new ≡ specs.handles peers.old }
     ensures updated {
         specs.Resolutions now topology.now.slots events.now positions.now results.now
             peers.old actions.old n peers.new actions.new
@@ -587,6 +591,7 @@ fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVEN
     requires topology { specs.Configured store.old.topology }
     requires boundary { specs.Settled store.old.journal }
     ensures bound { (n ≤ result.0) × (result.0 ≤ 64) }
+    ensures sockets { specs.handles peers.new ≡ specs.handles peers.old }
     ensures table { (length store.new.cache.buckets ≡ 4096) × specs.Sound store.new.cache.buckets }
     ensures topology { specs.Configured store.new.topology }
     ensures ready { result.1 ≡ true → specs.Settled store.new.journal }
@@ -699,6 +704,23 @@ fn reclaim(peers: &mut [Option<Peer>], free: &mut Vec<usize>, now: u64, idle: u6
     }
 }
 
+// Return a token only when closing a live connection. Never change the
+// descriptor, buffered bytes or protocol state of a retained client.
+#[unconfined]
+fn rearm(ep: u32, peers: &mut [Option<Peer>], free: &mut Vec<usize>, token: usize, next: u8)
+    ensures change { specs.Rearmed token next peers.old free.old peers.new free.new }
+{
+    if token >= peers.len() { return; }
+    let Some(peer) = &mut peers[token] else { return; };
+    if next == CLOSE || (next != peer.interest &&
+        !interest(ep, peer.fd as i32, token, next, false)) {
+        peers[token] = None;
+        free.push(token);
+        return;
+    }
+    peer.interest = next;
+}
+
 #[unconfined]
 pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, clients: usize) -> io::Result<()>
     requires configured { specs.Configured store.old.topology }
@@ -774,19 +796,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
         }
         if let Some(log) = &mut store.journal { log.maintain(); }
         for j in 0..n {
-            let token = events[j];
-            if token < peers.len() {
-                if let Some(peer) = &mut peers[token] {
-                    let next = actions[j];
-                    if next == CLOSE || (next != peer.interest &&
-                        !interest(ep, peer.fd as i32, token, next, false)) {
-                        peers[token] = None;
-                        free.push(token);
-                    } else {
-                        peer.interest = next;
-                    }
-                }
-            }
+            rearm(ep, &mut peers, &mut free, events[j], actions[j]);
         }
         if idle != 0 && now.saturating_sub(sweep) >= 1000 {
             sweep = now;
