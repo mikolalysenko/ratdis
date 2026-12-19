@@ -4,6 +4,7 @@
 mod cache;
 mod checksum;
 mod client;
+mod clock;
 mod cluster;
 mod command;
 mod consensus;
@@ -250,7 +251,7 @@ fn run() -> io::Result<()> {
         None => None,
     };
     let floor = journal.as_ref().map_or(0, |log| log.floor);
-    let clock = net::Clock::start(floor)?;
+    let clock = clock::Clock::start(floor)?;
     let listener = TcpListener::bind((bind, port))?;
     let mut store = command::Store { cache, journal, topology };
     net::serve(listener, &mut store, idle, clock, clients)

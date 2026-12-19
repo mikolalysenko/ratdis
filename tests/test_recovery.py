@@ -62,6 +62,22 @@ class RecoveredMap(unittest.TestCase):
                 self.assertGreater(cli(*self.args, *mode).returncode, 0)
                 self.assertEqual(self.log.read_bytes(), data)
 
+    def test_restart_at_maximum_floor_rejects_new_leases(self):
+        # Simulate a machine whose wall clock has fallen behind a log
+        # that reached the maximum representable millisecond.
+        limit = 2**63 - 1
+        data = self.log.read_bytes()
+        data += encode(len(data), 0, b"old", b"gone", limit)
+        data += watermark(len(data), limit)
+        self.log.write_bytes(data)
+        os.setxattr(self.log, FRONTIER, boundary(len(data)))
+        for _ in range(2):
+            with server(*self.args) as (port, _), Client(port) as c:
+                self.assertIsNone(c.command("GET", "old"))
+                self.assertIn(b"invalid expire time", c.command("SET", "old", "later", "PX", 1))
+                self.assertEqual(c.command("SET", "new", "permanent"), b"OK")
+                self.assertEqual(c.pipeline([("PTTL", "new"), ("GET", "old")]), [-1, None])
+
     def test_pre_clock_writer_reused_an_expired_lease(self):
         # Bytes produced by 4f6441a. Write first with PX 10, wait for
         # expiry and set the colliding second key in the same position.

@@ -267,7 +267,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     // never trimmed or renewed. The two source locks stay held to the end.
     let mut source = Cache::new();
     let (locked, _) = Journal::open(dir, false, true, false, &mut source, input, index, 0)?;
-    let at = crate::net::Clock::start(locked.floor)?.now()?;
+    let at = crate::clock::Clock::start(locked.floor)?.now()?;
     if at < locked.floor { return Err(invalid()); }
     let p = layout(input, index, k, at).ok_or_else(invalid)?;
     let ids = assign(&p, &source).ok_or_else(invalid)?;

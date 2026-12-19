@@ -56,7 +56,7 @@ Reject malformed lengths, bad framing and frames outside parser limits with a pr
 
 ## State and resource limits
 
-Each command runs to completion against the shard's single state owner. A read observes the most recent preceding successful write for that exact byte key unless deleted or expired. Use [Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) for elapsed time including suspend. Anchor at startup to the greater of Unix milliseconds and the recovered clock floor. A key with a deadline is live strictly before the deadline. Accept canonical positive decimal TTLs of at most 19 digits with checked unit conversion and addition into the signed 64-bit Unix millisecond range. A plain SET removes the old TTL.
+Each command runs to completion against the shard's single state owner. A read observes the most recent preceding successful write for that exact byte key unless deleted or expired. Use [Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) for elapsed time including suspend. Anchor at startup to the greater of Unix milliseconds and the recovered clock floor. Startup rejects a missing or invalid clock reading. During service, a failed sample or a decrease in boot milliseconds since the previous sample stops the process before it takes further work. Readings at the same millisecond are valid. Time saturates at the signed millisecond limit, where only persistent writes are possible. A key with a deadline is live strictly before the deadline. Accept canonical positive decimal TTLs of at most 19 digits with checked unit conversion and addition into the signed 64-bit Unix millisecond range. A plain SET removes the old TTL.
 
 | Limit per shard | Value | Consequence |
 | --- | ---: | --- |

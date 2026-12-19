@@ -6,6 +6,8 @@ pub mod Client
 pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
 pub mod Pipeline
 pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred
+pub mod Clock
+pub from Clock use millis, Tick, Sample, Starting, Started, Measured
 pub mod Multiplex
 pub from Multiplex use event, token_at, Tokens, Register, Registered, Poll, Polled
 pub mod Batch
