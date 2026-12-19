@@ -1,7 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
-from Rattle.ratdis.specs.Handles use retain_fd, stable as handles_stable, rearmed
+from Rattle.ratdis.specs.Handles use handles, retain_fd, stable as handles_stable, rearmed
+from Rattle.ratdis.crate.needs use net-serve-loop-j-3-init-goal, net-serve-loop-j-3-preserved-goal
 from Rattle.ratdis.crate.needs use net-rearm-returns-else-peers-clause-change-goal,
     net-rearm-returns-then-not-interest-clause-change-goal
 from Rattle.ratdis.specs.Pool use popped, initial as initial_slots, admitted as claimed_slot
@@ -1725,3 +1726,22 @@ net-rearm-returns-then-not-interest-clause-change known =
             inl close ↦ inl close.if-next-eq0.is
           | inr failed ↦ inr failed.if-next-interest.is
         ], grind only (prior, known.end-peers), known.push.ensures.value))
+
+pub net-serve-loop-j-3-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-serve-loop-j-3-init-goal {𝓁}
+net-serve-loop-j-3-init _ known =
+    let old = known.loop-j-2 in
+    let same : handles known.borrow-deref_mut-2.new ≡ handles old.peers =
+        grind only (known.deref_mut-2.ensures, with_elements, known.turn-n.ensures.sockets) in
+    let valid = handles_stable old.peers known.borrow-deref_mut-2.new old.free same old.invariant.4 in
+    (grind (default_tactic), known.turn-n.ensures.table.0, known.turn-n.ensures.table.1,
+        known.turn-n.ensures.topology, valid)
+
+pub net-serve-loop-j-3-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-serve-loop-j-3-preserved-goal {𝓁}
+net-serve-loop-j-3-preserved _ known =
+    let cur = known.loop-j-3 in
+    let valid = rearmed known.element-events.value known.element-actions.value cur.peers cur.free
+        known.borrow-deref_mut-3.new known.borrow-rearm.new
+        (grind only (known.deref_mut-3.ensures, with_elements, known.rearm.ensures.change)) cur.invariant.4 in
+    (cur.invariant.0, cur.invariant.1, cur.invariant.2, cur.invariant.3, valid)
