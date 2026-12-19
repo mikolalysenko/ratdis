@@ -4,10 +4,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-bucket-given, cluster-hash_input-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
-from Rattle.ratdis.crate.given use cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
+from Rattle.ratdis.crate.given use storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, net-merge-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
-from Rattle.ratdis.specs use charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
+from Rattle.ratdis.specs use Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, bits16, xmodem, mix16, fnv, bits32, crc_state
 from Prim.Native.Nat use bit_xor, ◌^◌
 from std.List use ◌++◌
 from Rattle.core.specs.Numbers.Decimal use of_natural
@@ -241,4 +241,23 @@ discovery-commands = record {
   loop-i-measure = λ cur. 12 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
+}
+
+abbrev pub frontier-copy {𝓁} : frontier-copy-given {𝓁, _}
+frontier-copy = record {
+  loop-at = λ now. (now.at ≤ now.total) × (length now.input.old ≡ 65536) × (length now.check.old ≡ 65536);
+}
+
+abbrev pub frontier-copy-io {𝓁} : frontier-copy-io-given {𝓁, _}
+frontier-copy-io = record {
+  loop-at = λ now. (now.at ≤ now.total) × (length now.input.old ≡ 65536) × (length now.check.old ≡ 65536)
+    × Copied now.src now.dst now.io.old now.at now.io.now
+    × (now.at < now.total → 65536 * (length now.io.now - length now.io.old) ≤ 3 * now.at)
+    × (65536 * (length now.io.now - length now.io.old) ≤ 3 * (now.at + 65535));
+}
+
+abbrev pub storage-component {𝓁} : storage-component-given {𝓁, _}
+storage-component = record {
+  loop-i = λ now. (now.i ≤ length now.name.now) × Component now.name.now now.i;
+  loop-i-measure = λ now. length now.name - now.i;
 }

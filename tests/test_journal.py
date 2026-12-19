@@ -32,15 +32,20 @@ def boundary(end):
     return marker + struct.pack("<I", crc32c(marker))
 
 
-def fail_syscall(name):
+class Argument(ctypes.Structure):
+    _fields_ = [("arg", ctypes.c_uint), ("op", ctypes.c_int),
+                ("a", ctypes.c_uint64), ("b", ctypes.c_uint64)]
+
+
+def fail_syscall(name, *, equals=None):
     # Applied only in this test's child before exec. All other calls retain
     # their normal behavior.
     lib = ctypes.CDLL("libseccomp.so.2")
     lib.seccomp_init.argtypes = [ctypes.c_uint32]
     lib.seccomp_init.restype = ctypes.c_void_p
     lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
-    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
-                                     ctypes.c_int, ctypes.c_uint]
+    lib.seccomp_rule_add_array.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                           ctypes.c_int, ctypes.c_uint, ctypes.POINTER(Argument)]
     lib.seccomp_load.argtypes = [ctypes.c_void_p]
     lib.seccomp_release.argtypes = [ctypes.c_void_p]
     lib.seccomp_release.restype = None
@@ -49,7 +54,11 @@ def fail_syscall(name):
     ctx = lib.seccomp_init(allow)
     if not ctx or number < 0:
         raise RuntimeError(f"libseccomp could not resolve {name}")
-    if lib.seccomp_rule_add(ctx, error, number, 0) or lib.seccomp_load(ctx):
+    # SCMP_CMP_EQ = 4. Select a precise offset or length without relying
+    # on a particular assignment of descriptor numbers in the child.
+    args = [Argument(index, 4, value, 0) for index, value in equals or ()]
+    filters = (Argument * len(args))(*args)
+    if lib.seccomp_rule_add_array(ctx, error, number, len(args), filters) or lib.seccomp_load(ctx):
         raise RuntimeError(f"could not install failure rule for {name}")
     lib.seccomp_release(ctx)
 
@@ -131,6 +140,35 @@ class Journal(unittest.TestCase):
                                 preexec_fn=lambda: fail_syscall(b"pread64"))
         self.assertGreater(denied.returncode, 0, denied)
         self.assertEqual(self.path.read_bytes(), saved)
+
+    def test_copy_failure_never_replaces_the_committed_inode(self):
+        # 4 KiB records give replay offsets 16, 65552, ... . The new
+        # generation instead reads whole pages starting at 0 and 65536.
+        value = bytes(range(251)) * 16 + b"x" * 51
+        self.assertEqual(28 + 1 + len(value), 4096)
+        with server(*self.create) as (port, _), Client(port) as c:
+            self.assertEqual(c.pipeline([("SET", "k", value)] * 20), [b"OK"] * 20)
+        saved = self.path.read_bytes()
+        ino = self.path.stat().st_ino
+        stage = self.path.with_name("ratdis.wal.next")
+        for call, filters, copied in [(b"pread64", [(3, 65536)], 65536),
+                                     (b"write", [(2, len(saved) - 65536)], 65536),
+                                     (b"fsetxattr", [], len(saved)),
+                                     (b"fsync", [], len(saved)),
+                                     (b"renameat2", [], len(saved))]:
+            with self.subTest(call=call):
+                result = subprocess.run([SERVER, *self.args, "--port", str(port_number())],
+                                        preexec_fn=lambda: fail_syscall(call, equals=filters),
+                                        timeout=6, capture_output=True)
+                self.assertGreater(result.returncode, 0, result)
+                self.assertEqual(self.path.stat().st_ino, ino)
+                self.assertEqual(self.path.read_bytes(), saved)
+                self.assertEqual(os.getxattr(self.path, FRONTIER), boundary(len(saved)))
+                self.assertEqual(stage.read_bytes(), saved[:copied])
+                stage.unlink()  # Isolate the next injection from cleanup IO.
+        with server(*self.args) as (port, _), Client(port) as c:
+            self.assertNotEqual(self.path.stat().st_ino, ino)
+            self.assertEqual(c.command("GET", "k"), value)
 
     def test_crash_binary_overwrite_delete_and_deadline(self):
         with server(*self.create) as (port, proc), Client(port) as client:

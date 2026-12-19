@@ -1,0 +1,52 @@
+-- Sync the file, install it relative to the held directory descriptor,
+-- then sync the directory before an acknowledgement or a new write.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request, is_string, ends_at_first_zero
+from RattleIntegers.Integer use pos
+from RattleGenerated.Prelude use Some
+from native.List use length, get_elem?, length-append
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, ◌≢◌
+
+abbrev pub Normal : List ℕ → Type 0
+Normal bytes = is_string bytes ≡ true
+
+abbrev pub Component : List ℕ → ℕ → Type 0
+Component xs n =
+    (i c : ℕ) → i < n → get_elem? xs i ≡ Some c → (c ≢ 0) × (c ≢ 47)
+
+pub ends : (xs : List ℕ) → Component xs (length xs) → ends_at_first_zero (xs ++ [ 0 ]) ≡ true
+ends [] _ = refl
+ends (zero ∷ xs) clean = absurd ((clean 0 0 (omega) refl).0 refl)
+ends (suc c ∷ xs) clean =
+    ends xs (λ i d bound saved. clean (suc i) d (omega only bound) saved)
+
+pub c_name : (xs : List ℕ) → length xs ≤ 255 → Component xs (length xs) →
+    is_string (xs ++ [ 0 ]) ≡ true
+c_name xs small clean = grind only (length-append xs [ 0 ], small, ends xs clean)
+
+abbrev pub Sync : ℕ → List Exchange → List Exchange → Type 0
+Sync fd = Appends (request "fsync" [ fd ] [])
+
+abbrev pub Move : ℕ → List ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Move dir x y = Appends (request "renameat2" [ dir, dir, 0 ] [ x, y ])
+
+abbrev pub Replacing : (dir fd : ℕ) → List ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Replacing dir fd x y before after =
+    Sync fd before after ⊎
+    ((ready : List Exchange) × (f : Sync fd before ready) × (f.call.result ≡ pos 0)
+        × (Move dir x y ready after ⊎
+            ((moved : List Exchange) × (r : Move dir x y ready moved)
+                × (r.call.result ≡ pos 0) × Sync dir moved after)))
+
+abbrev pub Replaced : (dir fd : ℕ) → List ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
+Replaced dir fd x y before after ok =
+    ((f : Sync fd before after) × (f.call.result ≢ pos 0) × (ok ≡ false))
+    ⊎ ((ready : List Exchange) × (f : Sync fd before ready) × (f.call.result ≡ pos 0)
+        × (((m : Move dir x y ready after) × (m.call.result ≢ pos 0) × (ok ≡ false))
+            ⊎ ((moved : List Exchange) × (r : Move dir x y ready moved) × (r.call.result ≡ pos 0)
+                × (d : Sync dir moved after)
+                × (((d.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((d.call.result ≢ pos 0) × (ok ≡ false))))))

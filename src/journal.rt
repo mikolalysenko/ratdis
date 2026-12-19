@@ -142,13 +142,16 @@ fn decode(head: &[u8; RECORD], at: usize) -> Option<Record>
     Some(Record { cell, deadline, k, v, checksum })
 }
 
-pub fn signature(count: u8, owner: u8) -> [u8; HEADER] {
-    let mut tag = [0u8; HEADER];
-    tag[0..8].copy_from_slice(b"RATDIS01");
-    tag[8] = count;
-    tag[9] = owner;
-    tag[10] = WAYS as u8;
-    tag[11] = 12; // log2(BUCKETS)
+#[total]
+pub fn signature(count: u8, owner: u8) -> [u8; HEADER]
+    ensures identity {
+        take 12 result ≡ [ 82, 65, 84, 68, 73, 83, 48, 49, count, owner, 16, 12 ]
+    }
+    ensures checksum { specs.Word result 12 4 (specs.crc32c (take 12 result)) }
+{
+    // RATDIS01, layout identity, log2(BUCKETS), then the checksum.
+    let mut tag = [b'R', b'A', b'T', b'D', b'I', b'S', b'0', b'1',
+        count, owner, WAYS as u8, 12, 0, 0, 0, 0];
     let sum = crc(&tag[..12]);
     tag[12..].copy_from_slice(&sum.to_le_bytes());
     tag
@@ -472,7 +475,7 @@ impl Journal {
         } else if self.pending.is_empty() {
             crate::delivery::readonly(&self.pending, replies, results);
         } else {
-            frontier::append(&self.dir, &self.file, end,
+            frontier::extend(&self.dir, &self.file, end,
                 &self.pending, replies, results)?;
         }
         self.synced = end;

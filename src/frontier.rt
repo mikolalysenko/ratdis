@@ -5,7 +5,7 @@
 use crate::journal::{self, HEADER, LIMIT};
 use crate::storage::Directory;
 use std::fs::File;
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind};
 use std::os::fd::AsRawFd;
 use std::os::linux;
 
@@ -58,24 +58,53 @@ fn decode(data: &[u8; SIZE], length: usize) -> Option<usize>
     Some(end)
 }
 
+#[never_panics]
+#[unconfined]
+fn mark(fd: u32, end: usize) -> bool
+    requires range { (16 ≤ end) × (end ≤ 1073741824) }
+    always io { specs.Own (specs.Marking fd end io.old) io.log }
+    ensures io { specs.Marked fd end io.old io.new result }
+{
+    linux::fsetxattr(fd, NAME, Some(&encode(end)), SIZE, 0) == 0
+}
+
 // Set before sync_all on a new inode, never on a live log before fdatasync.
 #[unconfined]
 pub fn stamp(file: &File, end: usize) -> io::Result<()> {
     if end < HEADER || end > LIMIT { return Err(invalid()); }
-    let data = encode(end);
-    if linux::fsetxattr(file.as_raw_fd() as u32, NAME, Some(&data), SIZE, 0) != 0 {
+    if !mark(file.as_raw_fd() as u32, end) {
         return Err(io::Error::new(ErrorKind::Other, "journal requires writable user xattrs"));
     }
     Ok(())
 }
 
+#[never_panics]
 #[unconfined]
-pub fn read(file: &File, length: usize) -> io::Result<usize> {
-    let mut data = [0u8; SIZE];
-    if linux::fgetxattr(file.as_raw_fd() as u32, NAME, &mut data) != SIZE as isize {
-        return Err(invalid());
+fn inspect(fd: u32, size: usize) -> Option<usize>
+    ensures length_bound {
+        elim result [
+            Some end ↦ (16 ≤ end) × (end ≤ size) × (size ≤ 1073741824)
+          | None ↦ ⊤
+        ]
     }
-    decode(&data, length).ok_or(invalid())
+    always io { specs.Own (specs.Ask fd io.old) io.log }
+    ensures io { specs.Inspected fd size io.old io.new result }
+{
+    let mut data = [0u8; SIZE];
+    if linux::fgetxattr(fd, NAME, &mut data) != SIZE as isize { return None; }
+    decode(&data, size)
+}
+
+#[unconfined]
+pub fn read(file: &File, size: usize) -> io::Result<usize>
+    ensures length_bound {
+        elim result [
+            Ok end ↦ (16 ≤ end) × (end ≤ size) × (size ≤ 1073741824)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    inspect(file.as_raw_fd() as u32, size).ok_or(invalid())
 }
 
 #[never_panics]
@@ -89,14 +118,26 @@ pub(crate) fn publish(fd: u32, batch: &[u8], mark: &[u8; SIZE]) -> bool
     linux::fsync(fd) == 0
 }
 
+#[never_panics]
 #[unconfined]
-pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8],
+pub fn append(fd: u32, end: usize, batch: &[u8],
+    replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> bool
+    requires space { length replies.now ≤ length results.old }
+    requires range { (16 + length batch.now ≤ end) × (end ≤ 1073741824) }
+    always io { specs.Own (specs.Appending fd end batch.now replies.now io.old) io.log }
+    ensures io { specs.Appended fd end batch.now replies.now results.new io.old io.new result }
+{
+    crate::delivery::local(fd, batch, end, &encode(end), replies, results)
+}
+
+#[unconfined]
+pub fn extend(dir: &Directory, file: &File, end: usize, batch: &[u8],
     replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
     requires { length replies.now ≤ length results.old }
 {
 
     if end > LIMIT || end < HEADER || end - HEADER < batch.len() { return Err(invalid()); }
-    if !crate::delivery::local(file.as_raw_fd() as u32, batch, end, &encode(end), replies, results) {
+    if !append(file.as_raw_fd() as u32, end, batch, replies, results) {
         dir.quarantine();
         return Err(io::Error::new(ErrorKind::Other, "journal append or sync failed, check storage before --recover"));
     }
@@ -110,17 +151,78 @@ pub fn append(dir: &Directory, file: &File, end: usize, batch: &[u8],
 pub fn renew(dir: &Directory, old: &mut File, prefix: usize, end: usize,
     stage: &str, target: &str) -> io::Result<File> {
     if prefix > crate::replication::HEADER || end < HEADER || end > LIMIT { return Err(invalid()); }
-    let mut next = dir.open(stage, true)?;
-    old.seek(SeekFrom::Start(0))?;
-    let mut left = prefix + end;
+    let x = crate::storage::component(stage.as_bytes()).ok_or(invalid())?;
+    let y = crate::storage::component(target.as_bytes()).ok_or(invalid())?;
+    let next = dir.open(stage, true)?;
     let mut buffer = vec![0u8; 65536];
-    while left > 0 {
-        let n = left.min(buffer.len());
-        old.read_exact(&mut buffer[..n])?;
-        next.write_all(&buffer[..n])?;
-        left -= n;
+    let mut check = vec![0u8; 65536];
+    if !renew_at(dir.descriptor(), old.as_raw_fd() as u32, next.as_raw_fd() as u32, prefix, end,
+        &x, &y, &mut buffer, &mut check) {
+        return Err(io::Error::new(ErrorKind::Other, "journal copy, verification or installation failed"));
     }
-    stamp(&next, end)?;
-    dir.replace(&next, stage, target)?;
     Ok(next)
+}
+
+// Both slices have a bounded length. A short call or differing readback
+// rejects the new generation while the old name still owns the file.
+#[never_panics]
+#[unconfined]
+fn page(src: u32, dst: u32, at: usize, input: &mut [u8], check: &mut [u8]) -> bool
+    requires extent {
+        (0 < length input.old) × (length input.old ≤ 65536)
+        × (length input.old ≡ length check.old) × (at + length input.old ≤ 1073741884)
+    }
+    always io { specs.Own (specs.Span src dst at (length input.old)) io.log }
+    ensures io {
+        (length io.new ≤ length io.old + 3)
+        × (result ≡ true → specs.Block src dst at (length input.old) io.old io.new)
+    }
+{
+    let n = input.len() as isize;
+    if linux::pread64(src, input, at) != n { return false; }
+    if linux::write(dst, input) != n { return false; }
+    if linux::pread64(dst, check, at) != n { return false; }
+    crate::policy::same(input, check)
+}
+
+#[never_panics]
+#[unconfined]
+fn copy(src: u32, dst: u32, total: usize, input: &mut [u8], check: &mut [u8]) -> bool
+    requires extent {
+        (length input.old ≡ 65536) × (length check.old ≡ 65536) × (total ≤ 1073741884)
+    }
+    always io { specs.Own (specs.Doing src dst total) io.log }
+    ensures io {
+        (length io.new - length io.old ≤ 3 * ((total + 65535) / 65536))
+        × (result ≡ true → specs.Copied src dst io.old total io.new)
+    }
+{
+    let mut at = 0;
+    while at < total {
+        let n = (total - at).min(65536);
+        if !page(src, dst, at, &mut input[..n], &mut check[..n]) { return false; }
+        at += n;
+    }
+    true
+}
+
+#[never_panics]
+#[unconfined]
+fn renew_at(dir: u32, src: u32, dst: u32, prefix: usize, end: usize,
+    stage: &[u8], target: &[u8], input: &mut [u8], check: &mut [u8]) -> bool
+    requires range {
+        (prefix ≤ 60) × (16 ≤ end) × (end ≤ 1073741824)
+        × (length input.old ≡ 65536) × (length check.old ≡ 65536)
+    }
+    requires paths { specs.Normal stage.now × specs.Normal target.now }
+    always io {
+        specs.Own (specs.Renewing dir src dst prefix end stage.now target.now io.old) io.log
+    }
+    ensures io {
+        result ≡ true → specs.Renewed dir src dst prefix end stage.now target.now io.old io.new
+    }
+{
+    if !copy(src, dst, prefix + end, input, check) { return false; }
+    if !mark(dst, end) { return false; }
+    crate::storage::swap(dir, dst, stage, target)
 }

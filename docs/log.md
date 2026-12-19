@@ -299,3 +299,9 @@ The [checked aee4c24 build](https://github.com/mikolalysenko/ratdis/actions/runs
 Connected `Peer::prepare` to the actual Linux read log. The socket descriptor supplied at registration is held for input and delivery, with the stream retaining ownership until the peer is dropped. The proof checks the counted bytes of a partial read, the existing prefix, the parser result and the retained suffix. A queued partial response prevents processing another request. The application theorem and all 78 integration tests passed. The solver rejected reading into the wrong range, reading from a different descriptor, losing the retained bytes and sending during preparation.
 
 The preceding [hosted build](https://github.com/mikolalysenko/ratdis/actions/runs/50433615857) passed the main guarantee witness, table placement, protocol tests and client matrix.
+
+## 2026-12-19 · Recovery and file installation
+
+Proved the journal layout signature, marker lookup and publication, a streaming startup copy with mandatory readback, and the replacement syscall order. The new file is checked in 64 KiB blocks against the old one. A complete copy precedes the marker update. The file sync, directory-relative rename and directory sync must each succeed in order for renewal to succeed. The proof covers the descriptors, sizes and names given to this procedure. Correct path selection, opening a fresh locked inode and filesystem semantics remain explicit assumptions.
+
+Injected EIO on the second block read, second block write, attribute update, file sync and rename. Every failed restart left the committed inode and contents intact. Reopening without the fault installed a fresh inode and served the value. The local theorem passed, including the bound of three copy syscalls per block. The copy receives two 64 KiB buffers.

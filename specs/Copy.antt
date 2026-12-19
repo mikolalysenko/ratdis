@@ -1,0 +1,107 @@
+-- Restart copies complete positional reads onto a fresh append descriptor
+-- and verifies each block by reading back from the same destination.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.specs.Read use Read, Consistent, previous
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request, Gave
+from RattleIntegers.Integer use pos
+from native.List use length, take, drop, get_or, length-append, take-append-drop,
+    take_of_length-le, take-take, take-length, length-take, drop-take, take-add
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc, append-nil
+from std.Path use ◌≡◌, refl, sym, ap
+from std.Logic use ◌⊎◌, inl, inr
+
+abbrev pub Put : ℕ → List ℕ → List Exchange → List Exchange → Type 0
+Put fd bytes = Appends (request "write" [ fd, length bytes ] [ bytes ])
+
+abbrev pub Span : (src dst at n : ℕ) → List Exchange → Type 0
+Span src dst at n log =
+    (prev : List Exchange) × (Read src 0 at n prev log ⊎ Read dst 0 at n prev log
+        ⊎ ((bytes : List ℕ) × (length bytes ≡ n) × Put dst bytes prev log))
+
+abbrev pub Doing : (src dst total : ℕ) → List Exchange → Type 0
+Doing src dst total log =
+    (at n : ℕ) × (at + n ≤ total) × (0 < n) × (n ≤ 65536) × Span src dst at n log
+
+pub record Block (src dst at n : ℕ) (before after : List Exchange) : Type 0 where
+    pub bytes : List ℕ
+    pub size : length bytes ≡ n
+    pub read : List Exchange
+    pub loaded : Read src 0 at n before read
+    pub success : loaded.call.result ≡ pos n
+    pub input : get_or loaded.call.received 0 [] ≡ bytes
+    pub written : List Exchange
+    pub appended : Put dst bytes read written
+    pub sent : appended.call.result ≡ pos n
+    pub checked : Read dst 0 at n written after
+    pub count : checked.call.result ≡ pos n
+    pub output : get_or checked.call.received 0 [] ≡ bytes
+
+abbrev pub Steps : (src dst : ℕ) → List Exchange → ℕ → List Exchange → ℕ → Type 0
+Steps _ _ before offset log zero = (offset ≡ 0) × (before ≡ log)
+Steps src dst before offset log (suc count) =
+    (at n : ℕ) × (mid : List Exchange) × (at + n ≡ offset) × (0 < n) × (n ≤ 65536)
+    × Steps src dst before at mid count × Block src dst at n mid log
+
+pub record Copied (src dst : ℕ) (before : List Exchange) (offset : ℕ) (log : List Exchange) : Type 0 where
+    pub count : ℕ
+    pub steps : Steps src dst before offset log count
+    pub length_ok : length log ≡ length before + 3 * count
+    pub limit : 65536 * count ≤ offset + 65535
+
+pub begin : (src dst : ℕ) (log : List Exchange) → Copied src dst log 0 log
+begin src dst log = record { count = 0; steps = (refl, refl); length_ok = omega; limit = omega }
+
+pub more : (src dst at n : ℕ) (first before after : List Exchange) →
+    (old : Copied src dst first at before) → 65536 * old.count ≤ at →
+    0 < n → n ≤ 65536 → Block src dst at n before after →
+    Copied src dst first (at + n) after
+more src dst at n first before after old bound lo hi block =
+    record {
+        count = suc old.count;
+        steps = (at, n, before, refl, lo, hi, old.steps, block);
+        length_ok = grind only (block.loaded.is_next, block.appended.is_next, block.checked.is_next,
+            length-append, old.length_ok);
+        limit = omega only (bound, lo)
+    }
+
+pub exact : (fd at n : ℕ) (before after : List Exchange) (r : Read fd 0 at n before after)
+    (old new : List ℕ) → length old ≡ n → Gave r.call [ (old, new) ] (pos n) →
+    get_or r.call.received 0 [] ≡ new
+exact fd at n before after r old new size gave =
+    let bytes = get_or r.call.received 0 [] in
+    let fits : n ≤ length bytes = grind only (r.is_call.1, gave.0) in
+    let full : length new ≤ length bytes = omega only (fits, size, gave.1.0.0) in
+    grind only (gave.1.0.1, take_of_length-le new full)
+
+pub prefix : (src dst : ℕ) (before : List Exchange) (end : ℕ) (log : List Exchange) (count : ℕ)
+    (input output : List ℕ) → Steps src dst before end log count →
+    Consistent src 0 (length before) input log → Consistent dst 0 (length before) output log →
+    (length before ≤ length log) × (take end input ≡ take end output)
+prefix _ _ before end log zero input output initial _ _ = grind only initial
+prefix src dst before end log (suc count) input output step source dest =
+    let at = step.0 in
+    let n = step.1 in
+    let mid = step.2 in
+    let part = step.7 in
+    let a = part.loaded.call in
+    let b = part.appended.call in
+    let c = part.checked.call in
+    let r = part.read in
+    let w = part.written in
+    let earlier : (fd : ℕ) (bytes : List ℕ) →
+        Consistent fd 0 (length before) bytes log → Consistent fd 0 (length before) bytes mid =
+        λ fd bytes same.
+            let p = previous fd 0 (length before) bytes w c (grind only (part.checked.is_next, same)) in
+            let q = previous fd 0 (length before) bytes r b (grind only (part.appended.is_next, p)) in
+            previous fd 0 (length before) bytes mid a (grind only (part.loaded.is_next, q)) in
+    let prior = prefix src dst before at mid count input output step.6
+        (earlier src input source) (earlier dst output dest) in
+    let length_ok : (length before ≤ length w) × (length before ≤ length log) =
+        grind only (prior.0, part.loaded.is_next, part.appended.is_next, part.checked.is_next, length-append) in
+    let old = source at n mid r [ b, c ] prior.0
+        (grind only (part.appended.is_next, part.checked.is_next, append_assoc r [ b ] [ c ]))
+        part.loaded part.success in
+    let new = dest at n w log [] length_ok.0 (append-nil log) part.checked part.count in
+    (length_ok.1, grind only (prior.1, step.3, old.1, new.1, part.input, part.output,
+        drop-take at (at + n) input, drop-take at (at + n) output, take-add at n input, take-add at n output))

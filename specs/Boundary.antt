@@ -1,0 +1,42 @@
+-- File metadata for an acknowledged prefix. The returned offset is
+-- meaningful only after validating the magic, length and both fields.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.specs.Codec use checksum, word
+from Rattle.ratdis.specs.Recovery use Word
+from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request, Gave
+from RattleIntegers.Integer use pos
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use length, take, get_or, take_of_length-le, length-take
+from native.Bool use leb, eqb
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, ap
+
+abbrev pub name : List ℕ
+name = [ 117, 115, 101, 114, 46, 114, 97, 116, 100, 105, 115, 46, 102, 114, 111, 110, 116, 105, 101, 114, 0 ]
+
+abbrev pub Marker : ℕ → List ℕ → Type 0
+Marker end bytes =
+    (length bytes ≡ 16) × (16 ≤ end) × (end ≤ 1073741824)
+    × (take 8 bytes ≡ [ 82, 68, 69, 78, 68, 48, 48, 49 ])
+    × Word bytes 8 4 end
+    × Word bytes 12 4 (crc32c (take 12 bytes))
+
+abbrev pub check : List ℕ → ℕ → Option ℕ
+check bytes size =
+    let end = word bytes 8 4 in
+    cond (leb 16 end && leb end size && leb size 1073741824
+        && eqb (word bytes 0 8) 3544385976669652050
+        && eqb (word bytes 12 4) (checksum (take 12 bytes))) (Some end) None
+
+abbrev pub Ask : ℕ → List Exchange → List Exchange → Type 0
+Ask fd = Appends (request "fgetxattr" [ fd, 16 ] [ name ])
+
+abbrev pub Inspected : ℕ → ℕ → List Exchange → List Exchange → Option ℕ → Type 0
+Inspected fd size before after answer =
+    (r : Ask fd before after)
+    × (r.call.result ≡ pos 16 → answer ≡ check (get_or r.call.received 0 []) size)
+    × ((end : ℕ) → answer ≡ Some end → (r.call.result ≡ pos 16)
+        × Marker end (get_or r.call.received 0 []) × (end ≤ size) × (size ≤ 1073741824))

@@ -12,6 +12,12 @@ pub mod Routing
 pub from Routing use Local, Moved, Configured, Destinations, rows, row, endpoint, hex, node
 pub mod Dispatch
 pub from Dispatch use name, fold, arg, Lease, Command, Handled
+pub mod Copy
+pub from Copy use Span, Doing, Block, Copied
+pub mod Rename
+pub from Rename use Replacing, Replaced, Component, Normal
+pub mod Boundary
+pub from Boundary use Ask, Inspected, Marker
 pub mod Receive
 pub from Receive use Processed, buffered, Reading, Received, Prepared
 pub mod Bridge
@@ -133,3 +139,39 @@ Released fd batch mark replies results before after ok =
     ((ok ≡ false) × Published fd batch mark before after false) ⊎
     ((ok ≡ true) × (ready : List Exchange) × Published fd batch mark before ready true
         × Sent replies (length replies) ready after × Receipts (length replies) (take (length replies) results) ready after)
+
+-- The marker supplied to the kernel encodes the advertised frontier.
+abbrev pub Marking : (fd end : ℕ) → List Exchange → List Exchange → Type 0
+Marking fd end before after =
+    (bytes : List ℕ) × Marker end bytes × Mark fd bytes before after
+
+abbrev pub Marked : (fd end : ℕ) → List Exchange → List Exchange → Bool → Type 0
+Marked fd end before after ok =
+    (bytes : List ℕ) × Marker end bytes × (m : Mark fd bytes before after)
+    × (((m.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((m.call.result ≢ pos 0) × (ok ≡ false)))
+
+abbrev pub Appending : (fd end : ℕ) → List ℕ → List delivery-Reply → List Exchange → List Exchange → Type 0
+Appending fd end batch replies before after =
+    (bytes : List ℕ) × Marker end bytes × Releasing fd batch bytes replies before after
+
+abbrev pub Appended : (fd end : ℕ) → List ℕ → List delivery-Reply → List ℤ →
+    List Exchange → List Exchange → Bool → Type 0
+Appended fd end batch replies results before after ok =
+    (bytes : List ℕ) × Marker end bytes × Released fd batch bytes replies results before after ok
+
+-- A failed copy may leave scratch bytes, but cannot reach either the
+-- metadata operation or a rename. A failed mark cannot reach the swap.
+abbrev pub Renewing : (dir src dst prefix end : ℕ) → List ℕ → List ℕ →
+    List Exchange → List Exchange → Type 0
+Renewing dir src dst prefix end stage target before log =
+    Doing src dst (prefix + end) log
+    ⊎ ((ready : List Exchange) × Copied src dst before (prefix + end) ready
+        × (Marking dst end ready log
+            ⊎ ((stamped : List Exchange) × Marked dst end ready stamped true
+                × Replacing dir dst stage target stamped log)))
+
+abbrev pub Renewed : (dir src dst prefix end : ℕ) → List ℕ → List ℕ →
+    List Exchange → List Exchange → Type 0
+Renewed dir src dst prefix end stage target before after =
+    (ready stamped : List Exchange) × Copied src dst before (prefix + end) ready
+    × Marked dst end ready stamped true × Replaced dir dst stage target stamped after true

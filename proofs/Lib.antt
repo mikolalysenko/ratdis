@@ -3,6 +3,14 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
 
 from Rattle.ratdis.specs.Dispatch use ascii
+from Rattle.ratdis.specs.Rename use c_name
+from Rattle.ratdis.specs.Copy use exact, more
+from Rattle.ratdis.crate.needs use frontier-copy-io-loop-at-preserved-goal
+from Rattle.ratdis.crate.needs use frontier-page-io-returns-goal
+from Rattle.ratdis.crate.needs use frontier-inspect-io-returns-then-fgetxattr-truncating_cast-goal,
+    frontier-inspect-io-returns-goal
+from std.Path use ap
+from native.List use take_of_length-le
 from Rattle.ratdis.specs.Pipeline use Parsed, dispatch
 from Rattle.ratdis.specs.Receive use shifted, buffered, counted, Received, recorded
 from Rattle.ratdis.crate.needs use net-receive-io-returns-goal,
@@ -63,6 +71,7 @@ pub ruleset default_tactic = (
     at_take, take-take, take-set_of_le, take-append_of_le, take-length,
     drop_left, drop-drop, drop-append_of_le, beyond)
 
+pub ruleset storage-component-default_tactic = (default_tactic, c_name)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
@@ -400,3 +409,81 @@ net-impl-Peer-prepare-io-returns _ known =
       | inr branch ↦ inl (grind only branch.io-is,
             inr (branch.if-interest-eq1.is, grind only (branch.self-used-is, branch.self-input-is, done)))
     ] }
+
+pub frontier-inspect-io-returns-then-fgetxattr-truncating_cast {𝓁} :
+    frontier-inspect-io-returns-then-fgetxattr-truncating_cast-goal {𝓁}
+unfolding replicate
+frontier-inspect-io-returns-then-fgetxattr-truncating_cast known =
+    let got = known.fgetxattr.ensures.io in
+    record { plain = grind; io = (got.0, (λ same. absurd
+        (grind only (known.wide_words, got.1.0, known.if-fgetxattr-truncating_cast.is, same))),
+        λ n ok. absurd (grind only ok)) }
+
+pub frontier-inspect-io-returns {𝓁} : frontier-inspect-io-returns-goal {𝓁}
+unfolding replicate
+frontier-inspect-io-returns known =
+    let got = known.fgetxattr.ensures.io in
+    let bytes = known.borrow-fgetxattr.new in
+    let payload = get_or got.0.call.received 0 [] in
+    let count : got.0.call.result ≡ pos 16 =
+        grind only (known.wide_words, got.1.0, known.if-fgetxattr-truncating_cast.is) in
+    let enough : 16 ≤ length payload = grind only (count, got.0.is_call.1) in
+    let size : length bytes ≡ 16 = grind only got.1.1.0.0 in
+    let exact : bytes ≡ payload = grind only (got.1.1.0.1, take_of_length-le bytes {i = length payload}
+        (omega only (enough, size))) in
+    record { plain = grind; io = (got.0, (λ _. grind only (exact, known.decode.ensures.decision)),
+        λ n ok. (count, grind only (size, ok, exact, known.decode.ensures.bytes),
+            grind only (ok, known.decode.ensures.bytes), grind only (ok, known.decode.ensures.bytes))) }
+
+pub frontier-page-io-returns {𝓁} : frontier-page-io-returns-goal {𝓁}
+frontier-page-io-returns known =
+    let args = known.args in
+    let n = length args.input.old in
+    let load = known.pread64.ensures.io in
+    let store = known.write.ensures.io in
+    let verify = known.pread64-2.ensures.io in
+    let first = known.borrow-pread64.new in
+    let second = known.borrow-pread64-2.new in
+    let bytes : length args.check.old ≡ n = grind in
+    let size : known.n.result ≡ pos n = grind in
+    let got = exact args.src args.at n known.io.old known.pread64.io
+        record { call = load.0.call; is_call = grind only load.0.is_call; is_next = load.0.is_next }
+        args.input.old first (grind) (grind only (load.1, known.if-pread64-n.is, size)) in
+    let stored = exact args.dst args.at n known.write.io known.pread64-2.io
+        record { call = verify.0.call; is_call = grind only (bytes, verify.0.is_call); is_next = verify.0.is_next }
+        args.check.old second bytes (grind only (verify.1, known.if-pread64-n-2.is, size)) in
+    record { plain = _; io =
+        (grind only (load.0.is_next, store.0.is_next, verify.0.is_next, length-append),
+        λ ok. record {
+            bytes = first; size = known.borrow-pread64.length;
+            read = known.pread64.io;
+            loaded = record { call = load.0.call; is_call = grind only load.0.is_call; is_next = load.0.is_next };
+            success = grind only (size, load.1.0, known.if-pread64-n.is);
+            input = got;
+            written = known.write.io; appended = store.0;
+            sent = grind only (size, store.1.0, known.if-write-n.is);
+            checked = record { call = verify.0.call; is_call = grind only (bytes, verify.0.is_call); is_next = verify.0.is_next };
+            count = grind only (size, verify.1.0, known.if-pread64-n-2.is);
+            output = grind only (stored, known.same.ensures.yes ok)
+        }) }
+
+pub frontier-copy-io-loop-at-preserved {𝓁} : frontier-copy-io-loop-at-preserved-goal {𝓁}
+frontier-copy-io-loop-at-preserved known =
+    let a = known.args in
+    let cur = known.loop-at in
+    let inv = cur.invariant in
+    let n = known.min-n.result in
+    let fit : (0 < n) × (n ≤ 65536) × (cur.at + n ≤ a.total) × (cur.at + n < a.total → n ≡ 65536) =
+        grind only (known.min-n.ensures.value, known.loop-at-test.is) in
+    let size : length known.checked_subslice.result.old ≡ n =
+        grind only (known.checked_subslice.ensures.picks, length-take n cur.input, inv.1, fit.1) in
+    let bound = inv.4 known.loop-at-test.is in
+    let block = known.page.ensures.io.1 known.if-not-page.is in
+    let next = more a.src a.dst cur.at n known.io.old cur.io known.page.io inv.3
+        (omega only (bound, inv.3.length_ok)) fit.0 fit.1 (grind only (size, block)) in
+    (grind only (fit.2, known.at.is),
+        grind only (known.borrow-checked_subslice.length, inv.1),
+        grind only (known.borrow-checked_subslice-2.length, inv.2),
+        grind only (known.at.is, next),
+        grind only (known.at.is, fit.3, bound, known.page.ensures.io.0),
+        omega only (known.at.is, next.length_ok, next.limit))
