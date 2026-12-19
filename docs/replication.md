@@ -136,8 +136,17 @@ and restarts them before timing. This separates history length from live
 table size. Each timed interval runs from owner launch through the first
 successful PING, with a 1 ms retry interval. It includes the election, WAL
 transfer and durable installation. The benchmark also reports process CPU
-seconds for the owner and the sum across voters. Pair order alternates.
-Setup, voter startup, validation and teardown are outside the timer.
+seconds for the owner and the sum across voters, plus Linux main-thread
+nanoseconds when available. After the timer stops, the harness checks the
+owner mirror and all three installed WALs against the original digest, each
+snapshot header, each committed frontier and the recovered value. Setup,
+voter startup, verification and teardown are outside the timer.
+
+Use `--scratch DIR` to select a filesystem. Pair order alternates. For three
+builds, add `--previous PATH --trials 6` to the command above. Each order
+runs once per six trials. The summary gives median times for each binary,
+the median of each reference time divided by its paired candidate time,
+and the number of trials the candidate won against each reference.
 
 With `--rejoin`, each trial also stops one voter, writes a 4 KiB record and
 restarts that voter. The check compares the full recovered WAL to the
