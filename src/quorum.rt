@@ -4,6 +4,8 @@
 use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
+use crate::election;
+use crate::replicate::{self, Sockets};
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
 use std::fs::File;
@@ -86,18 +88,6 @@ impl Link {
     }
 
     #[unconfined]
-    fn send_append(&mut self, msg: Message, body: &[u8]) -> io::Result<()> {
-        let id = self.id;
-        let stream = self.socket()?;
-        msg.send(stream, id)?;
-        if body.len() > rpc::MAX_BATCH ||
-            (!body.is_empty() && !rpc::push(stream.as_raw_fd() as u32, body)) {
-            return Err(rpc::unavailable());
-        }
-        Ok(())
-    }
-
-    #[unconfined]
     fn install(&mut self, point: Position, file: &mut File) -> io::Result<()> {
         let id = self.id;
         let stream = self.socket()?;
@@ -138,6 +128,7 @@ pub struct Owner {
     links: Vec<Link>,
     point: Position,
     repair_at: Instant,
+    peers: Sockets,
 }
 
 ghost { from native.List use get_or };
@@ -152,7 +143,20 @@ fn enough(votes: [bool; 3]) -> bool
 // Return an owner with the highest reported parent still to be copied.
 // A failed ballot is never resumed with the same responses.
 #[unconfined]
-fn campaign(group: &Group, count: u16, owner: u16) -> io::Result<Option<(Owner, usize, Position)>> {
+fn campaign(group: &Group, count: u16, owner: u16)
+    -> io::Result<Option<(Owner, election::Votes, election::Choice)>>
+    ensures election {
+        elim result [
+            Ok grant ↦ elim grant [
+                Some win ↦ specs.Highest win.1 win.2 × specs.Prior win.0.point.term win.1
+                    × (win.0.point.generation ≡ 0) × (win.0.point.bytes ≡ win.2.parent.bytes)
+                    × (win.2.member < 3) × (win.2.parent.term < win.0.point.term)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
     let mut links = Vec::new();
     let mut promises = [u64::MAX; 3];
     let mut highest = 0u64;
@@ -182,29 +186,26 @@ fn campaign(group: &Group, count: u16, owner: u16) -> io::Result<Option<(Owner, 
         }
         return Ok(None);
     }
-    let mut source = None;
-    let mut selected = rpc::empty();
-    let mut granted = [false; 3];
+    let mut fds = [None; 3];
     for i in 0..3 {
         let member = &mut links[i];
         if !consensus::grant(promises[i], next, false) {
             member.stream = None;
             continue;
         }
-        if let Ok(point) = member.prepare(next) {
-            granted[i] = true;
-            if source.is_none() || consensus::newer(point, selected) {
-                selected = point;
-                source = Some(i);
-            }
-        } else {
-            member.stream = None;
+        if let Some(socket) = &member.stream {
+            fds[i] = Some(socket.as_raw_fd() as u32);
         }
     }
-    if !enough(granted) { return Ok(None); }
-    let point = Position { term: next, generation: 0, bytes: selected.bytes };
-    let active = Owner { links, point, repair_at: Instant::now() };
-    Ok(Some((active, source.ok_or_else(rpc::invalid)?, selected)))
+    let result = election::poll(fds[0], fds[1], fds[2], links[0].id, next);
+    let Some(choice) = result.choice else { return Ok(None); };
+    if result.votes.a.is_none() { links[0].stream = None; }
+    if result.votes.b.is_none() { links[1].stream = None; }
+    if result.votes.c.is_none() { links[2].stream = None; }
+    let point = Position { term: next, generation: 0, bytes: choice.parent.bytes };
+    let peers = Sockets { id: links[0].id, a: None, b: None, c: None };
+    let active = Owner { links, point, repair_at: Instant::now(), peers };
+    Ok(Some((active, result.votes, choice)))
 }
 
 impl Owner {
@@ -222,7 +223,7 @@ impl Owner {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.replica")? || dir.exists("ratdis.promise")? {
             return Err(rpc::invalid());
         }
-        let (mut active, source, parent) = loop {
+        let (mut active, _, choice) = loop {
             if let Some(result) = campaign(&group, count, owner)? { break result; }
             if !wait { return Err(rpc::unavailable()); }
             let stagger = std::os::linux::getpid() as u64 % 250;
@@ -234,6 +235,8 @@ impl Owner {
         dir.discard(NEXT, &tag)?;
         dir.discard(MIRROR, &tag)?;
         let mut file = dir.open(NEXT, true)?;
+        let source = choice.member as usize;
+        let parent = choice.parent;
         let term = active.point.term;
         active.links[source].fetch(term, parent, &mut file)?;
         file.seek(SeekFrom::Start(0))?;
@@ -256,6 +259,7 @@ impl Owner {
             }
         }
         if !enough(accepted) { return Err(rpc::unavailable()); }
+        self.refresh();
         Ok(())
     }
 
@@ -266,60 +270,64 @@ impl Owner {
         self.broadcast(file)
     }
 
-    // Send to all attached voters before waiting for any reply. Responses
-    // are tied to one stream, voter's identity, promise and exact position.
+    // Refresh only after installing or repairing streams, never in the
+    // middle of an exchange. A missing confirmation retires its socket.
+    fn refresh(&mut self) {
+        self.peers.a = self.links[0].stream.as_ref().map(|s| s.as_raw_fd() as u32);
+        self.peers.b = self.links[1].stream.as_ref().map(|s| s.as_raw_fd() as u32);
+        self.peers.c = self.links[2].stream.as_ref().map(|s| s.as_raw_fd() as u32);
+    }
+
+    #[never_panics]
     #[unconfined]
-    pub fn barrier(&mut self, file: &mut File, offset: usize, batch: &[u8]) -> io::Result<[bool; 3]>
+    pub fn barrier(&mut self, offset: usize, batch: &[u8],
+        replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> bool
         requires space { length batch.now ≤ 1048576 }
-        ensures majority {
-            elim result [
-                Ok votes ↦ specs.two (get_or votes 0 false) (get_or votes 1 false) (get_or votes 2 false) ≡ true
-              | Err _ ↦ ⊤
-            ]
+        requires room { length replies.now ≤ length results.old }
+        ensures position {
+            (result ≡ true → (self.new.point ≡ specs.advanced self.old.point batch.now)
+                × (offset ≡ self.old.point.bytes))
+            × (result ≡ false → self.new.point ≡ self.old.point)
+        }
+        always io { specs.Own (specs.Awaiting self.old.peers self.old.point batch.now replies.now io.old) io.log }
+        ensures io {
+            specs.Barrier self.old.peers self.old.point offset batch.now replies.now results.new io.old io.new result
         }
     {
         if offset != self.point.bytes ||
             !consensus::follows(self.point.term, self.point, self.point, batch.len()) {
-            return Err(rpc::invalid());
+            return false;
         }
-        let mut msg = Message::new(rpc::APPEND, self.point.term, self.point);
-        msg.size = batch.len();
-        msg.checksum = journal::crc(batch);
-        let mut after = self.point;
-        after.bytes += batch.len();
-        let mut accepted = [false; 3];
-        for member in &mut self.links {
-            if member.stream.is_some() && member.send_append(msg, batch).is_err() {
-                member.stream = None;
-            }
-        }
-        for i in 0..3 {
-            let member = &mut self.links[i];
-            if member.stream.is_some() && member.confirm(after).is_ok() {
-                accepted[i] = true;
-            } else {
-                member.stream = None;
-            }
-        }
-        if !enough(accepted) { return Err(rpc::unavailable()); }
-        self.point = after;
-        if !self.healthy() && self.repair_at.elapsed().as_millis() >= 1000 {
+        let votes = replicate::round(self.peers, self.point, batch);
+        let accepted = [votes.a, votes.b, votes.c];
+        if !enough(accepted) { return false; }
+        self.point.bytes += batch.len();
+        if !votes.a { self.peers.a = None; }
+        if !votes.b { self.peers.b = None; }
+        if !votes.c { self.peers.c = None; }
+        crate::delivery::replicated(accepted, replies, results);
+        true
+    }
+
+    #[unconfined]
+    pub fn maintain(&mut self, file: &mut File) {
+        if self.peers.a.is_some() && self.peers.b.is_some() && self.peers.c.is_some() { return; }
+        if self.peers.a.is_none() { self.links[0].stream = None; }
+        if self.peers.b.is_none() { self.links[1].stream = None; }
+        if self.peers.c.is_none() { self.links[2].stream = None; }
+        if self.repair_at.elapsed().as_millis() >= 1000 {
             for member in &mut self.links {
                 if member.stream.is_none() {
-                    if member.repair(after, file).is_err() { member.stream = None; }
+                    if member.repair(self.point, file).is_err() { member.stream = None; }
                     else {
                         let index = member.id.member;
                         let _ = writeln!(io::stderr(), "ratdis: rejoined voter {index}");
                     }
                 }
             }
+            self.refresh();
             self.repair_at = Instant::now();
         }
-        Ok(accepted)
-    }
-
-    fn healthy(&self) -> bool {
-        self.links.iter().all(|member| member.stream.is_some())
     }
 
     pub fn connected(&self) -> usize {

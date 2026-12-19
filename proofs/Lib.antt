@@ -1,6 +1,32 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
+from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal
+from Rattle.ratdis.specs.Replica use Verified
+from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
+    vote-save-io-returns-then-write-ne60-goal, vote-save-io-swap-always-goal, vote-save-io-returns-goal,
+    voter-impl-Voter-append-io-record-answer-always-goal, voter-impl-Voter-append-io-returns-goal
+from Rattle.ratdis.specs.Vote use receipt, Permitted, Payload
+from Rattle.ratdis.specs.Promise use promise
+from Rattle.ratdis.specs.Transfer use Pushed
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.ratdis.specs.Hash use crc_state, xmodem
+from Rattle.ratdis.specs.Checksum use word as crc_word
+from Rattle.ratdis.crate.needs use journal-crc-loop-bytes-preserved-goal, checksum-four-returns-goal,
+    cluster-find-returns-clause-match_at-goal, cluster-find-returns-clause-skipped-goal,
+    checksum-tag4-returns-goal, cluster-key_slot-loop-tag-preserved-goal,
+    cluster-key_slot-loop-cursor-preserved-goal,
+    journal-crc-loop-cursor-preserved-goal,
+    checksum-eight-returns-goal, checksum-tag8-returns-goal, checksum-pack-returns-goal
+from Rattle.ratdis.specs.Checksum use byte16, byte32, sliced, word16, sliced16, wide32, wide16, eight32, eight16, read_table, offset as after_bytes, packed as pack_crc
+from Rattle.ratdis.specs.Hash use suffix_at
+
+from Rattle.ratdis.crate.needs use replicate-round-io-submit-x-always-goal,
+    replicate-round-io-submit-y-always-goal, replicate-round-io-submit-z-always-goal
+from Rattle.ratdis.specs.Confirm use Offering
+from Rattle.ratdis.specs.Solicit use address
+from std.Path use subst
+from Rattle.ratdis.crate.needs use election-solicit-io-receive-reply-always-goal
 from Rattle.ratdis.crate.needs use journal-intact-loop-pos-init-goal, journal-intact-loop-pos-preserved-goal,
     journal-intact-returns-clause-applied-goal
 from Rattle.ratdis.specs.Replica use next_checked, begin
@@ -82,6 +108,11 @@ from native.List use set, take, set-eq-take-append-cons-drop, length-take, lengt
     drop_left, drop-drop, drop-append_of_le, drop-append, drop_of_length-le, length, drop
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
+from Rattle.ratdis.specs.Filter use skipped, remove_indexed
+from Rattle.ratdis.specs.Mask use first, advanced, every
+from Rattle.ratdis.crate.needs use filter-first-returns-goal, filter-advance-returns-clause-progress-goal
+from Prim.Native.Nat use min
+
 pub beyond : (n : ℕ) (xs ys : List ℕ) → length xs ≤ n →
     drop n (xs ++ ys) ≡ drop (n - length xs) ys
 beyond n xs ys below = grind only (drop-append n xs ys, drop_of_length-le xs below)
@@ -105,6 +136,22 @@ pub ruleset net-consume-default_tactic = (default_tactic, length-append)
 pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, length-drop)
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
+
+pub ruleset filter-impl-Bucket-remove-default_tactic = (default_tactic, remove_indexed)
+pub ruleset filter-candidate-default_tactic = (default_tactic, skipped)
+pub filter-first-returns {𝓁} : filter-first-returns-goal {𝓁}
+filter-first-returns known =
+    let n = known.trailing_zeros.result in
+    let same : known.min.result ≡ min n known.args.limit = grind in
+    grind only (same, first known.args.bits known.args.limit n known.requires known.trailing_zeros.ensures.value)
+
+pub filter-advance-returns-clause-progress {𝓁} : filter-advance-returns-clause-progress-goal {𝓁}
+filter-advance-returns-clause-progress known =
+    advanced known.args.bits known.args.limit known.args.i known.rest.result known.first.result
+        known.requires.1 known.requires.2 known.rest.is known.first.ensures.value
+
+pub ruleset filter-impl-Bucket-mask-default_tactic = (default_tactic, every)
+pub ruleset policy-valid_bucket-default_tactic = (default_tactic, every)
 
 pub ruleset command-word-default_tactic = (default_tactic, ascii)
 
@@ -348,7 +395,7 @@ cluster-impl-Topology-redirect-returns-clause-append known = grind (default_tact
 pub kv-apply-returns-clause-valid {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     kv-apply-returns-clause-valid-goal {𝓁}
 kv-apply-returns-clause-valid _ known valid j es at =
-    let b = known.bucket-b.result in
+    let b = known.locate-loc.result.0 in
     let old = known.element-value.value in
     let table = known.args.table.old.buckets in
     let start = valid b old (grind) in
@@ -369,7 +416,7 @@ kv-apply-returns-clause-effect _ known =
     let key = known.args.q.now.key.now in
     let result = known.access.result in
     let bound : bucket key < length table = grind in
-    let address = known.bucket-b.ensures.value in
+    let address = known.locate-loc.ensures.value in
     let same : get_or table (bucket key) [] ≡ known.element-value.value =
         grind only (known.deref_mut.ensures.before, known.element-value.is, address, get_elem?-eq-get_or table [] bound) in
     (grind only (same, facts.selection), grind only (same, address, facts.log_delta),
@@ -564,7 +611,7 @@ journal-impl-Journal-pack-loop-i-preserved _ known =
     let step = known.stage.ensures in
     let accepted = known.if-not-stage.is in
     let packed = push args.entries.now args.b cur.i e.value args.self.old cur.self known.borrow-stage.new
-        known.requires.ready e.is cur.invariant.1 step.offset step.clock
+        known.requires.ready e.is cur.invariant.1 step.offset step.clock step.target
         (grind only (step.encoded accepted, known.deref.ensures, known.deref-2.ensures, with_elements))
         (grind only (step.legal accepted, known.deref.ensures, known.deref-2.ensures, with_elements)) in
     let within = at_bound args.entries.now cur.i e.is in
@@ -597,14 +644,14 @@ pub journal-impl-Journal-snapshot-pack-requires-clause-ready {𝓁} : ⦃the-str
     journal-impl-Journal-snapshot-pack-requires-clause-ready-goal {𝓁}
 journal-impl-Journal-snapshot-pack-requires-clause-ready _ known =
     let t = known.requires.table in
-    ready known.args.cache.now.buckets known.loop-b.b known.deref-2.result.now known.args.now t.1 t.2 t.0
+    ready known.args.cache.now.buckets known.loop-b.b known.rows.result.now known.args.now t.1 t.2 t.0
         (grind (default_tactic))
 
 pub journal-impl-Journal-snapshot-io-pack-requires-clause-ready {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     journal-impl-Journal-snapshot-io-pack-requires-clause-ready-goal {𝓁}
 journal-impl-Journal-snapshot-io-pack-requires-clause-ready _ known =
     let t = known.requires.plain.table in
-    ready known.args.cache.now.buckets known.loop-b.b known.deref-2.result.now known.args.now t.1 t.2 t.0
+    ready known.args.cache.now.buckets known.loop-b.b known.rows.result.now known.args.now t.1 t.2 t.0
         (grind (default_tactic))
 
 pub journal-impl-Journal-snapshot-io-loop-b-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
@@ -630,7 +677,7 @@ journal-impl-Journal-snapshot-io-loop-b-preserved _ known =
     let cur = known.loop-b in
     let k = known.borrow-pack.new in
     let branch = known.not-then-len-ge65536 in
-    let full = packed a.fd a.self.old.tag t cur.b cur.self k known.io.old cur.io known.deref-2.result.now
+    let full = packed a.fd a.self.old.tag t cur.b cur.self k known.io.old cur.io known.rows.result.now
         known.requires.plain.table.0 (grind (default_tactic)) cur.invariant.7 known.pack.ensures.packed in
     (grind, grind, grind, grind, grind, grind, grind,
         elim branch.branch [
@@ -708,3 +755,223 @@ journal-intact-returns-clause-applied known =
     let cur = known.loop-pos in
     let same : cur.pos ≡ length known.args.bytes.now = grind in
     grind only (same, cur.invariant, known.end-floor, known.end-cache, take-length known.args.bytes.now)
+
+pub ruleset cluster-find-default_tactic = (default_tactic, length-drop)
+
+pub cluster-find-returns-clause-match_at {𝓁} : cluster-find-returns-clause-match_at-goal {𝓁}
+cluster-find-returns-clause-match_at known found =
+    let start = known.args.start in
+    let result = known.match-find_byte.value in
+    let at = suffix_at known.args.key.now start result known.requires (grind (length-drop, at_bound)) in
+    grind (at, length-drop, at_bound)
+
+pub cluster-find-returns-clause-skipped {𝓁} : cluster-find-returns-clause-skipped-goal {𝓁}
+cluster-find-returns-clause-skipped known j after before =
+    let start = known.args.start in
+    let at = suffix_at known.args.key.now start j known.requires after in
+    grind (at, length-drop, at_bound)
+
+pub ruleset checksum-extend32-default_tactic = (default_tactic, byte32)
+pub ruleset checksum-extend16-default_tactic = (default_tactic, byte16)
+
+pub checksum-pack-returns {𝓁} : checksum-pack-returns-goal {𝓁}
+checksum-pack-returns known =
+    let q = known.args in
+    pack_crc q.s q.a q.b q.c q.d _ known.from_le_bytes-p.ensures.value.1
+
+pub checksum-four-returns {𝓁} : checksum-four-returns-goal {𝓁}
+checksum-four-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let eq = sliced q.s q.a q.b q.c q.d r.s r.a r.b r.c r.d in
+    grind (read_table, eq)
+
+pub journal-crc-loop-bytes-preserved {𝓁} : journal-crc-loop-bytes-preserved-goal {𝓁}
+journal-crc-loop-bytes-preserved known =
+    let xs = known.args.bytes.now in
+    let i = known.loop-bytes.pos in
+    let expanded : crc_state xs (suc (suc (suc (suc i)))) ≡
+        crc_word (crc_state xs i) (get_or xs i 0) (get_or xs (suc i) 0)
+            (get_or xs (suc (suc i)) 0) (get_or xs (suc (suc (suc i))) 0) = refl in
+    grind (default_tactic, expanded)
+
+pub checksum-tag4-returns {𝓁} : checksum-tag4-returns-goal {𝓁}
+checksum-tag4-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let eq = sliced16 q.s q.a q.b q.c q.d r.s r.a r.b r.c r.d in
+    grind (default_tactic, eq)
+
+pub cluster-key_slot-loop-tag-preserved {𝓁} : cluster-key_slot-loop-tag-preserved-goal {𝓁}
+cluster-key_slot-loop-tag-preserved known =
+    let xs = known.hash_input-tag.result.now in
+    let i = known.loop-tag.pos in
+    let expanded : xmodem xs (suc (suc (suc (suc i)))) ≡
+        word16 (xmodem xs i) (get_or xs i 0) (get_or xs (suc i) 0)
+            (get_or xs (suc (suc i)) 0) (get_or xs (suc (suc (suc i))) 0) = refl in
+    grind (default_tactic, expanded)
+
+pub checksum-eight-returns {𝓁} : checksum-eight-returns-goal {𝓁}
+checksum-eight-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let eq = eight32 q.s q.a q.b q.c q.d q.e q.f q.g q.h r.s r.a r.b r.c r.d r.e r.f r.g r.h in
+    grind (read_table, eq)
+
+pub checksum-tag8-returns {𝓁} : checksum-tag8-returns-goal {𝓁}
+checksum-tag8-returns known =
+    let q = known.args in
+    let r = known.ranges in
+    let eq = eight16 q.s q.a q.b q.c q.d q.e q.f q.g q.h r.s r.a r.b r.c r.d r.e r.f r.g r.h in
+    let upper : q.s / 256 % 256 ≡ q.s / 256 = omega only r.s in
+    grind (read_table, eq, upper)
+
+pub cluster-key_slot-loop-cursor-preserved {𝓁} : cluster-key_slot-loop-cursor-preserved-goal {𝓁}
+cluster-key_slot-loop-cursor-preserved known =
+    let xs = known.hash_input-tag.result.now in
+    let i = known.loop-cursor.cursor in
+    let expanded : xmodem xs (i + 8) ≡
+        wide16 (xmodem xs i) (get_or xs i 0) (get_or xs (i + 1) 0)
+            (get_or xs (i + 2) 0) (get_or xs (i + 3) 0) (get_or xs (i + 4) 0)
+            (get_or xs (i + 5) 0) (get_or xs (i + 6) 0) (get_or xs (i + 7) 0) =
+            rw (after_bytes i 8, after_bytes i 7, after_bytes i 6, after_bytes i 5,
+                after_bytes i 4, after_bytes i 3, after_bytes i 2, after_bytes i 1) refl in
+    (omega only (known.cursor.is, known.len.ensures.value, known.loop-cursor-test.is),
+     known.tag8-crc.ensures.value
+     ∙ (λ k. wide16 (known.loop-cursor.invariant.1 k)
+         (sym (read_table xs _ _ known.element-tag.is) k) (sym (read_table xs _ _ known.element-tag-2.is) k)
+         (sym (read_table xs _ _ known.element-tag-3.is) k) (sym (read_table xs _ _ known.element-tag-4.is) k)
+         (sym (read_table xs _ _ known.element-tag-5.is) k) (sym (read_table xs _ _ known.element-tag-6.is) k)
+         (sym (read_table xs _ _ known.element-tag-7.is) k) (sym (read_table xs _ _ known.element-tag-8.is) k))
+     ∙ sym expanded ∙ ap (xmodem xs) (sym known.cursor.is))
+
+pub journal-crc-loop-cursor-preserved {𝓁} : journal-crc-loop-cursor-preserved-goal {𝓁}
+journal-crc-loop-cursor-preserved known =
+    let xs = known.args.bytes.now in
+    let i = known.loop-cursor.cursor in
+    let expanded : crc_state xs (i + 8) ≡
+        wide32 (crc_state xs i) (get_or xs i 0) (get_or xs (i + 1) 0)
+            (get_or xs (i + 2) 0) (get_or xs (i + 3) 0) (get_or xs (i + 4) 0)
+            (get_or xs (i + 5) 0) (get_or xs (i + 6) 0) (get_or xs (i + 7) 0) =
+            rw (after_bytes i 8, after_bytes i 7, after_bytes i 6, after_bytes i 5,
+                after_bytes i 4, after_bytes i 3, after_bytes i 2, after_bytes i 1) refl in
+    (omega only (known.cursor.is, known.len.ensures.value, known.loop-cursor-test.is),
+     known.eight-state.ensures.value
+     ∙ (λ k. wide32 (known.loop-cursor.invariant.1 k)
+         (sym (read_table xs _ _ known.element-bytes.is) k) (sym (read_table xs _ _ known.element-bytes-2.is) k)
+         (sym (read_table xs _ _ known.element-bytes-3.is) k) (sym (read_table xs _ _ known.element-bytes-4.is) k)
+         (sym (read_table xs _ _ known.element-bytes-5.is) k) (sym (read_table xs _ _ known.element-bytes-6.is) k)
+         (sym (read_table xs _ _ known.element-bytes-7.is) k) (sym (read_table xs _ _ known.element-bytes-8.is) k))
+     ∙ sym expanded ∙ ap (crc_state xs) (sym known.cursor.is))
+
+pub election-solicit-io-receive-reply-always {𝓁} : election-solicit-io-receive-reply-always-goal {𝓁}
+election-solicit-io-receive-reply-always known =
+    let sent = known.transmit.ensures.io in
+    own_steps λ _ pull.
+        (known.in_ok-socket.field-0, known.in_ok-socket.is,
+            inr (known.transmit.io, (record {
+                call = sent.0.call;
+                is_call = grind only (sent.0.is_call, known.empty.ensures.value, known.new-request.ensures.value);
+                is_next = sent.0.is_next
+            }, inl (refl, grind only (sent.1, known.if-not-transmit.is))), pull))
+
+pub replicate-round-io-submit-x-always {𝓁} : replicate-round-io-submit-x-always-goal {𝓁}
+replicate-round-io-submit-x-always known =
+    let s = known.args.peers in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering s.a (address s.id 0) cmd known.args.batch.now known.io.old log)
+            known.header-command.ensures.value offer in
+        (known.io.old, inl bound)
+
+pub replicate-round-io-submit-y-always {𝓁} : replicate-round-io-submit-y-always-goal {𝓁}
+replicate-round-io-submit-y-always known =
+    let s = known.args.peers in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering s.b (address s.id 1) cmd known.args.batch.now known.submit-x.io log)
+            known.header-command.ensures.value offer in
+        (known.submit-x.io, inr (inl bound))
+
+pub replicate-round-io-submit-z-always {𝓁} : replicate-round-io-submit-z-always-goal {𝓁}
+replicate-round-io-submit-z-always known =
+    let s = known.args.peers in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. Offering s.c (address s.id 2) cmd known.args.batch.now known.submit-y.io log)
+            known.header-command.ensures.value offer in
+        (known.submit-y.io, inr (inr (inl bound)))
+
+pub vote-reply-io-returns {𝓁} : vote-reply-io-returns-goal {𝓁}
+vote-reply-io-returns known =
+    let a = known.args in
+    let exact_bytes : packet a.id known.new.result ≡ receipt a.id a.promise a.point =
+        grind only known.new.ensures.value in
+    record { plain = _; io = subst (λ bytes. Pushed a.peer bytes known.io.old known.transmit.io known.transmit.result)
+        exact_bytes known.transmit.ensures.io }
+
+pub vote-save-io-returns-then-write-ne60 {𝓁} : vote-save-io-returns-then-write-ne60-goal {𝓁}
+vote-save-io-returns-then-write-ne60 known =
+    let w = known.write.ensures.io in
+    let bytes : known.encode-packet.result ≡ promise known.args.id known.args.term =
+        grind only (known.empty.ensures.value, known.new.ensures.value, known.encode-packet.ensures.value) in
+    record { plain = _; io = inl (record {
+        call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+    }, grind only (w.1.0, known.if-write-ne60.is), refl) }
+
+pub vote-save-io-swap-always {𝓁} : vote-save-io-swap-always-goal {𝓁}
+vote-save-io-swap-always known =
+    let w = known.write.ensures.io in
+    let bytes : known.encode-packet.result ≡ promise known.args.id known.args.term =
+        grind only (known.empty.ensures.value, known.new.ensures.value, known.encode-packet.ensures.value) in
+    own_steps λ _ swap.
+        inr (known.write.io, record {
+            call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+        }, grind only (w.1.0, known.if-write-ne60.is), swap)
+
+pub vote-save-io-returns {𝓁} : vote-save-io-returns-goal {𝓁}
+vote-save-io-returns known =
+    let w = known.write.ensures.io in
+    let bytes : known.encode-packet.result ≡ promise known.args.id known.args.term =
+        grind only (known.empty.ensures.value, known.new.ensures.value, known.encode-packet.ensures.value) in
+    record { plain = _; io = inr (known.write.io, record {
+        call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
+    }, grind only (w.1.0, known.if-write-ne60.is), known.swap.ensures.io) }
+
+pub voter-impl-Voter-append-io-record-answer-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    voter-impl-Voter-append-io-record-answer-always-goal {𝓁}
+voter-impl-Voter-append-io-record-answer-always _ known =
+    let a = known.args in
+    let fetched = known.not-then-not-is_empty in
+    let allowed : Permitted a.self.old a.request = grind (default_tactic) in
+    let payload : Payload a.peer a.request fetched.body known.io.old fetched.io = grind (default_tactic) in
+    own_steps λ _ writing. inr (allowed, fetched.body, fetched.io, payload, writing)
+
+pub voter-impl-Voter-append-io-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    voter-impl-Voter-append-io-returns-goal {𝓁}
+voter-impl-Voter-append-io-returns _ known =
+    let a = known.args in
+    let fetched = known.not-then-not-is_empty in
+    let allowed : Permitted a.self.old a.request = grind (default_tactic) in
+    let payload : Payload a.peer a.request fetched.body known.io.old fetched.io = grind (default_tactic) in
+    let checked = known.intact.ensures.applied
+        (grind only (known.is_none.ensures, known.if-is_none.is)) in
+    let final : start known.borrow-intact.new.buckets known.borrow-intact-2.new
+            ≡ start a.self.new.cache.buckets a.self.new.floor = grind only known.end-self in
+    let verified = subst (λ state. Verified a.self.old.id.count a.self.old.id.owner a.self.old.point.bytes
+        (start a.self.old.cache.buckets a.self.old.floor) fetched.body state) final checked.0 in
+    record { plain = grind (default_tactic); io = inr (allowed, fetched.body, fetched.io, payload,
+        verified, known.record-answer.ensures.io) }
+
+pub startup-tag-io-returns {𝓁} : startup-tag-io-returns-goal {𝓁}
+unfolding replicate
+startup-tag-io-returns known =
+    let got = known.pread64.ensures.io in
+    let bytes = known.borrow-pread64.new in
+    let payload = get_or got.0.call.received 0 [] in
+    let count : got.0.call.result ≡ pos 16 = grind only (got.1.0, known.if-pread64-ne16.is) in
+    let enough : 16 ≤ length payload = grind only (count, got.0.is_call.1) in
+    let size : length bytes ≡ 16 = grind only got.1.1.0.0 in
+    let exact : bytes ≡ payload = grind only (got.1.1.0.1, take_of_length-le bytes {i = length payload}
+        (omega only (enough, size))) in
+    record { plain = _; io = (record {
+        call = got.0.call; is_call = grind only got.0.is_call; is_next = got.0.is_next
+    }, λ ok. (count,
+        grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))) }

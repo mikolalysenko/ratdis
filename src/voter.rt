@@ -5,6 +5,7 @@ use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
 use crate::net;
+use crate::vote;
 use crate::frontier;
 use crate::replication::{self as rpc, Identity, Message};
 use crate::storage::Directory;
@@ -97,10 +98,11 @@ impl Voter {
             return Err(rpc::invalid());
         }
         let length = len - rpc::HEADER;
-        let end = frontier::read(&file, length)?;
-        if end < point.bytes || (end < length && offline && !recover) { return Err(rpc::invalid()); }
         let mut cache = Cache::new();
-        let floor = journal::validate(&mut file, &mut cache, rpc::HEADER, end, id.count, id.owner)?;
+        let origin = journal::recover_file(&file, &mut cache, rpc::HEADER, length, id.count, id.owner)?;
+        let end = origin.end();
+        let floor = origin.floor();
+        if end < point.bytes || (end < length && offline && !recover) { return Err(rpc::invalid()); }
         point.bytes = end;
         if !offline || recover {
             dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;
@@ -131,14 +133,46 @@ impl Voter {
         false
     }
 
+    // The term cannot be reused after a short or lost response. INSTALL
+    // and APPEND keep the same promise and only advance the position.
+    #[never_panics]
     #[unconfined]
-    fn prepare(&mut self, next: u64) -> io::Result<bool> {
-        if !consensus::grant(self.promise, next, self.busy()) { return Ok(false); }
-        let mut meta = self.dir.open(META_NEXT, true)?;
-        meta.write_all(&Message::new(rpc::PROMISE, next, rpc::empty()).encode(self.id))?;
-        self.dir.replace(&meta, META_NEXT, META)?;
+    fn prepare(&mut self, peer: u32, dir: u32, file: u32, next: u64) -> u8
+        requires allowed {
+            (self.old.point.term ≤ self.old.promise) × (self.old.promise < next)
+            × (next ≤ self.old.promise + 1048576)
+        }
+        ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+        ensures stable {
+            (self.new.id ≡ self.old.id) × (self.new.point ≡ self.old.point)
+            × (self.new.cache ≡ self.old.cache) × (self.new.floor ≡ self.old.floor)
+            × (result ≡ 2 → self.new.promise ≡ self.old.promise)
+            × (3 ≤ result → (self.new.promise ≡ next) × (self.old.promise < self.new.promise)
+                × (self.new.point.term < next))
+        }
+        always io { specs.Own (specs.Granting peer dir file self.old next io.old) io.log }
+        ensures io { specs.Granted peer dir file self.old next io.old io.new result }
+    {
+        if !vote::save(dir, file, self.id, next) { return vote::FAILED; }
         self.promise = next;
-        Ok(true)
+        if vote::reply(peer, self.id, next, self.point) { vote::SENT } else { vote::LOST }
+    }
+
+    #[unconfined]
+    fn grant(&mut self, peer: &mut TcpStream, next: u64) -> io::Result<bool> {
+        if self.point.term > self.promise || !consensus::grant(self.promise, next, self.busy()) {
+            let _ = Message::new(rpc::REFUSED, self.promise, self.point).send(peer, self.id);
+            return Ok(false);
+        }
+        let meta = self.dir.open(META_NEXT, true)?;
+        let answer = self.prepare(peer.as_raw_fd() as u32, self.dir.descriptor(),
+            meta.as_raw_fd() as u32, next);
+        if answer == vote::FAILED {
+            self.dir.quarantine();
+            return Err(io::Error::new(ErrorKind::Other, "failed to publish voter promise"));
+        }
+        self.contact = Some(Instant::now());
+        Ok(answer == vote::SENT)
     }
 
     #[unconfined]
@@ -197,26 +231,55 @@ impl Voter {
         Ok(true)
     }
 
+    // A failed send can follow a durable accept. Preserve that accept even
+    // if the connection closes before the owner sees the confirmation.
+    #[never_panics]
     #[unconfined]
-    fn append(&mut self, peer: &mut TcpStream, request: Message) -> io::Result<bool> {
-        if !consensus::follows(self.promise, self.point, request.point, request.size) {
-            return Ok(false);
+    fn append(&mut self, peer: u32, file: u32, request: Message) -> u8
+        ensures status { result ≤ 4 }
+        ensures member { (self.new.id ≡ self.old.id) × (self.new.promise ≡ self.old.promise) }
+        ensures position {
+            (result < 3 → self.new.point ≡ self.old.point)
+            × (3 ≤ result → specs.Permitted self.old request
+                × (self.new.point ≡ specs.destination self.old request))
         }
-        if request.size == 0 { return Ok(request.checksum == 0); }
+        always io { specs.Own (specs.Accepting peer file self.old request io.old) io.log }
+        ensures io { specs.Accepted peer file self.old self.new request io.old io.new result }
+    {
+        if request.op != rpc::APPEND || request.promise != self.promise ||
+            !consensus::follows(self.promise, self.point, request.point, request.size) ||
+            request.size > self.buffer.len() { return vote::REFUSE; }
         let body = &mut self.buffer[..request.size];
-        if !rpc::pull(peer.as_raw_fd() as u32, body) || journal::crc(body) != request.checksum {
-            return Ok(false);
-        }
+        if !body.is_empty() && !rpc::pull(peer, body) { return vote::REFUSE; }
+        if journal::crc(body) != request.checksum { return vote::REFUSE; }
         if journal::intact(&mut self.cache, &mut self.floor, self.point.bytes, body,
             self.id.count, self.id.owner).is_none() {
-            // No byte of the rejected batch has reached the file. Discard
-            // tentative mutations before validating the next request.
-            self.reload()?;
-            return Ok(false);
+            return vote::RELOAD;
         }
-        frontier::extend(&self.dir, &self.file, self.point.bytes + request.size, body, &[], &mut [])?;
-        self.point.bytes += request.size;
-        Ok(true)
+        let next = Position { bytes: self.point.bytes + request.size, ..self.point };
+        let answer = vote::record(peer, file, self.id, next, body);
+        if answer != vote::FAILED { self.point = next; }
+        answer
+    }
+
+    #[unconfined]
+    fn accept(&mut self, peer: &mut TcpStream, request: Message) -> io::Result<bool> {
+        let outcome = self.append(peer.as_raw_fd() as u32, self.file.as_raw_fd() as u32, request);
+        if outcome == vote::FAILED {
+            self.dir.quarantine();
+            return Err(io::Error::new(ErrorKind::Other, "replica append or sync failed, check storage before --recover"));
+        }
+        if outcome == vote::RELOAD {
+            // No bytes reached the file. Rebuild the accepted image after
+            // tentative changes before processing the next request.
+            self.reload()?;
+        }
+        if outcome == vote::LOST || outcome == vote::SENT {
+            self.contact = Some(Instant::now());
+            return Ok(outcome == vote::SENT);
+        }
+        let _ = Message::new(rpc::REFUSED, self.promise, self.point).send(peer, self.id);
+        Ok(false)
     }
 
     // A bad peer retires its connection. A storage error escapes the event
@@ -224,15 +287,15 @@ impl Voter {
     #[unconfined]
     fn handle(&mut self, peer: &mut TcpStream) -> io::Result<bool> {
         let Ok(req) = Message::read(peer, self.id) else { return Ok(false); };
-        if req.op != rpc::APPEND && (req.size != 0 || req.checksum != 0) { return Ok(false); }
+        if req.op == rpc::APPEND { return self.accept(peer, req); }
+        if req.size != 0 || req.checksum != 0 { return Ok(false); }
+        if req.op == rpc::PREPARE { return self.grant(peer, req.promise); }
         let transfer = req.op == rpc::FETCH || req.op == rpc::INSTALL;
         if transfer && rpc::timeout(peer, true).is_err() { return Ok(false); }
         let success = match req.op {
             rpc::INSPECT => true,
-            rpc::PREPARE => self.prepare(req.promise)?,
             rpc::FETCH => req.promise == self.promise && rpc::same(req.point, self.point),
             rpc::INSTALL if req.promise == self.promise => self.install(peer, req.point)?,
-            rpc::APPEND if req.promise == self.promise => self.append(peer, req)?,
             _ => false,
         };
         if success && req.op != rpc::INSPECT { self.contact = Some(Instant::now()); }

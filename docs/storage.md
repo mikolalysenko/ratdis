@@ -2,6 +2,12 @@
 
 Use a private 0700 directory on a local filesystem that supports user extended attributes, advisory locks, atomic rename, crash-atomic xattr updates and durable file and directory sync. Keep its ancestors stable and reserve enough space for two generations per process. The maximum logical journal length is 1 GiB. A voter adds a 60-byte header. Network and userspace mounts with known incompatible filesystem types are refused. The type check alone cannot establish persistence. A memory-backed mount is useful only for testing.
 
+## Selecting the recovery prefix
+
+[The restart reader](../src/startup.rt) requests the committed boundary for the recorded file size. It reads the 16-byte signature with `pread64` at offset zero for a standalone owner or 60 for a voter. It then replays through that exact boundary. The private `Origin` value carries the end and reconstructed time floor together. A non-initializing `Journal::open` must return the corresponding end and floor. The size from file metadata bounds the boundary and detects an uncommitted tail.
+
+[The IO specification](../specs/Startup.antt) ties a successful reopen to those reads. The replay argument assumes stable positional reads on an exclusively held descriptor. If media damage prevents a read, the process may refuse startup. A voter also checks that the boundary includes its installed snapshot.
+
 ## Commit order
 
 The standalone log and each voter's accepted log have a mandatory inode attribute named `user.ratdis.frontier`. Its 16 bytes contain `RDEND001`, a little-endian u32 **exclusive** journal end including the 16-byte signature, and a little-endian CRC32C of the first 12 bytes. The voter's 60-byte header is outside this offset. Read barriers leave it unchanged. Metadata follows the inode when a fresh snapshot replaces an old generation.
@@ -13,7 +19,9 @@ For a nonempty batch, Ratdis performs the following in order.
 3. Replace the committed length attribute in one call.
 4. Wait for `fsync` before allowing a vote or dependent client reply.
 
-The [IO contract](../specs/Lib.antt) of [publish](../src/frontier.rt) checks this trace on the descriptor and bytes supplied to it. A successful return requires all four successful calls. The append contract also binds that trace to the encoded end and the exact replies. The read contract checks the attribute bytes received from the kernel against the file length. This is a proof of program actions. It assumes the filesystem, controller and drive actually honor the barriers. A power loss before step 3 leaves the old boundary. Once step 3 starts, recovery may see either boundary until step 4 finishes. All bytes referenced by either one have already passed the data barrier. A client losing its connection without receiving a reply must treat that operation as uncertain.
+The [journal decision](../specs/Commit.antt) uses the **actual pending bytes** on entry to `Journal::commit`. With a local log, the empty case may send immediately. A nonempty batch requires the four successful calls on the journal descriptor above. With replication enabled, even an empty batch requires a [round of voter confirmations](quorum-proof.md). A failed or short mirror write ends the attempt before that round. In either mode the commit trace records the exact sequence of client send attempts and kernel results. The caller is responsible for choosing the client descriptors and reply buffers. Opening the right file and retaining its descriptor across compaction are also separate obligations.
+
+The [IO contract](../specs/Release.antt) of [publish](../src/frontier.rt) checks this trace on the descriptor and bytes supplied to it. A successful return requires all four successful calls. The append contract also binds that trace to the encoded end and the exact replies. The read contract checks the attribute bytes received from the kernel against the file length. This is a proof of program actions. It assumes the filesystem, controller and drive actually honor the barriers. A power loss before step 3 leaves the old boundary. Once step 3 starts, recovery may see either boundary until step 4 finishes. All bytes referenced by either one have already passed the data barrier. A client losing its connection without receiving a reply must treat that operation as uncertain.
 
 See [Linux extended attributes](https://man7.org/linux/man-pages/man7/xattr.7.html) for atomic access and [fsync](https://man7.org/linux/man-pages/man2/fsync.2.html) for the separate directory requirement. Validate power-loss behavior on the actual storage stack before use.
 

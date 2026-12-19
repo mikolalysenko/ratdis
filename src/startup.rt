@@ -1,0 +1,74 @@
+#![dialect(Rattle)]
+// Only a validated on-disk frontier can produce an Origin. Keep the
+// observed replay length together with its time floor through startup.
+use crate::cache::Cache;
+use crate::{frontier, journal, policy};
+use std::os::linux;
+
+#[derive(Drop)]
+pub struct Origin {
+    end: usize,
+    floor: u64,
+}
+
+impl Origin {
+    #[total]
+    pub fn end(&self) -> usize
+        ensures { result ≡ self.now.end }
+    { self.end }
+
+    #[total]
+    pub fn floor(&self) -> u64
+        ensures { result ≡ self.now.floor }
+    { self.floor }
+}
+
+#[never_panics]
+#[unconfined]
+fn tag(fd: u32, base: usize, count: u16, owner: u16) -> bool
+    requires { base ≤ 60 }
+    always io { specs.Own (specs.HeaderRead fd base io.old) io.log }
+    ensures io { specs.TagRead fd base count owner io.old io.new result }
+{
+    let mut bytes = [0u8; 16];
+    if linux::pread64(fd, &mut bytes, base) != 16 { return false; }
+    policy::same(&bytes, &journal::signature(count, owner))
+}
+
+#[never_panics]
+#[unconfined]
+pub fn scan(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
+    end: usize, count: u16, owner: u16) -> Option<u64>
+    requires range { (base ≤ 60) × (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
+    always io { specs.Own (specs.Scanning fd base end count owner io.old) io.log }
+    ensures io {
+        elim result [
+            Some f ↦ specs.Scanned fd base end count owner cache.old.buckets cache.new.buckets io.old io.new f
+          | None ↦ ⊤
+        ]
+    }
+{
+    if !tag(fd, base, count, owner) { return None; }
+    journal::replay(fd, cache, scratch, base, end, count, owner)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn open(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize,
+    size: usize, count: u16, owner: u16) -> Option<Origin>
+    requires range { (base ≤ 60) × (length scratch.old ≡ 65536) }
+    ensures bounds {
+        elim result [
+            Some src ↦ (16 ≤ src.end) × (src.end ≤ size) × (size ≤ 1073741824)
+          | None ↦ ⊤
+        ]
+    }
+    always io { specs.Own (specs.Opening fd base size count owner io.old) io.log }
+    ensures io {
+        specs.Opened fd base size count owner cache.old.buckets cache.new.buckets io.old io.new result
+    }
+{
+    let end = frontier::inspect(fd, size)?;
+    let floor = scan(fd, cache, scratch, base, end, count, owner)?;
+    Some(Origin { end, floor })
+}

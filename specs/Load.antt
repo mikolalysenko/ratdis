@@ -1,0 +1,148 @@
+-- A finite batch of independent single-key requests, ready at time zero.
+-- Cost is an arbitrary nonnegative amount of serial work. Every owner
+-- serves one queue and has its own budget for this interval.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.specs.Routing use Target, unique
+from Rattle.ratdis.specs.Partition use valid
+from Rattle.ratdis.specs.Consensus use Votes, two, quorum
+from RattleGenerated.Prelude use ⊤
+from native.Nat use suc-mul, zero-mul
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, not, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌≢◌
+
+pub record Work : Type 0 where
+    pub key : List ℕ
+    pub slot : ℕ
+    pub owner : ℕ
+    pub cost : ℕ
+
+abbrev pub Routed : ℕ → List Work → Type 0
+Routed _ [] = ⊤
+Routed n (x ∷ xs) = Target n x.key x.slot x.owner × Routed n xs
+
+-- Follows the same slot rule as the command handler and MOVED replies.
+pub same_owner : (n : ℕ) (x y : Work) → valid n ≡ true → x.key ≡ y.key →
+    Target n x.key x.slot x.owner → Target n y.key y.slot y.owner → x.owner ≡ y.owner
+same_owner n x y ok same a b =
+    (unique n x.key x.slot y.slot x.owner y.owner ok a (grind only (same, b))).1
+
+abbrev pub serial : List Work → ℕ
+serial [] = 0
+serial (x ∷ xs) = x.cost + serial xs
+
+abbrev pub demand : List Work → ℕ → ℕ
+demand [] _ = 0
+demand (x ∷ xs) i = cond (eqb x.owner i) x.cost 0 + demand xs i
+
+abbrev pub sum : List Work → ℕ → ℕ
+sum _ zero = 0
+sum xs (suc i) = sum xs i + demand xs i
+
+abbrev pub peak : List Work → ℕ → ℕ
+peak _ zero = 0
+peak xs (suc i) = let m = peak xs i in let here = demand xs i in cond (ltb m here) here m
+
+pub empty : (n : ℕ) → sum [] n ≡ 0
+empty zero = refl
+empty (suc n) = grind only (empty n)
+
+pub charge : (x : Work) (xs : List Work) (n : ℕ) →
+    sum (x ∷ xs) n ≡ sum xs n + cond (ltb x.owner n) x.cost 0
+charge x xs zero = grind
+charge x xs (suc n) = grind only (charge x xs n)
+
+pub conservation : (xs : List Work) (n : ℕ) → Routed n xs → sum xs n ≡ serial xs
+conservation [] n _ = empty n
+conservation (x ∷ xs) n ok = grind only (charge x xs n, ok.0.1, conservation xs n ok.1)
+
+pub below_peak : (xs : List Work) (n i : ℕ) → i < n → demand xs i ≤ peak xs n
+below_peak xs zero i impossible = omega
+below_peak xs (suc n) i lt = grind only (lt, below_peak xs n i)
+
+pub fits : (xs : List Work) (n limit : ℕ) →
+    ((i : ℕ) → i < n → demand xs i ≤ limit) → peak xs n ≤ limit
+fits xs zero limit _ = omega
+fits xs (suc n) limit each =
+    let prior = fits xs n limit (λ i lt. each i (omega only lt)) in
+    grind only (prior, each n (omega))
+
+pub budget : (xs : List Work) (n limit : ℕ) →
+    ((i : ℕ) → i < n → demand xs i ≤ limit) → sum xs n ≤ n * limit
+budget xs zero limit _ = omega only (zero-mul limit)
+budget xs (suc n) limit each =
+    let prior = budget xs n limit (λ i lt. each i (omega only lt)) in
+    omega only (prior, each n (omega), suc-mul n limit)
+
+-- The most loaded shard bounds the possible speedup, even with ideal
+-- scheduling. No balance assumption is made about the keys.
+pub parallel : (xs : List Work) (n : ℕ) → Routed n xs → serial xs ≤ n * peak xs n
+parallel xs n ok = omega only (conservation xs n ok, budget xs n (peak xs n) (below_peak xs n))
+
+pub one : (xs : List Work) (i : ℕ) → demand xs i ≤ serial xs
+one [] i = omega
+one (x ∷ xs) i = grind only (one xs i)
+
+pub hot : (xs : List Work) (n i : ℕ) → i < n → demand xs i ≡ serial xs → peak xs n ≡ serial xs
+hot xs n i bound all =
+    omega only (all, below_peak xs n i bound, fits xs n (serial xs) (λ j _. one xs j))
+
+pub equal_cost : (xs : List Work) (n value : ℕ) →
+    ((i : ℕ) → i < n → demand xs i ≡ value) → sum xs n ≡ n * value
+equal_cost xs zero value _ = omega only (zero-mul value)
+equal_cost xs (suc n) value each =
+    let prior = equal_cost xs n value (λ i lt. each i (omega only lt)) in
+    omega only (prior, each n (omega), suc-mul n value)
+
+pub balanced : (xs : List Work) (n value : ℕ) → 0 < n → Routed n xs →
+    ((i : ℕ) → i < n → demand xs i ≡ value) → (peak xs n ≡ value) × (serial xs ≡ n * value)
+balanced xs n value positive routed each =
+    let hi = fits xs n value (λ i lt. omega only (each i lt)) in
+    (omega only (hi, below_peak xs n 0 positive, each 0 positive),
+        omega only (conservation xs n routed, equal_cost xs n value each))
+
+-- A ready owner needs confirmations for its own shard, even on a read.
+-- Availability below describes one fixed outcome per shard in the interval.
+abbrev pub ready : Bool → Votes → Bool
+ready active v = active && two v.a v.b v.c
+
+abbrev pub handled : List Work → (ℕ → Bool) → ℕ
+handled [] _ = 0
+handled (x ∷ xs) up = cond (up x.owner) x.cost 0 + handled xs up
+
+pub accounted : (xs : List Work) (up : ℕ → Bool) →
+    handled xs up + handled xs (λ i. not (up i)) ≡ serial xs
+accounted [] up = refl
+accounted (x ∷ xs) up = grind only (accounted xs up)
+
+-- Losing one owner's only quorum removes exactly its demand. This
+-- includes zero-cost requests and arbitrary skew in the remaining keys.
+pub outage : (xs : List Work) (before after : ℕ → Bool) (i : ℕ) →
+    before i ≡ true → after i ≡ false → ((j : ℕ) → j ≢ i → before j ≡ after j) →
+    handled xs before ≡ handled xs after + demand xs i
+outage [] before after i alive lost other = refl
+outage (x ∷ xs) before after i alive lost other =
+    grind only (alive, lost, other x.owner, outage xs before after i alive lost other)
+
+-- Model only a defined service interval. For replicated work, a live
+-- owner needs its matching confirmations from the current term. Responses
+-- are those counted by the actual barrier, not a count of open sockets.
+abbrev pub quorum_up : (ℕ → Bool) → (ℕ → Votes) → ℕ → Bool
+quorum_up owners confirmed i = ready (owners i) (confirmed i)
+
+pub all_served : (xs : List Work) (n : ℕ) (owners : ℕ → Bool) (confirmed : ℕ → Votes) →
+    Routed n xs → ((i : ℕ) → i < n → (owners i ≡ true) × quorum (confirmed i)) →
+    handled xs (quorum_up owners confirmed) ≡ serial xs
+all_served [] n owners confirmed _ _ = refl
+all_served (x ∷ xs) n owners confirmed routed up =
+    grind only (up x.owner routed.0.1, all_served xs n owners confirmed routed.1 up)
+
+pub partitioned : (xs : List Work) (owners : ℕ → Bool) (before after : ℕ → Votes) (i : ℕ) →
+    owners i ≡ true → quorum (before i) → (quorum (after i) → ⊥) →
+    ((j : ℕ) → j ≢ i → before j ≡ after j) →
+    handled xs (quorum_up owners before) ≡ handled xs (quorum_up owners after) + demand xs i
+partitioned xs owners before after i live enough isolated others =
+    outage xs (quorum_up owners before) (quorum_up owners after) i
+        (grind only (live, enough)) (grind only isolated) (λ j away. grind only (others j away))

@@ -1,11 +1,23 @@
 -- Redis uses the first '{', then the first '}' after it. An empty pair
 -- disables tagging, including when another pair follows.
-from Prim.Native.Nat use ℕ, zero, suc, bit_xor, bit_and, ◌<◌, ◌+◌, ◌*◌, ◌%◌, ◌/◌
+from Prim.Native.Nat use ℕ, zero, suc, bit_xor, bit_and, ◌≤◌, ◌-◌, ◌<◌, ◌+◌, ◌*◌, ◌%◌, ◌/◌
 from native.List use get_elem?, get_or, drop, take, length
 from native.Bool use ltb
+from native.List use take-append-drop, length-take
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back
+from std.Path use ap, sym, ◌∙◌
 from RattleGenerated.Prelude use Some, ◌≡◌, ◌≢◌
 from std.List use List
 from std.Bool use cond
+
+-- Searching a suffix returns a relative position. Lift both the first
+-- match and its no-earlier-match certificate back to the original key.
+pub suffix_at : (key : List ℕ) (start j : ℕ) → start ≤ length key → start ≤ j →
+    get_elem? key j ≡ get_elem? (drop start key) (j - start)
+suffix_at key start j fits after =
+    ap (λ xs. get_elem? xs j) (sym (take-append-drop start key))
+    ∙ at_back (take start key) (drop start key) j (j - start)
+        (omega only (fits, after, length-take start key))
 
 abbrev pub Pair : List ℕ → ℕ → ℕ → Type 0
 Pair key lo hi =

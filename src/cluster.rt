@@ -120,17 +120,33 @@ impl Topology {
     }
 }
 
+// core's verified first-match search tests long runs in 32-byte SIMD
+// blocks. Both braces use the same offset and end-of-slice convention.
+#[inline]
+#[total]
+fn find(key: &[u8], start: usize, byte: u8) -> usize
+    requires { start ≤ length key.now }
+    ensures bounds { (start ≤ result) × (result ≤ length key.now) }
+    ensures match_at { result < length key.now → get_elem? key.now result ≡ Some byte }
+    ensures skipped { (j : ℕ) → start ≤ j → j < result → get_elem? key.now j ≢ Some byte }
+{
+    match core::slice::words::find_byte(byte, &key[start..]) {
+        Some(i) => start + i,
+        None => key.len(),
+    }
+}
+
+ghost { from native.List use get_elem? };
+
 #[total]
 fn hash_input(key: &[u8]) -> &[u8]
     ensures size { length result.now ≤ length key.now }
     ensures { specs.Tag key.now result.now }
 {
-    let mut i = 0;
-    while i < key.len() && key[i] != b'{' { i += 1; }
+    let i = find(key, 0, b'{');
     if i == key.len() { return key; }
     let start = i + 1;
-    let mut end = start;
-    while end < key.len() && key[end] != b'}' { end += 1; }
+    let end = find(key, start, b'}');
     if end == key.len() || end == start { key } else { &key[start..end] }
 }
 
@@ -144,16 +160,20 @@ pub fn key_slot(key: &[u8]) -> u16
 {
     let mut crc = 0u16;
     let tag = hash_input(key);
-    let mut i = 0;
+    let mut cursor = 0;
+    while cursor + 8 <= tag.len() {
+        crc = crate::checksum::tag8(crc, tag[cursor], tag[cursor + 1], tag[cursor + 2],
+            tag[cursor + 3], tag[cursor + 4], tag[cursor + 5], tag[cursor + 6], tag[cursor + 7]);
+        cursor += 8;
+    }
+    let mut pos = cursor;
+    while tag.len() - pos >= 4 {
+        crc = crate::checksum::tag4(crc, tag[pos], tag[pos + 1], tag[pos + 2], tag[pos + 3]);
+        pos += 4;
+    }
+    let mut i = pos;
     while i < tag.len() {
-        crc ^= (tag[i] as u16) << 8;
-        let mut bit = 0usize;
-        while bit < 8 {
-            let high = crc & 0x8000;
-            crc <<= 1;
-            if high != 0 { crc ^= 0x1021; }
-            bit += 1;
-        }
+        crc = crate::checksum::extend16(crc, tag[i]);
         i += 1;
     }
     crc % 16384

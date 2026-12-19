@@ -341,3 +341,19 @@ The first [source bootstrap](https://github.com/mikolalysenko/ratdis/actions/run
 Reproduced a voter acknowledging a checksummed SET to the third cell of an empty bucket, then refusing to restart. A voter now validates every append on a replayed table. The checked suffix must fit the previous state, address the correct shard, preserve uniqueness and protect unrelated live entries. A rejected candidate triggers a reload from the old committed bytes. Tests cover malformed suffixes after tentative in-memory changes and refused snapshots.
 
 The full-group test loaded 65,536 maximum-size values, added an empty member, confirmed a write while one voter was down and re-elected with only one voter containing that write. Both owners returned every expected value. On a development binary, the three-voter election took 12.792 s and the two-voter election took 9.901 s. Peak resident memory was 301,352 KiB for the largest voter and 302,388 KiB for the largest owner. Added the test to extended CI to repeat it on the checked executable.
+
+## 2026-12-19 · Election reports and publication
+
+The review found a gap between proving that two votes suffice and proving which responses the owner actually counted. [The election and APPEND contracts](quorum-proof.md) now follow the exchanges in member order and require matching replies. An election must take the greatest granted position. Every replicated client send requires two actual confirmations of the selected round. The full application theorem passed for both changes. Six election mutations and ten APPEND mutations failed at their intended proofs. A loopback test changes one response field at a time, including a stale generation on a read barrier.
+
+Moved the local or replicated release decision into an IO contract on the journal itself. Its input is the pending buffer before the commit. Only an empty local buffer can take the immediate path. The replicated mirror uses one checked write and stops on a short result. Reconnecting a voter happens after release. The independently checkable parts of the proof still rely on descriptor provenance and durable peer behavior.
+
+## 2026-12-19 · First clean release rehearsal
+
+[Run 50494064714](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714) checked `a60d261` using [the compiler rebuilt from source](https://github.com/mikolalysenko/ratdis/actions/runs/50413072999). Two fresh builds produced [the same archive](https://github.com/mikolalysenko/ratdis/attestations/83917662), SHA-256 `95edae9dca3fcf1d23d964e6d0e7026c86d2a640a2697e8898842c680fc0b4a9`. This is a baseline for later changes.
+
+* The [fault run](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714/job/155813541301) checked 12,288 single-key histories in 4,096 rounds, seed 147793. It found a legal order for each history, including 12,288 calls with uncertain outcomes among 72,190 calls. All participants ran on one host.
+* The [capacity test](https://github.com/mikolalysenko/ratdis/actions/runs/50494064714/job/155813541353) reread all 65,536 maximum-sized values after compaction, restart and elections. Restart took 7.325 seconds with compaction and 3.822 seconds on reopen. Election took 15.669 seconds with three members and 11.080 with two. Peak RSS was 303,228 KiB for an owner and 301,368 KiB for a voter.
+* [Balanced throughput](performance.md) reached 11.77 million commands per second across two cores. This exercise routed requests directly. A popular hash tag can still concentrate demand on one owner.
+
+The rehearsal predates the election, confirmation, storage trace and startup proofs. Check the revision in the attestation when comparing a candidate with this baseline.

@@ -1,0 +1,56 @@
+-- Granting a ballot is a persistent operation. The new metadata must
+-- name this group and member, and must be installed under the fixed name.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use replication-Identity, consensus-Position, voter-Voter
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.ratdis.specs.Release use Write
+from Rattle.ratdis.specs.Rename use Replacing, Replaced
+from Rattle.ratdis.specs.Transfer use Push
+from Rattle.ratdis.specs.Vote use receipt, Replied, state
+from Rattle.ratdis.specs.Consensus use step
+from Rattle.std.specs.System.Io use Exchange
+from RattleIntegers.Integer use pos
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, ◌≢◌, inl
+
+abbrev pub pending : List ℕ
+pending = [ 114, 97, 116, 100, 105, 115, 46, 112, 114, 111, 109, 105, 115, 101, 46, 110, 101, 120, 116, 0 ]
+
+abbrev pub permanent : List ℕ
+permanent = [ 114, 97, 116, 100, 105, 115, 46, 112, 114, 111, 109, 105, 115, 101, 0 ]
+
+abbrev pub promise : replication-Identity → ℕ → List ℕ
+promise id term = packet id record {
+    op = 8; promise = term; size = 0; checksum = 0;
+    point = record { term = 0; generation = 0; bytes = 16 }
+}
+
+abbrev pub Saving : ℕ → ℕ → replication-Identity → ℕ → List Exchange → List Exchange → Type 0
+Saving dir file id term before log =
+    Write file (promise id term) before log
+    ⊎ ((written : List Exchange) × (w : Write file (promise id term) before written)
+        × (w.call.result ≡ pos 60) × Replacing dir file pending permanent written log)
+
+abbrev pub SavedTerm : ℕ → ℕ → replication-Identity → ℕ → List Exchange → List Exchange → Bool → Type 0
+SavedTerm dir file id term before after ok =
+    ((w : Write file (promise id term) before after) × (w.call.result ≢ pos 60) × (ok ≡ false))
+    ⊎ ((written : List Exchange) × (w : Write file (promise id term) before written)
+        × (w.call.result ≡ pos 60) × Replaced dir file pending permanent written after ok)
+
+abbrev pub Granting : ℕ → ℕ → ℕ → voter-Voter → ℕ → List Exchange → List Exchange → Type 0
+Granting peer dir file v term before log =
+    Saving dir file v.id term before log
+    ⊎ ((ready : List Exchange) × SavedTerm dir file v.id term before ready true
+        × Push peer (receipt v.id term v.point) ready log)
+
+abbrev pub Granted : ℕ → ℕ → ℕ → voter-Voter → ℕ → List Exchange → List Exchange → ℕ → Type 0
+Granted peer dir file v term before after status =
+    ((status ≡ 2) × SavedTerm dir file v.id term before after false)
+    ⊎ ((ready : List Exchange) × SavedTerm dir file v.id term before ready true
+        × Replied peer (receipt v.id term v.point) ready after status)
+
+pub prepare_step : (v w : voter-Voter) (old new : ℕ) →
+    v.promise < w.promise → v.point ≡ w.point → step (state v old) (state w new)
+prepare_step v w old new strict same = inl (strict, grind only same)

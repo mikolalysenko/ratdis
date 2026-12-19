@@ -1,7 +1,8 @@
 -- A peer dispatches exactly the bytes kept from the previous turn
 -- followed by the counted prefix of at most one Linux read.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use net-Peer, command-Store
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.types use net-Peer
 from Rattle.ratdis.specs.Pipeline use BatchResult, Stopped, queue
 from Rattle.ratdis.specs.Bridge use Recorded, batch
 from Rattle.std.specs.System.Io use Exchange

@@ -1,0 +1,46 @@
+#![dialect(Rattle)]
+// Response gates on the storage side. Losing the response cannot undo
+// publication. A failed publication must not attempt an OK at all.
+use crate::consensus::Position;
+use crate::replication::{self as rpc, Identity, Message};
+use crate::frontier;
+
+pub const REFUSE: u8 = 0;
+pub const RELOAD: u8 = 1;
+pub const FAILED: u8 = 2;
+pub const LOST: u8 = 3;
+pub const SENT: u8 = 4;
+
+#[never_panics]
+#[unconfined]
+pub fn reply(peer: u32, id: Identity, promise: u64, point: Position) -> bool
+    always io { specs.Own (specs.Push peer (specs.receipt id promise point) io.old) io.log }
+    ensures io { specs.Pushed peer (specs.receipt id promise point) io.old io.new result }
+{
+    Message::new(rpc::OK, promise, point).transmit(peer, id)
+}
+
+// Read barriers already name the durable predecessor. For a nonempty
+// APPEND the frontier includes exactly the bytes that passed validation.
+#[never_panics]
+#[unconfined]
+pub fn record(peer: u32, file: u32, id: Identity, point: Position, body: &[u8]) -> u8
+    requires end { (16 + length body.now ≤ point.bytes) × (point.bytes ≤ 1073741824) }
+    ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+    always io { specs.Own (specs.Recording peer file id point body.now io.old) io.log }
+    ensures io { specs.StoredVote peer file id point body.now io.old io.new result }
+{
+    if !body.is_empty() && !frontier::record(file, point.bytes, body) { return FAILED; }
+    if reply(peer, id, point.term, point) { SENT } else { LOST }
+}
+
+#[never_panics]
+#[unconfined]
+pub fn save(dir: u32, file: u32, id: Identity, term: u64) -> bool
+    always io { specs.Own (specs.Saving dir file id term io.old) io.log }
+    ensures io { specs.SavedTerm dir file id term io.old io.new result }
+{
+    let packet = Message::new(rpc::PROMISE, term, rpc::empty()).encode(id);
+    if std::os::linux::write(file, &packet) != 60 { return false; }
+    crate::storage::swap(dir, file, b"ratdis.promise.next\0", b"ratdis.promise\0")
+}

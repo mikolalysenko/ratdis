@@ -80,7 +80,7 @@ pub fn stamp(file: &File, end: usize) -> io::Result<()> {
 
 #[never_panics]
 #[unconfined]
-fn inspect(fd: u32, size: usize) -> Option<usize>
+pub(crate) fn inspect(fd: u32, size: usize) -> Option<usize>
     ensures length_bound {
         elim result [
             Some end ↦ (16 ≤ end) × (end ≤ size) × (size ≤ 1073741824)
@@ -93,18 +93,6 @@ fn inspect(fd: u32, size: usize) -> Option<usize>
     let mut data = [0u8; SIZE];
     if linux::fgetxattr(fd, NAME, &mut data) != SIZE as isize { return None; }
     decode(&data, size)
-}
-
-#[unconfined]
-pub fn read(file: &File, size: usize) -> io::Result<usize>
-    ensures length_bound {
-        elim result [
-            Ok end ↦ (16 ≤ end) × (end ≤ size) × (size ≤ 1073741824)
-          | Err _ ↦ ⊤
-        ]
-    }
-{
-    inspect(file.as_raw_fd() as u32, size).ok_or(invalid())
 }
 
 #[never_panics]
@@ -130,18 +118,16 @@ pub fn append(fd: u32, end: usize, batch: &[u8],
     crate::delivery::local(fd, batch, end, &encode(end), replies, results)
 }
 
+// Voter publication has no client replies. The vote itself is issued
+// separately, once this routine establishes the exact new frontier.
+#[never_panics]
 #[unconfined]
-pub fn extend(dir: &Directory, file: &File, end: usize, batch: &[u8],
-    replies: &[crate::delivery::Reply<'_>], results: &mut [isize]) -> io::Result<()>
-    requires { length replies.now ≤ length results.old }
+pub fn record(fd: u32, end: usize, batch: &[u8]) -> bool
+    requires range { (16 + length batch.now ≤ end) × (end ≤ 1073741824) }
+    always io { specs.Own (specs.Storing fd end batch.now io.old) io.log }
+    ensures io { specs.Stamped fd end batch.now io.old io.new result }
 {
-
-    if end > LIMIT || end < HEADER || end - HEADER < batch.len() { return Err(invalid()); }
-    if !append(file.as_raw_fd() as u32, end, batch, replies, results) {
-        dir.quarantine();
-        return Err(io::Error::new(ErrorKind::Other, "journal append or sync failed, check storage before --recover"));
-    }
-    Ok(())
+    publish(fd, batch, &encode(end))
 }
 
 // Never try to cure a writeback failure by syncing an old inode through a

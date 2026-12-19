@@ -2,21 +2,27 @@
 #![targets("x86_64-linux")]
 
 mod cache;
+mod checksum;
 mod client;
 mod cluster;
 mod command;
 mod consensus;
 mod delivery;
+mod election;
 mod discovery;
+mod filter;
 mod frontier;
 mod journal;
 mod kv;
 mod net;
 mod policy;
 mod quorum;
+mod replicate;
 mod replication;
 mod resp;
+mod startup;
 mod storage;
+mod vote;
 mod voter;
 
 pub const VERSION: &str = "0.1.0";
@@ -209,7 +215,7 @@ fn run() -> io::Result<()> {
                 if state.exists("ratdis.promise")? || state.exists("ratdis.replica")? ||
                     state.exists("ratdis.mirror")? { return Err(replication::invalid()); }
                 journal::Journal::open(state, init, offline, recover, &mut cache, topology.count,
-                    topology.owner, compact)?
+                    topology.owner, compact)?.0
             };
             if offline {
                 let bytes = log.bytes();

@@ -66,3 +66,53 @@ python3 bench/native.py bazel-bin/ratdis ../redis-8.12.2/src/redis-server --dura
 * By default, poll for readable sockets and refill each as soon as its pipeline completes. The alternative `--order round` waits for the sockets in a fixed rotation like the original Python driver. Both are closed-loop measurements. They exclude queuing before admission, so they cannot establish service levels at a fixed offered rate.
 * The CPU fractions compare process CPU seconds with wall time. The server figure uses Linux process ticks. Near 1.0 on the client, the experiment may measure the generator's limit. The process IO counters include all operations Linux accounts to that process. They are not direct counts of durable commits or physical device operations.
 * With `--hot-percent 90`, 90% of choices come from a 1% subset of each client's keys, with the remainder selected uniformly from the full range. For `--workload miss`, requests use disjoint keys of the same width. The default mixed case retains the original seed, key assignment and overwrite sequence.
+
+### Comparing two Ratdis builds
+
+With `--baseline`, the second executable also receives Ratdis options. The
+first executable is the candidate. The last line includes both the ratio of
+median throughput and the range and median of the per-trial paired ratios.
+Use `--ways N` to fill every bucket with exactly N keys. This changes the key
+sample to measure probing at a specific occupancy, including all 65,536 cells
+at N = 16. Keys are shuffled before distributing them among clients. Omitting
+`--ways` keeps the original 16,384-key trace and its natural bucket skew.
+`--write-percent` sets the share of SET overwrites for `--workload mixed`.
+
+```sh
+python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --trials 6
+python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --ways 16 --workload miss --trials 6
+python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --ways 12 --write-percent 50 --size 32 --trials 6
+```
+
+When Linux provides `/proc/PID/schedstat`, `main_thread_ns_per_op` reports
+the server's main-thread CPU time divided by timed commands. This helps
+spot contention on a shared machine. It excludes time descheduled or
+blocked on I/O and CPU time on helper threads. Use wall-clock throughput
+and latency for end-to-end comparisons.
+
+## Key-slot queries and WAL recovery
+
+```sh
+python3 -B bench/paths.py ./old/ratdis bazel-bin/ratdis --trials 6
+```
+
+Use a pair of Linux binaries with compatible WAL formats. The script pins the
+server and client to distinct CPUs, alternates the order, and prints JSON lines
+with binary digests and paired observations. `speedup` divides baseline elapsed
+time by candidate elapsed time.
+
+* `--only slots` measures complete pipelined `CLUSTER KEYSLOT` requests with 12,
+  64 and 512-byte binary keys without opening braces. Every reply must match
+  Python's independent XMODEM calculation. The per-operation thread cost uses
+  Linux schedstat around the timed interval where available.
+* `--only wal` builds a temporary journal of 4 KiB overwrites using the baseline.
+  The default is 16,384 records, about 64.5 MiB. It runs both `--check` and real
+  restarts. Every restart must return the last value, and both modes must leave
+  the WAL digest and committed length unchanged. The startup timer includes
+  polling for a successful PING at 10 ms intervals. The CPU totals cover the
+  whole child process. The wall timer excludes verification and teardown.
+
+Choose a local, xattr-capable filesystem with `--scratch`. These are warm-cache
+measurements. A memory-backed volume measures replay and copying under those
+conditions. Physical storage, flush latency and cold page faults can change the
+results substantially.

@@ -491,7 +491,8 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock) 
                 }
             }
             if let Some(log) = &mut store.journal {
-                log.commit(&replies[..count], &mut results)?;
+                if !log.commit(&replies[..count], &mut results) { return Err(log.failed()); }
+                log.maintain();
             } else {
                 delivery::volatile(&store.journal, &replies[..count], &mut results);
             }

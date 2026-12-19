@@ -1,0 +1,59 @@
+-- Recovery always reads the independent boundary first. The journal end
+-- from that read is shared by validation, replay and the returned origin.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
+from Rattle.ratdis.types use startup-Origin
+from Rattle.ratdis.specs.Read use Read, Asked, Loaded
+from Rattle.ratdis.specs.Boundary use Ask, Inspected
+from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.ratdis.specs.Wire use wal_tag
+from Rattle.ratdis.specs.Recovery use Word
+from Rattle.ratdis.specs.Transition use Table, start
+from Rattle.std.specs.System.Io use Exchange
+from RattleIntegers.Integer use pos
+from RattleGenerated.Prelude use None, Some, Option, ⊤
+from native.List use get_or, take, length
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+abbrev pub Signature : ℕ → ℕ → List ℕ → Type 0
+Signature count owner bytes =
+    (length bytes ≡ 16)
+    × (take 12 bytes ≡ wal_tag count owner)
+    × Word bytes 12 4 (crc32c (take 12 bytes))
+
+abbrev pub HeaderRead : ℕ → ℕ → List Exchange → List Exchange → Type 0
+HeaderRead fd base = Read fd base 0 16
+
+abbrev pub TagRead : ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Bool → Type 0
+TagRead fd base count owner before after ok =
+    (r : Read fd base 0 16 before after)
+    × (ok ≡ true → (r.call.result ≡ pos 16) × Signature count owner (get_or r.call.received 0 []))
+
+abbrev pub Scanning : ℕ → ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Type 0
+Scanning fd base end count owner before log =
+    Read fd base 0 16 before log
+    ⊎ ((tagged : List Exchange) × TagRead fd base count owner before tagged true × Asked fd base end log)
+
+abbrev pub Scanned : ℕ → ℕ → ℕ → ℕ → ℕ → Table → Table →
+    List Exchange → List Exchange → ℕ → Type 0
+Scanned fd base end count owner initial current before after floor =
+    (tagged : List Exchange) × TagRead fd base count owner before tagged true
+    × (16 + 60901 * (length after - length tagged) ≤ end + 60900)
+    × Loaded fd base (length tagged) end initial (start current floor) after
+
+abbrev pub Opening : ℕ → ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Type 0
+Opening fd base size count owner before log =
+    Ask fd before log
+    ⊎ ((marked : List Exchange) × (end : ℕ) × Inspected fd size before marked (Some end)
+        × Scanning fd base end count owner marked log)
+
+abbrev pub Opened : ℕ → ℕ → ℕ → ℕ → ℕ → Table → Table →
+    List Exchange → List Exchange → Option startup-Origin → Type 0
+Opened fd base size count owner initial current before after origin =
+    elim origin [
+        None ↦ ⊤
+      | Some src ↦ (marked : List Exchange) × Inspected fd size before marked (Some src.end)
+          × Scanned fd base src.end count owner initial current marked after src.floor
+    ]
