@@ -29,6 +29,19 @@ owner gets 700,000, the minimum common budget grows to 700,000. An
 otherwise idle fifth owner cannot split a single hot key. Equal slot
 counts alone give no traffic balance guarantee.
 
+## Changing a static layout
+
+If the new owner count is at least the old count, each new range
+draws its slots from at most two adjacent old ranges. The
+[two_sources and children proofs](../specs/Partition.antt) identify a
+simpler case. For an exact k-fold expansion, every old range numbered
+i splits into the k consecutive child ranges from i × k through
+(i + 1) × k − 1. For example, in a change from three owners to nine,
+the old middle owner supplies new owners 3, 4 and 5. No other old
+owner supplies a slot to any of those three children. This concerns
+slot ownership in two static maps. Live traffic must stay fenced while
+moving data between them.
+
 ## Losing part of the cluster
 
 Choose a service interval in which the topology is fixed. Supply each
