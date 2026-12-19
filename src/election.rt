@@ -42,7 +42,7 @@ pub fn select(votes: Votes) -> Option<Choice>
 use crate::replication::{Identity, Message};
 
 #[total]
-fn report(answer: Option<Message>, term: u64) -> Option<Position>
+pub(crate) fn report(answer: Option<Message>, term: u64) -> Option<Position>
     ensures decision { result ≡ specs.answer term answer }
     ensures earlier { specs.earlier term result }
 {

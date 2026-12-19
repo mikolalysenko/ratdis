@@ -34,7 +34,7 @@ Deciding j replies before log =
             ⊎ Appending j.fd end j.pending replies before log
       | Some owner ↦ Write j.fd j.pending before log
             ⊎ ((copied : List Exchange) × Mirrored j.fd j.pending before copied true
-                × Awaiting owner.peers owner.point j.pending replies copied log)
+                × Awaiting owner.auth owner.peers owner.point j.pending replies copied log)
     ]
 
 abbrev pub Applied : journal-Journal → Option quorum-Owner → List delivery-Reply → List ℤ →
@@ -46,7 +46,7 @@ Applied j leader replies results before after ok =
             ⊎ ((0 < length j.pending) × Appended j.fd end j.pending replies results before after ok)
       | Some owner ↦ (Mirrored j.fd j.pending before after false × (ok ≡ false))
             ⊎ ((copied : List Exchange) × Mirrored j.fd j.pending before copied true
-                × Barrier owner.peers owner.point j.synced j.pending replies results copied after ok)
+                × Barrier owner.auth owner.peers owner.point j.synced j.pending replies results copied after ok)
     ]
 
 abbrev pub Decided : journal-Journal → List delivery-Reply → List ℤ →

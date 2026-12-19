@@ -1,4 +1,13 @@
 pub from native.List use replicate
+pub mod Auth
+pub from Auth use tag_eq_from, tag_eq, add32, rotr32, iv, sigma_table, tx_dir, rx_dir,
+    NextSeq, HasBodySeq, frame_len, body_tag_len, ValidTag, AuthFrame, TaggedFrame,
+    SendHeader, SentHeader, RecvHeader, GotSomeHeader, GotHeader,
+    AuthOffering, AuthOffered, AuthWaiting, AuthConfirmed, AuthReplicating, AuthExchanged,
+    TurnOffering, TurnExchanged, CheckingBody, CheckedBody, AuthReplied
+pub mod AuthOps
+pub from AuthOps use AuthGranting, AuthGranted, AuthPayload, AuthRecording, AuthStoredVote,
+    AuthAccepting, AuthAccepted, AuthPublishingVote, AuthPublishedVote, AuthAdopting, AuthAdopted
 pub mod Allows
 pub mod Service
 pub from Service use service

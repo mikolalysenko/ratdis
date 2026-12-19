@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 // One leader per term. A successful election still has to install the
 // selected state on two voters before it can bind the client port.
+use crate::auth;
 use crate::cache::Cache;
 use crate::consensus::{self, Position};
 use crate::journal;
@@ -27,6 +28,7 @@ pub(crate) fn present(dir: &Directory) -> io::Result<bool> {
 pub struct Group {
     pub number: u64,
     pub addresses: [SocketAddr; 3],
+    pub key: Option<[u8; auth::KEY]>,
 }
 
 struct Link {
@@ -34,6 +36,8 @@ struct Link {
     address: SocketAddr,
     stream: Option<TcpStream>,
     confirmed: Position,
+    key: Option<[u8; auth::KEY]>,
+    session: Option<auth::Session>,
 }
 
 impl Link {
@@ -43,18 +47,27 @@ impl Link {
 
     #[unconfined]
     fn request(&mut self, command: Message) -> io::Result<Message> {
+        if self.key.is_some() && self.session.is_none() { return Err(rpc::unavailable()); }
         let id = self.id;
-        let stream = self.socket()?;
-        command.send(stream, id)?;
-        let status = Message::read(stream, id)?;
+        let stream = self.stream.as_mut().ok_or_else(rpc::unavailable)?;
+        auth::send_stream(stream, &mut self.session, id, command)?;
+        let (status, _) = auth::receive(stream.as_raw_fd() as u32, &mut self.session, id)
+            .ok_or_else(rpc::invalid)?;
         if status.op != rpc::OK || status.point.term > status.promise { return Err(rpc::unavailable()); }
         Ok(status)
     }
 
     #[unconfined]
     fn connect(&mut self) -> io::Result<Message> {
+        self.stream = None;
+        self.session = None;
         let stream = TcpStream::connect_timeout(&self.address, Duration::from_millis(250))?;
         rpc::configure(&stream)?;
+        if let Some(k) = self.key {
+            let s = auth::client_handshake(stream.as_raw_fd() as u32, self.id, &k)
+                .ok_or_else(rpc::unavailable)?;
+            self.session = Some(s);
+        }
         self.stream = Some(stream);
         self.request(Message::new(rpc::INSPECT, 0, rpc::empty()))
     }
@@ -83,11 +96,16 @@ impl Link {
             ]
         }
     {
+        if self.key.is_some() && self.session.is_none() { return Err(rpc::unavailable()); }
         let id = self.id;
-        let stream = self.socket()?;
+        let stream = self.stream.as_mut().ok_or_else(rpc::unavailable)?;
         let mut buffer = vec![0u8; rpc::CHUNK];
-        let (status, answer) = crate::acquire::fetch(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
-            id, term, votes, choice, &mut buffer);
+        let (status, answer) = match &mut self.session {
+            Some(s) => auth::fetch(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+                s, id, term, choice.parent, &mut buffer),
+            None => crate::acquire::fetch(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+                id, term, votes, choice, &mut buffer),
+        };
         if status == transport::STORAGE {
             return Err(io::Error::new(io::ErrorKind::Other, "mirror write failed"));
         }
@@ -102,10 +120,15 @@ impl Link {
 
     #[unconfined]
     fn promote(&mut self, point: Position, ticket: Ticket) -> io::Result<()> {
+        if self.key.is_some() && self.session.is_none() { return Err(rpc::unavailable()); }
         let id = self.id;
-        let stream = self.socket()?;
+        let stream = self.stream.as_mut().ok_or_else(rpc::unavailable)?;
         rpc::timeout(stream, true)?;
-        if !promote::request(stream.as_raw_fd() as u32, id, ticket, point) {
+        let ok = match &mut self.session {
+            Some(s) => auth::promote_request(stream.as_raw_fd() as u32, s, id, ticket, point),
+            None => promote::request(stream.as_raw_fd() as u32, id, ticket, point),
+        };
+        if !ok {
             return Err(rpc::unavailable());
         }
         rpc::timeout(stream, false)
@@ -126,17 +149,23 @@ impl Link {
         if self.stream.is_some() {
             self.confirmed = previous;
             self.stream = None;
+            self.session = None;
         }
     }
 
     #[unconfined]
     fn install(&mut self, point: Position, file: &File) -> io::Result<()> {
+        if self.key.is_some() && self.session.is_none() { return Err(rpc::unavailable()); }
         let id = self.id;
-        let stream = self.socket()?;
+        let stream = self.stream.as_mut().ok_or_else(rpc::unavailable)?;
         rpc::timeout(stream, true)?;
         let mut buffer = vec![0u8; rpc::CHUNK];
-        let status = transport::install(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
-            id, point, &mut buffer);
+        let status = match &mut self.session {
+            Some(s) => auth::install(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+                s, id, point, &mut buffer),
+            None => transport::install(file.as_raw_fd() as u32, stream.as_raw_fd() as u32,
+                id, point, &mut buffer),
+        };
         if status == transport::STORAGE {
             return Err(io::Error::new(io::ErrorKind::Other, "mirror read failed"));
         }
@@ -160,9 +189,14 @@ impl Link {
         // A lost acknowledgement or a different generation gets a full
         // install. Never retry on a stream after a partial exchange.
         if let Some(n) = crate::resume::gap(self.confirmed, old, point) {
-            let fd = self.socket()?.as_raw_fd() as u32;
+            if self.key.is_some() && self.session.is_none() { return Err(rpc::unavailable()); }
+            let fd = self.stream.as_mut().ok_or_else(rpc::unavailable)?.as_raw_fd() as u32;
             let mut bytes = vec![0u8; n];
-            if !crate::resume::forward(file.as_raw_fd() as u32, fd, self.id, old, point, &mut bytes) {
+            let ok = match &mut self.session {
+                Some(s) => auth::forward(file.as_raw_fd() as u32, fd, s, self.id, old, point, &mut bytes),
+                None => crate::resume::forward(file.as_raw_fd() as u32, fd, self.id, old, point, &mut bytes),
+            };
+            if !ok {
                 return Err(rpc::unavailable());
             }
             return Ok(());
@@ -177,6 +211,8 @@ pub struct Owner {
     prior_offset: usize,
     repair_at: Instant,
     peers: Sockets,
+    key: Option<[u8; auth::KEY]>,
+    auth: Option<auth::Channels>,
 }
 
 ghost { from native.List use get_or };
@@ -211,7 +247,10 @@ fn campaign(group: &Group, count: u16, owner: u16)
     let mut ready = [false; 3];
     for i in 0..3 {
         let id = Identity::new(group.number, count, owner, i as u8).ok_or_else(rpc::invalid)?;
-        let mut member = Link { id, address: group.addresses[i], stream: None, confirmed: rpc::empty() };
+        let mut member = Link {
+            id, address: group.addresses[i], stream: None, confirmed: rpc::empty(),
+            key: group.key, session: None,
+        };
         if let Ok(status) = member.connect() {
             if status.size == 0 && status.promise != u64::MAX {
                 ready[i] = true;
@@ -219,7 +258,7 @@ fn campaign(group: &Group, count: u16, owner: u16)
                 highest = highest.max(status.promise);
             }
         }
-        if !ready[i] { member.stream = None; }
+        if !ready[i] { member.stream = None; member.session = None; }
         links.push(member);
     }
     if !enough(ready) { return Ok(None); }
@@ -239,20 +278,42 @@ fn campaign(group: &Group, count: u16, owner: u16)
         let member = &mut links[i];
         if !consensus::grant(promises[i], next, false) {
             member.stream = None;
+            member.session = None;
             continue;
         }
         if let Some(socket) = &member.stream {
             fds[i] = Some(socket.as_raw_fd() as u32);
         }
     }
-    let result = election::poll(fds[0], fds[1], fds[2], links[0].id, next);
+    let result = if group.key.is_some() {
+        let mut ch = auth::Channels {
+            a: links[0].session,
+            b: links[1].session,
+            c: links[2].session,
+        };
+        let out = auth::poll(fds[0], fds[1], fds[2], &mut ch, links[0].id, next);
+        links[0].session = ch.a;
+        links[1].session = ch.b;
+        links[2].session = ch.c;
+        out
+    } else {
+        election::poll(fds[0], fds[1], fds[2], links[0].id, next)
+    };
     let Some(choice) = result.choice else { return Ok(None); };
-    if result.votes.a.is_none() { links[0].stream = None; }
-    if result.votes.b.is_none() { links[1].stream = None; }
-    if result.votes.c.is_none() { links[2].stream = None; }
+    if result.votes.a.is_none() { links[0].stream = None; links[0].session = None; }
+    if result.votes.b.is_none() { links[1].stream = None; links[1].session = None; }
+    if result.votes.c.is_none() { links[2].stream = None; links[2].session = None; }
     let point = Position { term: next, generation: 0, bytes: choice.parent.bytes };
     let peers = Sockets { id: links[0].id, a: None, b: None, c: None };
-    let active = Owner { links, point, prior_offset: point.bytes, repair_at: Instant::now(), peers };
+    let auth_ch = if group.key.is_some() {
+        Some(auth::Channels { a: None, b: None, c: None })
+    } else {
+        None
+    };
+    let active = Owner {
+        links, point, prior_offset: point.bytes, repair_at: Instant::now(),
+        peers, key: group.key, auth: auth_ch,
+    };
     Ok(Some((active, result.votes, choice)))
 }
 
@@ -320,6 +381,7 @@ impl Owner {
                 accepted[i] = true;
             } else {
                 link.stream = None;
+                link.session = None;
             }
         }
         if !enough(accepted) { return Err(rpc::unavailable()); }
@@ -328,7 +390,20 @@ impl Owner {
     }
 
     #[unconfined]
+    fn sync_links(&mut self) {
+        if self.peers.a.is_none() { self.links[0].stream = None; self.links[0].session = None; }
+        if self.peers.b.is_none() { self.links[1].stream = None; self.links[1].session = None; }
+        if self.peers.c.is_none() { self.links[2].stream = None; self.links[2].session = None; }
+        if let Some(ch) = self.auth {
+            if self.peers.a.is_some() { self.links[0].session = ch.a; }
+            if self.peers.b.is_some() { self.links[1].session = ch.b; }
+            if self.peers.c.is_some() { self.links[2].session = ch.c; }
+        }
+    }
+
+    #[unconfined]
     pub fn compact(&mut self, file: &mut File, bytes: usize) -> io::Result<()> {
+        self.sync_links();
         self.point.generation = self.point.generation.checked_add(1).ok_or_else(rpc::invalid)?;
         self.point.bytes = bytes;
         self.broadcast(file, None)
@@ -343,6 +418,15 @@ impl Owner {
         self.peers.a = self.links[0].stream.as_ref().map(|s| s.as_raw_fd() as u32);
         self.peers.b = self.links[1].stream.as_ref().map(|s| s.as_raw_fd() as u32);
         self.peers.c = self.links[2].stream.as_ref().map(|s| s.as_raw_fd() as u32);
+        if self.key.is_some() {
+            self.auth = Some(auth::Channels {
+                a: self.links[0].session,
+                b: self.links[1].session,
+                c: self.links[2].session,
+            });
+        } else {
+            self.auth = None;
+        }
     }
 
     #[never_panics]
@@ -357,23 +441,26 @@ impl Owner {
             × (result ≡ false → self.new.point ≡ self.old.point)
         }
         ensures identity { specs.incarnation self.new ≡ specs.incarnation self.old }
-        always io { specs.Own (specs.Awaiting self.old.peers self.old.point batch.now replies.now io.old) io.log }
+        always io { specs.Own (specs.Awaiting self.old.auth self.old.peers self.old.point batch.now replies.now io.old) io.log }
         ensures io {
-            specs.Barrier self.old.peers self.old.point offset batch.now replies.now results.new io.old io.new result
+            specs.Barrier self.old.auth self.old.peers self.old.point offset batch.now replies.now results.new io.old io.new result
         }
     {
         if offset != self.point.bytes ||
             !consensus::follows(self.point.term, self.point, self.point, batch.len()) {
             return false;
         }
-        let votes = replicate::round(self.peers, self.point, batch);
+        let votes = match &mut self.auth {
+            Some(ch) => auth::round(self.peers, ch, self.point, batch),
+            None => replicate::round(self.peers, self.point, batch),
+        };
         let accepted = [votes.a, votes.b, votes.c];
         if !enough(accepted) { return false; }
         self.prior_offset = offset;
         self.point.bytes += batch.len();
-        if !votes.a { self.peers.a = None; }
-        if !votes.b { self.peers.b = None; }
-        if !votes.c { self.peers.c = None; }
+        if !votes.a { self.peers.a = None; if let Some(ch) = &mut self.auth { ch.a = None; } }
+        if !votes.b { self.peers.b = None; if let Some(ch) = &mut self.auth { ch.b = None; } }
+        if !votes.c { self.peers.c = None; if let Some(ch) = &mut self.auth { ch.c = None; } }
         crate::delivery::replicated(accepted, replies, results);
         true
     }

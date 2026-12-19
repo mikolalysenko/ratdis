@@ -31,7 +31,7 @@ from Rattle.ratdis.specs.Finish use Finished
 from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing, TicketOrder
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Prim.Native.Nat use ◌*◌
-from RattleGenerated.Prelude use None, Some
+from RattleGenerated.Prelude use None, Some, Option, Bool
 from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal, startup-tag-io-returns-then-pread64-ne16-goal
 from Rattle.ratdis.specs.Startup use same_signature, rejected_tag, from_replay, missing, rejected
 from Rattle.ratdis.crate.needs use startup-open-io-returns-in_err-end-goal, startup-open-io-returns-in_err-floor-goal
@@ -46,6 +46,26 @@ from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
 from Rattle.ratdis.crate.needs use vote-install-io-returns-then-not-swap-goal,
     vote-install-io-reply-always-goal, vote-install-io-returns-goal
 from Rattle.ratdis.specs.Vote use receipt, Permitted, Payload
+from native.List use get_elem?, take_of_length-le, length-replicate
+from Rattle.ratdis.types use auth-Session, replication-Identity, replication-Message, consensus-Position
+from Rattle.ratdis.specs.Filter use voter-Voter
+from Rattle.ratdis.specs.Auth use AuthOffering, AuthOffered, AuthWaiting, AuthConfirmed, AuthExchanged,
+    AuthReplicating, AuthFrame, SendHeader, SentHeader, CheckedBody, CheckingBody, GotSomeHeader
+from Rattle.ratdis.specs.AuthOps use AuthAccepting, AuthAccepted, AuthPayload, AuthStoredVote, AuthRecording
+from Rattle.ratdis.specs.Vote use destination
+from Rattle.ratdis.specs.Confirm use advanced as next_pos
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.ratdis.crate.needs use auth-verify_tag-loop-i-preserved-goal, auth-verify_tag-returns-clause-exact-goal,
+    auth-pack_frame-returns-clause-shape-goal,
+    auth-recv_header-io-returns-goal,
+    auth-transmit-io-returns-goal, auth-check_body-io-returns-goal,
+    auth-install_vote-io-returns-then-not-swap-goal, auth-install_vote-io-reply-always-goal,
+    auth-install_vote-io-returns-goal,
+    auth-round-io-submit-x-always-goal, auth-round-io-submit-y-always-goal, auth-round-io-submit-z-always-goal,
+    auth-round-io-confirm-a-always-goal, auth-round-io-confirm-b-always-goal, auth-round-io-confirm-c-always-goal,
+    auth-round-io-returns-goal
+from Prim.Native.Nat use bit_or, bit_xor
+from native.Bits use test_bit, eq_of_test_bit-eq, test_bit-bit_or, test_bit-bit_xor, zero-test_bit
 from Rattle.ratdis.specs.Promise use promise
 from Rattle.ratdis.specs.Transfer use Pushed
 from Rattle.ratdis.specs.Wire use packet
@@ -128,7 +148,7 @@ from Rattle.ratdis.crate.needs use frontier-page-io-returns-goal
 from Rattle.ratdis.crate.needs use frontier-inspect-io-returns-then-fgetxattr-truncating_cast-goal,
     frontier-inspect-io-returns-goal
 from std.Path use ap
-from native.List use take_of_length-le
+from native.List use get_elem?, take_of_length-le, length-replicate
 from Rattle.ratdis.specs.Pipeline use Parsed, dispatch, queue_length, map_effect
 from Rattle.ratdis.specs.Receive use shifted, buffered, counted, Received, recorded
 from Rattle.ratdis.crate.needs use net-receive-io-returns-goal,
@@ -1682,30 +1702,40 @@ vote-save-io-returns known =
         call = w.0.call; is_call = grind only (w.0.is_call, bytes); is_next = w.0.is_next
     }, grind only (w.1.0, known.if-write-ne60.is), known.swap.ensures.io) }
 
+accept_step : (s : Option auth-Session) (peer file : ℕ) (v : voter-Voter) (m : replication-Message)
+    (body : List ℕ) (before ready now : List Exchange) →
+    Permitted v m → AuthPayload s peer m body before ready →
+    AuthRecording s peer file v.id (destination v m) body ready now →
+    AuthAccepting s peer file v m before now
+accept_step None _ _ _ _ _ _ _ _ allowed payload writing = inr (allowed, _, _, payload, writing)
+accept_step (Some _) _ _ _ _ _ _ _ _ allowed payload writing = inr (inr (allowed, _, _, payload, writing))
+
 pub voter-impl-Voter-append-io-record-answer-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     voter-impl-Voter-append-io-record-answer-always-goal {𝓁}
 voter-impl-Voter-append-io-record-answer-always _ known =
     let a = known.args in
     let fetched = known.not-then-not-is_empty in
+    let checked = known.not-then-not-is_empty-2 in
     let allowed : Permitted a.self.old a.request = grind (default_tactic) in
-    let payload : Payload a.peer a.request fetched.body known.io.old fetched.io = grind (default_tactic) in
-    own_steps λ _ writing. inr (allowed, fetched.body, fetched.io, payload, writing)
+    own_steps λ now writing.
+        accept_step a.session.old a.peer a.file a.self.old a.request fetched.body known.io.old checked.io now
+            allowed (grind (default_tactic)) writing
 
 pub voter-impl-Voter-append-io-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     voter-impl-Voter-append-io-returns-goal {𝓁}
 voter-impl-Voter-append-io-returns _ known =
     let a = known.args in
     let fetched = known.not-then-not-is_empty in
+    let checked_body = known.not-then-not-is_empty-2 in
     let allowed : Permitted a.self.old a.request = grind (default_tactic) in
-    let payload : Payload a.peer a.request fetched.body known.io.old fetched.io = grind (default_tactic) in
     let checked = known.intact.ensures.applied
         (grind only (known.is_none.ensures, known.if-is_none.is)) in
     let final : start known.borrow-intact.new.buckets known.borrow-intact-2.new
             ≡ start a.self.new.cache.buckets a.self.new.floor = grind only known.end-self in
     let verified = subst (λ state. Verified a.self.old.id.count a.self.old.id.owner a.self.old.point.bytes
         (start a.self.old.cache.buckets a.self.old.floor) fetched.body state) final checked.0 in
-    record { plain = grind (default_tactic); io = inr (allowed, fetched.body, fetched.io, payload,
-        verified, known.record-answer.ensures.io) }
+    record { plain = grind (default_tactic); io = inr (allowed, fetched.body, checked_body.io,
+        grind (default_tactic), verified, known.record-answer.ensures.io) }
 
 pub startup-tag-io-returns-then-pread64-ne16 {𝓁} : startup-tag-io-returns-then-pread64-ne16-goal {𝓁}
 unfolding replicate
@@ -2211,3 +2241,231 @@ pub voter-impl-Voter-handle-send_file-requires-clause-agreed {𝓁} :
     voter-impl-Voter-handle-send_file-requires-clause-agreed-goal {𝓁}
 voter-impl-Voter-handle-send_file-requires-clause-agreed _ known =
     grind (default_tactic)
+
+or_zero : (a b : ℕ) → bit_or a b ≡ 0 → (a ≡ 0) × (b ≡ 0)
+or_zero a b h =
+    (eq_of_test_bit-eq a 0 (λ k.
+        let tk : test_bit (bit_or a b) k ≡ false = grind only (h, zero-test_bit k) in
+        grind only (tk, test_bit-bit_or a b k, zero-test_bit k)),
+     eq_of_test_bit-eq b 0 (λ k.
+        let tk : test_bit (bit_or a b) k ≡ false = grind only (h, zero-test_bit k) in
+        grind only (tk, test_bit-bit_or a b k, zero-test_bit k)))
+
+xor_zero : (a b : ℕ) → bit_xor a b ≡ 0 → a ≡ b
+xor_zero a b h =
+    eq_of_test_bit-eq a b (λ k.
+        let tk : test_bit (bit_xor a b) k ≡ false = grind only (h, zero-test_bit k) in
+        grind only (tk, test_bit-bit_xor a b k))
+
+xor_self : (a : ℕ) → bit_xor a a ≡ 0
+xor_self a =
+    eq_of_test_bit-eq (bit_xor a a) 0 (λ k. grind only (test_bit-bit_xor a a k, zero-test_bit k))
+
+pub auth-verify_tag-loop-i-preserved {𝓁} : auth-verify_tag-loop-i-preserved-goal {𝓁}
+auth-verify_tag-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let ea = known.element-expected.value in
+    let eb = known.element-actual.value in
+    let x = bit_xor ea eb in
+    let d0 = known.loop-i.diff in
+    (omega only (known.loop-i-test.is, known.i.is),
+     λ z.
+        let both = or_zero d0 x (grind only (z, known.diff.is)) in
+        let eq_elem : ea ≡ eb = xor_zero ea eb both.1 in
+        let prev : take i known.args.expected.now ≡ take i known.args.actual.now =
+            known.loop-i.invariant.1 both.0 in
+        grind only (prev, eq_elem, known.i.is, known.element-expected.is, known.element-actual.is,
+            take_next known.args.expected.now i, take_next known.args.actual.now i),
+     λ eq_next.
+        let prev : take i known.args.expected.now ≡ take i known.args.actual.now =
+            grind only (eq_next, known.i.is,
+                take-take i (i + 1) known.args.expected.now,
+                take-take i (i + 1) known.args.actual.now) in
+        let d0z : d0 ≡ 0 = known.loop-i.invariant.2 prev in
+        let eq_elem : ea ≡ eb =
+            let s1 : get_elem? (take (i + 1) known.args.expected.now) i ≡ Some ea =
+                grind only (known.element-expected.is, at_take known.args.expected.now (i + 1) i (omega)) in
+            let s2 : get_elem? (take (i + 1) known.args.actual.now) i ≡ Some eb =
+                grind only (known.element-actual.is, at_take known.args.actual.now (i + 1) i (omega)) in
+            grind only (eq_next, known.i.is, s1, s2) in
+        let xz : x ≡ 0 = grind only (eq_elem, xor_self ea) in
+        grind only (known.diff.is, d0z, xz))
+
+pub auth-verify_tag-returns-clause-exact {𝓁} : auth-verify_tag-returns-clause-exact-goal {𝓁}
+auth-verify_tag-returns-clause-exact known =
+    let done : known.loop-i.i ≡ 32 = omega only (known.loop-i.invariant.0, known.loop-i-test.is) in
+    let te : take 32 known.args.expected.now ≡ known.args.expected.now =
+        take_of_length-le known.args.expected.now {i = 32} (omega only known.ranges.expected-length) in
+    let ta : take 32 known.args.actual.now ≡ known.args.actual.now =
+        take_of_length-le known.args.actual.now {i = 32} (omega only known.ranges.actual-length) in
+    (λ eq. grind only (eq, done, te, ta, known.loop-i.invariant.1),
+     λ same. grind only (same, done, te, ta, known.loop-i.invariant.2))
+
+pub auth-pack_frame-returns-clause-shape {𝓁} : auth-pack_frame-returns-clause-shape-goal {𝓁}
+auth-pack_frame-returns-clause-shape known =
+    let full : take 92 known.borrow-index-2.new ≡ known.borrow-index-2.new =
+        take_of_length-le known.borrow-index-2.new {i = 92} (omega only known.ranges-returned-wire-2.wire-length) in
+    let h1 : take 60 known.borrow-index.new ≡ known.args.header.now =
+        grind (default_tactic, known.index.ensures.value, known.copy_from_slice.ensures.value) in
+    let t1 : drop 60 known.borrow-index-2.new ≡ known.args.tag.now =
+        grind (default_tactic, full, known.index-2.ensures.value, known.copy_from_slice-2.ensures.value) in
+    let h2 : take 60 known.borrow-index-2.new ≡ take 60 known.borrow-index.new =
+        grind (default_tactic, known.index-2.ensures.value, known.ranges-returned-wire.wire-length,
+            known.ranges-returned-wire-2.wire-length) in
+    (known.ranges-returned-wire-2.wire-length, grind only (h1, h2), t1)
+
+pub auth-recv_header-io-returns {𝓁} : auth-recv_header-io-returns-goal {𝓁}
+unfolding replicate
+auth-recv_header-io-returns known =
+    record { plain = _; io = inr (
+        known.pull.ensures.io.0,
+        grind only (known.pull.ensures.io, known.if-not-pull.is, known.copy_from_slice.ensures.value,
+            known.index.ensures.value, known.parse-msg.ensures.checked, known.in_ok-msg.is)) }
+
+pub auth-transmit-io-returns {𝓁} : auth-transmit-io-returns-goal {𝓁}
+auth-transmit-io-returns known =
+    record { plain = _; io = elim known.match-session.branch [
+        inl some ↦ grind (default_tactic)
+      | inr none ↦
+            let plain : SentHeader known.args.session.old known.args.fd (packet known.args.id known.args.msg)
+                known.io.old none.transmit.io none.transmit.result =
+                subst (λ s. SentHeader s known.args.fd (packet known.args.id known.args.msg)
+                    known.io.old none.transmit.io none.transmit.result)
+                    (sym none.in-None.is) none.transmit.ensures.io in
+            grind (default_tactic)
+    ] }
+
+pub auth-check_body-io-returns {𝓁} : auth-check_body-io-returns-goal {𝓁}
+unfolding replicate
+auth-check_body-io-returns known =
+    record { plain = _; io =
+        subst (λ s. CheckedBody s known.args.peer known.args.body.now known.io.old
+            known.pull.io known.verify_tag.result)
+            (sym known.in-Some.is)
+            (inr (inr (inr (
+                grind only (known.is_empty.ensures.value, known.if-is_empty.is),
+                known.borrow-pull.new,
+                grind only (known.ranges-returned-tag),
+                (known.pull.ensures.io.0,
+                    grind only (known.pull.ensures.io, known.if-not-pull.is)))))) }
+
+pub auth-install_vote-io-returns-then-not-swap {𝓁} : auth-install_vote-io-returns-then-not-swap-goal {𝓁}
+auth-install_vote-io-returns-then-not-swap known =
+    record { plain = grind (default_tactic); io = inr (known.mark.io,
+        grind only (known.mark.ensures.io, known.if-not-mark.is),
+        inl (refl, grind only (known.swap.ensures.io, known.if-not-swap.is))) }
+
+pub auth-install_vote-io-reply-always {𝓁} : auth-install_vote-io-reply-always-goal {𝓁}
+auth-install_vote-io-reply-always known =
+    own_steps λ _ send. inr (known.mark.io,
+        grind only (known.mark.ensures.io, known.if-not-mark.is),
+        inr (known.swap.io, grind only (known.swap.ensures.io, known.if-not-swap.is), send))
+
+pub auth-install_vote-io-returns {𝓁} : auth-install_vote-io-returns-goal {𝓁}
+auth-install_vote-io-returns known =
+    record { plain = grind (default_tactic); io = inr (known.mark.io,
+        grind only (known.mark.ensures.io, known.if-not-mark.is),
+        inr (known.swap.io, grind only (known.swap.ensures.io, known.if-not-swap.is),
+            grind only (known.reply.ensures.io, known.if-reply.branch))) }
+
+pub auth-round-io-submit-x-always {𝓁} : auth-round-io-submit-x-always-goal {𝓁}
+auth-round-io-submit-x-always known =
+    let s = known.args.peers in
+    let ch = known.args.ch.old in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. AuthOffering s.a ch.a (address s.id 0) cmd known.args.batch.now known.io.old log)
+            known.header-command.ensures.value offer in
+        (known.io.old, inl bound)
+
+pub auth-round-io-submit-y-always {𝓁} : auth-round-io-submit-y-always-goal {𝓁}
+auth-round-io-submit-y-always known =
+    let s = known.args.peers in
+    let ch = known.args.ch.old in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. AuthOffering s.b ch.b (address s.id 1) cmd known.args.batch.now known.submit-x.io log)
+            known.header-command.ensures.value offer in
+        (known.submit-x.io, inr (inl bound))
+
+pub auth-round-io-submit-z-always {𝓁} : auth-round-io-submit-z-always-goal {𝓁}
+auth-round-io-submit-z-always known =
+    let s = known.args.peers in
+    let ch = known.args.ch.old in
+    own_steps λ log offer.
+        let bound = subst (λ cmd. AuthOffering s.c ch.c (address s.id 2) cmd known.args.batch.now known.submit-y.io log)
+            known.header-command.ensures.value offer in
+        (known.submit-y.io, inr (inr (inl bound)))
+
+kept_some : (a b : Option auth-Session) (s : auth-Session) →
+    elim a [ Some _ ↦ (s' : auth-Session) × (b ≡ Some s') | None ↦ b ≡ None ] →
+    b ≡ Some s → (s0 : auth-Session) × (a ≡ Some s0)
+kept_some None b s eq is = absurd (grind only (eq, is))
+kept_some (Some s0) _ _ _ _ = (s0, refl)
+
+pub auth-round-io-confirm-a-always {𝓁} : auth-round-io-confirm-a-always-goal {𝓁}
+auth-round-io-confirm-a-always known =
+    let ch = known.args.ch.old in
+    own_steps λ _ wait.
+        let found = kept_some ch.a known.borrow-submit.new wait.2 known.submit-x.ensures.plain.kept wait.3 in
+        (known.submit-z.io, inr (inr (inr (inl (wait.0, wait.1, found.0, found.1, wait.4)))))
+
+pub auth-round-io-confirm-b-always {𝓁} : auth-round-io-confirm-b-always-goal {𝓁}
+auth-round-io-confirm-b-always known =
+    let ch = known.args.ch.old in
+    own_steps λ _ wait.
+        let found = kept_some ch.b known.borrow-submit-2.new wait.2 known.submit-y.ensures.plain.kept wait.3 in
+        (known.confirm-a.io, inr (inr (inr (inr (inl (wait.0, wait.1, found.0, found.1, wait.4))))))
+
+pub auth-round-io-confirm-c-always {𝓁} : auth-round-io-confirm-c-always-goal {𝓁}
+auth-round-io-confirm-c-always known =
+    let ch = known.args.ch.old in
+    own_steps λ _ wait.
+        let found = kept_some ch.c known.borrow-submit-3.new wait.2 known.submit-z.ensures.plain.kept wait.3 in
+        (known.confirm-b.io, inr (inr (inr (inr (inr (wait.0, wait.1, found.0, found.1, wait.4))))))
+
+keep_confirmed : (sock : Option ℕ) (s1 s2 : Option auth-Session) (issued : Bool)
+    (id : replication-Identity) (p : consensus-Position) (before after : List Exchange) (ok : Bool) →
+    elim s1 [ Some _ ↦ (s : auth-Session) × (s2 ≡ Some s) | None ↦ s2 ≡ None ] →
+    AuthConfirmed sock s2 issued id p before after ok →
+    AuthConfirmed sock s1 issued id p before after ok
+keep_confirmed sock None s2 issued id p before after ok eq c =
+    subst (λ s. AuthConfirmed sock s issued id p before after ok) eq c
+keep_confirmed None (Some _) _ _ _ _ _ _ _ _ c = c
+keep_confirmed (Some fd) (Some _) s2 issued id p before after ok kept c =
+    subst (λ s. AuthConfirmed (Some fd) s issued id p before after ok) kept.1 c
+
+pub auth-round-io-returns {𝓁} : auth-round-io-returns-goal {𝓁}
+auth-round-io-returns known =
+    let s = known.args.peers in
+    let ch = known.args.ch.old in
+    let next = next_pos known.args.point known.args.batch.now in
+    let ca = keep_confirmed s.a ch.a known.borrow-submit.new known.submit-x.result (address s.id 0)
+            next known.submit-z.io known.confirm-a.io known.confirm-a.result
+            known.submit-x.ensures.plain.kept
+            (subst (λ n. AuthConfirmed s.a known.borrow-submit.new known.submit-x.result (address s.id 0)
+                (record known.args.point {bytes = known.args.point.bytes + n})
+                known.submit-z.io known.confirm-a.io known.confirm-a.result)
+                known.len.ensures.value known.confirm-a.ensures.io) in
+    let cb = keep_confirmed s.b ch.b known.borrow-submit-2.new known.submit-y.result (address s.id 1)
+            next known.confirm-a.io known.confirm-b.io known.confirm-b.result
+            known.submit-y.ensures.plain.kept
+            (subst (λ n. AuthConfirmed s.b known.borrow-submit-2.new known.submit-y.result (address s.id 1)
+                (record known.args.point {bytes = known.args.point.bytes + n})
+                known.confirm-a.io known.confirm-b.io known.confirm-b.result)
+                known.len.ensures.value known.confirm-b.ensures.io) in
+    let cc = keep_confirmed s.c ch.c known.borrow-submit-3.new known.submit-z.result (address s.id 2)
+            next known.confirm-b.io known.confirm-c.io known.confirm-c.result
+            known.submit-z.ensures.plain.kept
+            (subst (λ n. AuthConfirmed s.c known.borrow-submit-3.new known.submit-z.result (address s.id 2)
+                (record known.args.point {bytes = known.args.point.bytes + n})
+                known.confirm-b.io known.confirm-c.io known.confirm-c.result)
+                known.len.ensures.value known.confirm-c.ensures.io) in
+    record { plain = _; io =
+        (known.submit-x.io, known.submit-y.io, known.submit-z.io, known.confirm-a.io, known.confirm-b.io,
+         known.submit-x.result, known.submit-y.result, known.submit-z.result,
+         (subst (λ cmd. AuthOffered s.a ch.a (address s.id 0) cmd known.args.batch.now known.io.old known.submit-x.io known.submit-x.result)
+              known.header-command.ensures.value known.submit-x.ensures.io,
+          subst (λ cmd. AuthOffered s.b ch.b (address s.id 1) cmd known.args.batch.now known.submit-x.io known.submit-y.io known.submit-y.result)
+              known.header-command.ensures.value known.submit-y.ensures.io,
+          subst (λ cmd. AuthOffered s.c ch.c (address s.id 2) cmd known.args.batch.now known.submit-y.io known.submit-z.io known.submit-z.result)
+              known.header-command.ensures.value known.submit-z.ensures.io,
+          ca, cb, cc)) }

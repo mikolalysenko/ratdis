@@ -1,0 +1,255 @@
+-- Shared-secret cryptographic authentication for voter RPC links.
+-- RFC 7693 BLAKE2s-256 keyed MAC, mutual session nonces, direction bytes,
+-- strict sequence counters and constant-time tag verification.
+from Prim.Native.Nat use ℕ, zero, suc, bit_xor, bit_and, bit_or, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position,
+    replicate-Sockets, replicate-Acks, auth-Session, auth-Channels
+from Rattle.ratdis.specs.Wire use packet, label, Envelope, wire_fields
+from Rattle.ratdis.specs.Transfer use Pull, Push, Pulled, Pushed, Incoming
+from Rattle.ratdis.specs.Solicit use address
+from Rattle.ratdis.specs.Confirm use Offered, Confirmed, Exchanged, Replicating, proposal, advanced, accepted_at
+from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use None, Some, Option, ⊤
+from RattleIntegers.Integer use pos
+from native.Bool use eqb, ltb, leb
+from native.List use length, get_or, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, ◌≢◌
+
+-- Constant-time equality over fixed 32-byte tags.
+abbrev pub tag_eq_from : List ℕ → List ℕ → ℕ → Bool
+tag_eq_from _ _ zero = true
+tag_eq_from a b (suc k) =
+    eqb (get_or a k 0) (get_or b k 0) && tag_eq_from a b k
+
+abbrev pub tag_eq : List ℕ → List ℕ → Bool
+tag_eq a b = tag_eq_from a b 32
+
+-- RFC 7693 BLAKE2s-256 primitives.
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 4294967296
+
+abbrev pub rotr32 : ℕ → ℕ → ℕ
+rotr32 x n =
+    cond (eqb n 16) (bit_or (x / 65536) (x * 65536 % 4294967296))
+        (cond (eqb n 12) (bit_or (x / 4096) (x * 1048576 % 4294967296))
+            (cond (eqb n 8) (bit_or (x / 256) (x * 16777216 % 4294967296))
+                (bit_or (x / 128) (x * 33554432 % 4294967296))))
+
+-- RFC 7693 BLAKE2s initialization vectors.
+abbrev pub iv : ℕ → ℕ
+iv i =
+    cond (eqb i 0) 1779033703
+        (cond (eqb i 1) 3144134277
+            (cond (eqb i 2) 1013904242
+                (cond (eqb i 3) 2773480762
+                    (cond (eqb i 4) 1359893119
+                        (cond (eqb i 5) 2600822924
+                            (cond (eqb i 6) 528734635 1541459225))))))
+
+abbrev pub sigma_table : List ℕ
+sigma_table = [
+     0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
+    14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3,
+    11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4,
+     7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8,
+     9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13,
+     2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9,
+    12,  5,  1, 15, 14, 13,  4, 10,  0,  7,  6,  3,  9,  2,  8, 11,
+    13, 11,  7, 14, 12,  1,  3,  9,  5,  0, 15,  4,  8,  6,  2, 10,
+     6, 15, 14,  9, 11,  3,  0,  8, 12,  2, 13,  7,  1,  4, 10,  5,
+    10,  2,  8,  4,  7,  6,  1,  5, 15, 11,  9, 14,  3, 12, 13,  0
+]
+
+abbrev pub tx_dir : Bool → ℕ
+tx_dir true = 1
+tx_dir false = 2
+
+abbrev pub rx_dir : Bool → ℕ
+rx_dir true = 2
+rx_dir false = 1
+
+-- Valid active session counter (cannot wrap u64).
+abbrev pub NextSeq : ℕ → Type 0
+NextSeq seq = seq < 18446744073709551615
+
+abbrev pub HasBodySeq : ℕ → Type 0
+HasBodySeq seq = 0 < seq
+
+-- Authenticated wire frames carry a 32-byte BLAKE2s-256 tag immediately
+-- after the 60-byte header (92 bytes total) and after every non-empty body.
+abbrev pub frame_len : Option auth-Session → ℕ
+frame_len None = 60
+frame_len (Some _) = 92
+
+abbrev pub body_tag_len : Option auth-Session → List ℕ → ℕ
+body_tag_len None _ = 0
+body_tag_len (Some _) batch = cond (eqb (length batch) 0) 0 32
+
+-- Any 32-byte tag emitted for a header or body is fixed-width.
+abbrev pub ValidTag : List ℕ → Type 0
+ValidTag tag = length tag ≡ 32
+
+abbrev pub AuthFrame : List ℕ → List ℕ → Type 0
+AuthFrame hdr wire = (length wire ≡ 92) × (take 60 wire ≡ hdr) × (length (drop 60 wire) ≡ 32)
+
+abbrev pub TaggedFrame : List ℕ → List ℕ → List ℕ → Type 0
+TaggedFrame hdr tag wire = (length wire ≡ 92) × (take 60 wire ≡ hdr) × (drop 60 wire ≡ tag)
+
+-- Wire-level send/receive specs parameterized by optional session.
+-- When session is None, these reduce identically to Transfer.Pushed / Incoming.
+abbrev pub SendHeader : Option auth-Session → ℕ → List ℕ →
+    List Exchange → List Exchange → Type 0
+SendHeader None fd bytes = Push fd bytes
+SendHeader (Some _) fd bytes =
+    λ before log. (wire : List ℕ) × AuthFrame bytes wire × Push fd wire before log
+
+abbrev pub SentHeader : Option auth-Session → ℕ → List ℕ →
+    List Exchange → List Exchange → Bool → Type 0
+SentHeader None fd bytes = Pushed fd bytes
+SentHeader (Some _) fd bytes =
+    λ before after ok.
+        ((before ≡ after) × (ok ≡ false))
+        ⊎ ((wire : List ℕ) × AuthFrame bytes wire × Pushed fd wire before after ok)
+
+abbrev pub RecvHeader : Option auth-Session → ℕ → List Exchange → List Exchange → Type 0
+RecvHeader None fd = Pull fd 60
+RecvHeader (Some _) fd = Pull fd 92
+
+abbrev pub GotSomeHeader : ℕ → replication-Identity → List Exchange → List Exchange →
+    Option replication-Message → Type 0
+GotSomeHeader fd id before after answer =
+    ((before ≡ after) × (answer ≡ None))
+    ⊎ ((r : Pull fd 92 before after)
+        × let wire = get_or r.call.received 0 [] in
+          let hdr = take 60 wire in
+          elim answer [
+              Some m ↦ (r.call.result ≡ pos 92) × Envelope id hdr × (m ≡ wire_fields hdr)
+            | None ↦ ⊤
+          ])
+
+abbrev pub GotHeader : Option auth-Session → ℕ → replication-Identity →
+    List Exchange → List Exchange → Option replication-Message → Type 0
+GotHeader None fd id = Incoming fd id
+GotHeader (Some _) fd id =
+    λ before after answer.
+        (r : Pull fd 92 before after)
+        × let wire = get_or r.call.received 0 [] in
+          let hdr = take 60 wire in
+          elim answer [
+              Some m ↦ (r.call.result ≡ pos 92) × Envelope id hdr × (m ≡ wire_fields hdr)
+            | None ↦ ⊤
+          ]
+
+-- Owner-side authenticated APPEND round specs (mirroring Confirm.antt).
+abbrev pub AuthOffering : Option ℕ → Option auth-Session → replication-Identity →
+    replication-Message → List ℕ → List Exchange → List Exchange → Type 0
+AuthOffering socket session id cmd batch before log =
+    (fd : ℕ) × (socket ≡ Some fd) × (s : auth-Session) × (session ≡ Some s)
+    × let bytes = packet id cmd in
+      (SendHeader (Some s) fd bytes before log
+        ⊎ ((sent : List Exchange) × SentHeader (Some s) fd bytes before sent true
+            × (Push fd batch sent log
+                ⊎ ((body_sent : List Exchange) × Pushed fd batch sent body_sent true
+                    × (tag : List ℕ) × ValidTag tag × Push fd tag body_sent log))))
+
+abbrev pub AuthOffered : Option ℕ → Option auth-Session → replication-Identity →
+    replication-Message → List ℕ → List Exchange → List Exchange → Bool → Type 0
+AuthOffered socket session id cmd batch before after ok =
+    elim socket [
+        None ↦ (before ≡ after) × (ok ≡ false)
+      | Some fd ↦ elim session [
+            None ↦ (before ≡ after) × (ok ≡ false)
+          | Some s ↦ let bytes = packet id cmd in
+              ((before ≡ after) × (ok ≡ false))
+              ⊎ (SentHeader (Some s) fd bytes before after false × (ok ≡ false))
+              ⊎ ((sent : List Exchange) × SentHeader (Some s) fd bytes before sent true
+                  × (((length batch ≡ 0) × (sent ≡ after) × (ok ≡ true))
+                    ⊎ ((0 < length batch)
+                        × ((Pushed fd batch sent after false × (ok ≡ false))
+                            ⊎ ((body_sent : List Exchange) × Pushed fd batch sent body_sent true
+                                × (tag : List ℕ) × ValidTag tag
+                                × Pushed fd tag body_sent after ok)))))
+        ]
+    ]
+
+abbrev pub AuthWaiting : Option ℕ → Option auth-Session → List Exchange → List Exchange → Type 0
+AuthWaiting socket session before log =
+    (fd : ℕ) × (socket ≡ Some fd) × (s : auth-Session) × (session ≡ Some s) × Pull fd 92 before log
+
+abbrev pub AuthConfirmed : Option ℕ → Option auth-Session → Bool → replication-Identity →
+    consensus-Position → List Exchange → List Exchange → Bool → Type 0
+AuthConfirmed socket session issued id p before after ok =
+    elim socket [
+        None ↦ (before ≡ after) × (ok ≡ false)
+      | Some fd ↦ elim session [
+            None ↦ (before ≡ after) × (ok ≡ false)
+          | Some s ↦ elim issued [
+                false ↦ (before ≡ after) × (ok ≡ false)
+              | true ↦ ((before ≡ after) × (ok ≡ false))
+                  ⊎ ((r : Option replication-Message)
+                      × GotHeader (Some s) fd id before after r × (ok ≡ accepted_at p r))
+            ]
+        ]
+    ]
+
+abbrev pub AuthReplicating : replicate-Sockets → auth-Channels → consensus-Position →
+    List ℕ → List Exchange → Type 0
+AuthReplicating s ch p batch log = (before : List Exchange) × let cmd = proposal p batch in
+    (AuthOffering s.a ch.a (address s.id 0) cmd batch before log
+    ⊎ AuthOffering s.b ch.b (address s.id 1) cmd batch before log
+    ⊎ AuthOffering s.c ch.c (address s.id 2) cmd batch before log
+    ⊎ AuthWaiting s.a ch.a before log
+    ⊎ AuthWaiting s.b ch.b before log
+    ⊎ AuthWaiting s.c ch.c before log)
+
+abbrev pub AuthExchanged : replicate-Sockets → auth-Channels → consensus-Position →
+    List ℕ → List Exchange → List Exchange → replicate-Acks → Type 0
+AuthExchanged s ch p batch before after v =
+    (one two three four five : List Exchange) × (x y z : Bool) ×
+    let cmd = proposal p batch in let next = advanced p batch in
+    AuthOffered s.a ch.a (address s.id 0) cmd batch before one x
+    × AuthOffered s.b ch.b (address s.id 1) cmd batch one two y
+    × AuthOffered s.c ch.c (address s.id 2) cmd batch two three z
+    × AuthConfirmed s.a ch.a x (address s.id 0) next three four v.a
+    × AuthConfirmed s.b ch.b y (address s.id 1) next four five v.b
+    × AuthConfirmed s.c ch.c z (address s.id 2) next five after v.c
+
+-- Dispatch helpers for Release.antt and Phase.antt.
+-- When auth is None, these reduce definitionally to Confirm.Replicating / Confirm.Exchanged.
+abbrev pub TurnOffering : Option auth-Channels → replicate-Sockets → consensus-Position →
+    List ℕ → List Exchange → Type 0
+TurnOffering None = Replicating
+TurnOffering (Some ch) = λ s p batch log. AuthReplicating s ch p batch log
+
+abbrev pub TurnExchanged : Option auth-Channels → replicate-Sockets → consensus-Position →
+    List ℕ → List Exchange → List Exchange → replicate-Acks → Type 0
+TurnExchanged None = Exchanged
+TurnExchanged (Some ch) = λ s p batch before after v. AuthExchanged s ch p batch before after v
+
+-- Body tag pull spec for auth::check_body.
+abbrev pub CheckingBody : Option auth-Session → ℕ → List ℕ →
+    List Exchange → List Exchange → Type 0
+CheckingBody None _ _ _ _ = ⊥
+CheckingBody (Some _) peer body before log =
+    (0 < length body) × Pull peer 32 before log
+
+abbrev pub CheckedBody : Option auth-Session → ℕ → List ℕ →
+    List Exchange → List Exchange → Bool → Type 0
+CheckedBody None _ _ before after ok = (before ≡ after) × (ok ≡ true)
+CheckedBody (Some _) peer body before after ok =
+    ((length body ≡ 0) × (before ≡ after) × (ok ≡ true))
+    ⊎ ((0 < length body) × (before ≡ after) × (ok ≡ false))
+    ⊎ ((0 < length body) × (tag : List ℕ) × ValidTag tag × Pulled peer 32 tag before after false × (ok ≡ false))
+    ⊎ ((0 < length body) × (tag : List ℕ) × ValidTag tag × Pulled peer 32 tag before after true)
+
+-- Voter-side reply specs (used by AuthOps.antt without introducing cycles).
+abbrev pub AuthReplied : Option auth-Session → ℕ → List ℕ →
+    List Exchange → List Exchange → ℕ → Type 0
+AuthReplied session peer bytes before after status =
+    ((status ≡ 3) × SentHeader session peer bytes before after false)
+    ⊎ ((status ≡ 4) × SentHeader session peer bytes before after true)

@@ -130,7 +130,7 @@ impl Message {
     }
 
     #[total]
-    fn parse(b: &[u8; HEADER], id: Identity) -> Option<Self>
+    pub(crate) fn parse(b: &[u8; HEADER], id: Identity) -> Option<Self>
         ensures checked {
             elim result [
                 Some m ↦ specs.Envelope id b.now × (m ≡ specs.wire_fields b.now)

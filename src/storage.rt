@@ -24,7 +24,7 @@ fn private(meta: &Metadata) -> bool {
 }
 
 #[unconfined]
-fn regular(meta: &Metadata) -> bool {
+pub(crate) fn regular(meta: &Metadata) -> bool {
     meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o7077 == 0
         && meta.uid() as isize == linux::geteuid()
 }
