@@ -1,0 +1,1 @@
+{"model": "Intel(R) Xeon(R) 6975P-C", "logical": [0, 1], "physical": [[0, 0], [0, 1]], "kernel": "7.0.0-1018-aws", "smoke": false, "python": "3.12.3"}
