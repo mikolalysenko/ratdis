@@ -12,7 +12,7 @@ import unittest
 
 from test_journal import FRONTIER, boundary, fail_sync, fail_syscall
 from test_recovery import encode, watermark
-from test_cache import colliders
+from test_cache import bucket, colliders
 from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, wal, bootstrap
 from wire import port_number
 
@@ -289,6 +289,33 @@ class StorageProtocol(unittest.TestCase):
         with self.v.running():
             self.assertEqual(self.v.ask(FETCH, 1, end)[-1], wal() + initial + valid)
             self.assertEqual(self.v.ask(APPEND, 1, end, watermark(end[-1], 100))[0], REFUSED)
+
+    def test_empty_key_keeps_its_slot_after_expiry_and_a_neighbor_delete(self):
+        # Cleared entries carry empty key bytes too. A raw equality test on
+        # the target slot cannot authorize an overwrite of this tombstone.
+        other = (1722).to_bytes(4, "little")
+        self.assertEqual(bucket(other), bucket(b""))
+        first = encode(16, 0, other, b"neighbor")
+        second = encode(16 + len(first), 1, b"", b"expired", 90)
+        tick = watermark(16 + len(first + second), 101)
+        clear = encode(16 + len(first + second + tick), 0, other, b"", 0)
+        setup = first + second + tick + clear
+        point = (1, 0, 16 + len(setup))
+        with self.v.running():
+            self.install()
+            self.assertEqual(self.v.ask(APPEND, 1, self.base, setup)[:3], (OK, 1, point))
+            duplicate = encode(point[2], 0, b"", b"wrong")
+            later_delete = encode(point[2] + len(duplicate), 1, b"", b"", 0)
+            # Even an apparently valid final image has an invalid prefix.
+            for bad in (duplicate, duplicate + later_delete):
+                self.assertEqual(self.v.ask(APPEND, 1, point, bad)[:3], (REFUSED, 1, point))
+                self.assertEqual(self.v.ask(FETCH, 1, point)[-1], wal() + setup)
+            accepted = encode(point[2], 1, b"", bytes(range(256)) * 16)
+            end = (1, 0, point[2] + len(accepted))
+            self.assertEqual(self.v.ask(APPEND, 1, point, accepted)[:3], (OK, 1, end))
+        with self.v.running():
+            self.assertEqual(self.v.ask(FETCH, 1, end)[-1], wal() + setup + accepted)
+        self.check(True)
 
     def test_cut_after_installed_generation(self):
         with self.v.running():

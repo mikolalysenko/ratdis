@@ -1,0 +1,20 @@
+[Unit]
+Description=Ratdis durable loopback cache
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+Type=exec
+ExecStart=%h/.local/share/ratdis/current/ratdis --bind 127.0.0.1 --port 6380 --max-clients 1024 --dir %h/.local/state/ratdis/default
+ExecStartPost=/usr/bin/python3 -IB %h/.local/share/ratdis/current/deploy/probe.py --port 6380 --storage local --mode standalone --wait 280
+TimeoutStartSec=5min
+TimeoutStopSec=90s
+Restart=on-abnormal
+RestartSec=5s
+UMask=0077
+LimitNOFILE=2048
+LimitCORE=0
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

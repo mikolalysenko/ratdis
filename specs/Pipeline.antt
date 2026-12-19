@@ -3,6 +3,7 @@
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.types use resp-Frame, client-Session, kv-Action, journal-Journal, cluster-Topology
+from Rattle.ratdis.specs.Store use Sound
 from Rattle.ratdis.specs.Client use Protocol, Control
 from Rattle.ratdis.specs.Dispatch use Command, Handled, name, fold, arg
 from Rattle.ratdis.specs.Request use Header, Prefix, Frame, Layout
@@ -30,6 +31,7 @@ Effect f now before after first last prefix output =
     × ((before ≡ after) ⊎ ((q : kv-Action) × Command f now q × Local before.topology q.key.now))
     × (first.close ≡ false) × Protocol f first last
     × ((reply : List ℕ) × (output ≡ prefix ++ reply) × Control f before.topology reply)
+    × (Sound before.cache.buckets → Sound after.cache.buckets)
 
 -- A large static CLUSTER SLOTS reply is an immutable suffix of the
 -- peer's private bytes. Logical output and batch stopping are unchanged.
@@ -50,7 +52,7 @@ Deferred f t used =
 pub map_effect : (f : resp-Frame) (now : ℕ) (a : command-Store) (p : client-Session) (prior : List ℕ) →
     Deferred f a.topology (length prior) → p.close ≡ false → Effect f now a a p p prior (prior ++ a.topology.slots)
 map_effect f now a p prior tag active =
-    (refl, grind only tag.3, inl refl, active, grind only (active, tag.3), (a.topology.slots, refl, grind only tag.3))
+    (refl, grind only tag.3, inl refl, active, grind only (active, tag.3), (a.topology.slots, refl, grind only tag.3), λ valid. valid)
 
 abbrev pub History : List ℕ → ℕ → command-Store → client-Session → List ℕ → ℕ → command-Store → client-Session → List ℕ → ℕ → Type 0
 History _ _ initial first prefix at final last output zero =

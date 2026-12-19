@@ -2,23 +2,28 @@
 -- transition system used by the streaming recovery procedure.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Filter use command-Store
-from Rattle.ratdis.types use cache-Entry, journal-Journal, kv-Action, client-Session, resp-Frame
-from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult
+from Rattle.ratdis.types use cache-Entry, journal-Journal, kv-Action, client-Session, resp-Frame, cluster-Topology
+from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult, Settled
 from Rattle.ratdis.specs.Hash use bucket
+from Rattle.ratdis.specs.Routing use Local
+from Rattle.ratdis.specs.Replica use Protects
+from Rattle.ratdis.specs.Append use Appendable
+from Rattle.ratdis.specs.Replay use Recoverable
+from Rattle.ratdis.specs.ValidatedTrace use Certified, emit, quiet, join, replayable, replicable
 from Rattle.ratdis.specs.Read use Loaded, Consistent
 from Rattle.std.specs.System.Io use Exchange
-from Rattle.ratdis.specs.Store use SameTarget, Choice, Suitable, change, stamp, room, Saved, changed,
+from Rattle.ratdis.specs.Store use Sound, moment, SameTarget, Choice, Suitable, change, stamp, room, Saved, changed,
     ActionLog, full, writing, tick, allowed
 from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
 from Rattle.ratdis.specs.Codec use Legal, exact_width
-from Rattle.ratdis.specs.Transition use Image, Table, apply, start, clear, put, Enabled, Run, single, empty, concat, readback
+from Rattle.ratdis.specs.Transition use Image, Table, apply, start, clear, put, Enabled, Run, concat, readback
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from RattleGenerated.Prelude use Some, None, Option
-from native.List use length, take, drop, get_elem?, get_or, set, set-get_or, length-append
+from native.List use length, take, drop, get_elem?, length-eq-zero_iff, get_elem?-eq-get_or, get_or, set, set-get_or, length-append
 from native.Bool use ltb, eqb
 from std.List use List, [], ◌++◌, append_assoc, append-nil
 from std.Logic use ◌⊎◌, inl, inr
-from std.Path use ◌≡◌, refl, sym
+from std.Path use ◌≡◌, refl, sym, subst
 from std.Bool use Bool, true, false, cond, ◌&&◌
 
 abbrev pub end : journal-Journal → ℕ
@@ -34,18 +39,40 @@ Delta t u old new = elim old [
       × Run (end j) (start t j.floor) xs (start u k.floor) × SameTarget j k
 ]
 
-pub steady : (t : Table) (log : Option journal-Journal) → Delta t t log log
-steady _ None = refl
-steady t (Some j) = (j, refl, refl, [], sym (append-nil j.pending), empty (end j) (start t j.floor), (refl, refl, refl, refl, refl))
+-- Unlike an offline snapshot, a command suffix must pass the receiver's
+-- ownership and overwrite checks and preserve validity after every record.
+abbrev pub Suffix : cluster-Topology → Table → Table → Option journal-Journal → Option journal-Journal → Type 0
+Suffix top t u old new = elim old [
+    None ↦ new ≡ None
+  | Some j ↦ (k : journal-Journal) × (new ≡ Some k) × (k.synced ≡ j.synced)
+      × (xs : List ℕ) × (k.pending ≡ j.pending ++ xs)
+      × Certified top.count top.owner (end j) (start t j.floor) xs (start u k.floor) × SameTarget j k
+]
 
-pub trans : (t u v : Table) (a b c : Option journal-Journal) →
-    Delta t u a b → Delta u v b c → Delta t v a c
-trans _ _ _ None _ _ p q = grind only (p, q)
-trans _ _ _ (Some _) None _ p _ = absurd (grind only p.1)
-trans t u v (Some j) (Some k) c p q =
+pub forget : (top : cluster-Topology) (t u : Table) (a b : Option journal-Journal) →
+    Suffix top t u a b → Delta t u a b
+forget _ _ _ None _ p = p
+forget _ _ _ (Some _) _ p = (p.0, p.1, p.2, p.3, p.4, p.5.0, p.6)
+
+pub steady : (top : cluster-Topology) (t : Table) (log : Option journal-Journal) → Suffix top t t log log
+steady _ _ None = refl
+steady top t (Some j) =
+    (j, refl, refl, [], sym (append-nil j.pending), quiet top.count top.owner (end j) (start t j.floor),
+        (refl, refl, refl, refl, refl))
+
+combine : (top : cluster-Topology) (t u v : Table) (a b c : Option journal-Journal) →
+    Suffix top t u a b → Suffix top u v b c → Suffix top t v a c
+combine _ _ _ _ None _ _ p q = grind only (p, q)
+combine _ _ _ _ (Some _) None _ p _ = absurd (grind only p.1)
+combine top t u v (Some j) (Some k) c p q =
     let same : k ≡ p.0 = grind only p.1 in
-    let next = concat (end j) (start t j.floor) (start u k.floor) (start v q.0.floor)
-        p.3 q.3 (grind only (same, p.5)) (grind only (same, p.2, p.4, length-append, q.5)) in
+    let at : end k ≡ end j + length p.3 = grind only (same, p.2, p.4, length-append) in
+    let first = subst (λ (h : journal-Journal). Certified top.count top.owner (end j) (start t j.floor) p.3 (start u h.floor))
+        (sym same) p.5 in
+    let rest = subst (λ pos. Certified top.count top.owner pos (start u k.floor) q.3 (start v q.0.floor))
+        at q.5 in
+    let next = join top.count top.owner (end j) (start t j.floor) (start u k.floor) (start v q.0.floor)
+        p.3 q.3 first rest in
     (q.0, q.1, grind only (same, p.2, q.2), p.3 ++ q.3,
         grind only (same, p.4, q.4, append_assoc j.pending p.3 q.3), next,
         grind only (same, p.6, q.6))
@@ -63,18 +90,25 @@ enabled t floor b i q now hit bound inside choice writes free =
             let index = at_bound (get_or t b []) i found.2 in
             (grind only (index, addr), λ old entry. grind only (found.2, found.3, found.4, addr, entry)))
 
+checked_clock : (n owner : ℕ) (t : Table) (at floor when : ℕ) (advance : Bool) →
+    (advance ≡ true → (16 ≤ at) × (at + 28 ≤ 1073741824)
+        × (floor < when) × (when ≤ 9223372036854775807)) →
+    Certified n owner at (start t floor) (cond advance (encoded at (stamp when)) [])
+        (start t (cond advance when floor))
+checked_clock n owner t at floor when false _ = quiet n owner at (start t floor)
+checked_clock n owner t at floor when true bounds =
+    let ok = bounds refl in
+    let legal : Legal at (stamp when) =
+        (ok.0, ok.1, omega, omega,
+            (inr (refl, refl, refl, omega only ok.2, ok.3, refl), inl ok.3, λ _. refl)) in
+    emit n owner at (start t floor) (stamp when) legal (inl (refl, ok.2)) (inl refl) (inl refl) (λ valid. valid)
+
 pub clock : (t : Table) (at floor when : ℕ) (advance : Bool) →
     (advance ≡ true → (16 ≤ at) × (at + 28 ≤ 1073741824)
         × (floor < when) × (when ≤ 9223372036854775807)) →
     Run at (start t floor) (cond advance (encoded at (stamp when)) [])
         (start t (cond advance when floor))
-clock t at floor when false _ = empty at (start t floor)
-clock t at floor when true bounds =
-    let ok = bounds refl in
-    let legal : Legal at (stamp when) =
-        (ok.0, ok.1, omega, omega,
-            (inr (refl, refl, refl, omega only ok.2, ok.3, refl), inl ok.3, λ _. refl)) in
-    single at (start t floor) (stamp when) legal (inl (refl, ok.2))
+clock t at floor when advance bound = (checked_clock 1 0 t at floor when advance bound).0
 
 abbrev pub update : Table → ℕ → ℕ → kv-Action → Table
 update t b i q =
@@ -82,14 +116,38 @@ update t b i q =
     set t b (cond (eqb q.deadline 0) (clear es i)
         (put es i q.key.now q.value.now q.deadline))
 
-pub cell : (t : Table) (at floor b i : ℕ) (q : kv-Action) (now : ℕ) (hit write : Bool) →
+-- A stale cell may be chosen even when it held a different key. If its
+-- deadline is above the previous floor, moment forces a clock record in
+-- front of the write. The receiver checks against that advanced floor.
+protected : (t : Table) (floor b i : ℕ) (q : kv-Action) (now : ℕ) (hit ok : Bool) →
+    b < 4096 → Choice (get_or t b []) q.key.now now i hit →
+    full q i ≡ false → (ok && writing q hit) ≡ true →
+    let when = moment (get_or t b []) i hit q now floor in
+    Protects (start t (cond (ok && ltb floor when) when floor)) (b * 16 + i) q.key.now
+protected t floor b i q now hit ok bound choice free writes =
+    let es = get_or t b [] in
+    let pos : i < 16 = grind only (choice.1, choice.2, writes, free) in
+    let addr : ((b * 16 + i) / 16 ≡ b) × ((b * 16 + i) % 16 ≡ i) = (omega only pos, omega only pos) in
+    inr (λ e at live.
+        let found : get_elem? es i ≡ Some e = grind only (addr, at) in
+        let inside = at_bound es i found in
+        let old = get_elem?-eq-get_or es record { key = []; value = []; deadline = 0 } inside in
+        let yes : hit ≡ true = grind only (old, found, inside, live, writes, choice.5, pos) in
+        let same = choice.2 yes in
+        grind only (same.2, same.3, found))
+
+pub cell : (top : cluster-Topology) (t : Table) (at floor b i : ℕ) (q : kv-Action) (now : ℕ) (hit write : Bool) →
     b < 4096 → b < length t → Choice (get_or t b []) q.key.now now i hit →
     Suitable q now → full q i ≡ false →
     (write ≡ true → (writing q hit ≡ true) × (16 ≤ at) × (at + width (change q b i) ≤ 1073741824)) →
-    Run at (start t floor) (cond write (encoded at (change q b i)) [])
+    b ≡ bucket q.key.now → Local top q.key.now →
+    (write ≡ true → Protects (start t floor) (b * 16 + i) q.key.now) →
+    (Sound t → Sound (cond write (update t b i q) t)) →
+    Certified top.count top.owner at (start t floor) (cond write (encoded at (change q b i)) [])
         (start (cond write (update t b i q) t) floor)
-cell t at floor _ _ _ _ _ false _ _ _ _ _ _ = empty at (start t floor)
-cell t at floor b i q now hit true bound inside choice suitable free bounds =
+cell top t at floor _ _ _ _ _ false _ _ _ _ _ _ _ _ _ _ =
+    quiet top.count top.owner at (start t floor)
+cell top t at floor b i q now hit true bound inside choice suitable free bounds placement local protects sound =
     let ok = bounds refl in
     let can = enabled t floor b i q now hit bound inside choice ok.0 free in
     let pos : i < 16 = grind only (choice.1, choice.2, ok.0, free) in
@@ -98,83 +156,104 @@ cell t at floor b i q now hit true bound inside choice suitable free bounds =
     let legal : Legal at (change q b i) =
         (ok.1, ok.2, suitable.0, suitable.1, (inl addr.2, suitable.4,
             λ deleted. grind only (suitable.5 deleted))) in
-    grind only (addr, single at (start t floor) (change q b i) legal can)
+    let certified = emit top.count top.owner at (start t floor) (change q b i) legal can
+        (inr (grind only (addr, placement), local)) (protects refl) (λ valid. grind only (addr, sound valid)) in
+    let next : apply (start t floor) (change q b i) ≡ start (update t b i q) floor = grind only addr in
+    subst (λ u. Certified top.count top.owner at (start t floor) (encoded at (change q b i)) u)
+        next certified
 
-pub saved : (t : Table) (j k : journal-Journal) (b i : ℕ) (q : kv-Action) (now when : ℕ) (hit ok : Bool) →
+pub saved : (top : cluster-Topology) (t : Table) (j k : journal-Journal) (b i : ℕ) (q : kv-Action) (now when : ℕ) (hit ok : Bool) →
     b < 4096 → b < length t → Choice (get_or t b []) q.key.now now i hit →
     Suitable q now → full q i ≡ false → when ≤ now →
     Saved (Some j) (Some k) when (writing q hit) (change q b i) ok →
-    Delta t (cond (ok && writing q hit) (update t b i q) t) (Some j) (Some k)
-saved t j k b i q now when hit ok bound inside choice suitable free time trace =
+    b ≡ bucket q.key.now → Local top q.key.now →
+    when ≡ moment (get_or t b []) i hit q now j.floor →
+    (Sound t → Sound (cond (ok && writing q hit) (update t b i q) t)) →
+    Suffix top t (cond (ok && writing q hit) (update t b i q) t) (Some j) (Some k)
+saved top t j k b i q now when hit ok bound inside choice suitable free time trace placement local ticked sound =
     let step = ok && ltb j.floor when in
     let write = ok && writing q hit in
     let ts = cond step (encoded (end j) (stamp when)) [] in
     let xs = cond write (encoded (end j + length ts) (change q b i)) [] in
     let f = cond step when j.floor in
     let u = cond write (update t b i q) t in
-    let prior = clock t (end j) j.floor when step (λ yes.
+    let prior = checked_clock top.count top.owner t (end j) j.floor when step (λ yes.
         grind only (trace.0, yes, time, suitable.2)) in
-    let more = cell t (end j + length ts) f b i q now hit write
+    let more = cell top t (end j + length ts) f b i q now hit write
         bound inside choice suitable free (λ yes.
-            grind only (trace.0, yes, exact_width (end j) (stamp when))) in
-    let run = concat (end j) (start t j.floor) (start t f) (start u f) ts xs prior more in
+            grind only (trace.0, yes, exact_width (end j) (stamp when)))
+        placement local (λ yes. grind only (ticked, protected t j.floor b i q now hit ok bound choice free yes)) sound in
+    let run = join top.count top.owner (end j) (start t j.floor) (start t f) (start u f) ts xs prior more in
     let eq : k.pending ≡ j.pending ++ (ts ++ xs) =
         grind only (trace.1.2, length-append, append-nil, append_assoc) in
-    (k, refl, trace.1.0, ts ++ xs, eq, grind only (trace.1.1, run), trace.1.3)
+    (k, refl, trace.1.0, ts ++ xs, eq,
+        subst (λ h. Certified top.count top.owner (end j) (start t j.floor) (ts ++ xs) (start u h))
+            (sym trace.1.1) run, trace.1.3)
 
 pub cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 cases true = inl refl
 cases false = inr refl
 
-pub action : (t u : Table) (old new : Option journal-Journal) (b i : ℕ) (q : kv-Action) (now : ℕ) (hit : Bool) →
+pub action : (top : cluster-Topology) (t u : Table) (old new : Option journal-Journal) (b i : ℕ) (q : kv-Action) (now : ℕ) (hit : Bool) →
     b < 4096 → b < length t → Suitable q now → Choice (get_or t b []) q.key.now now i hit →
     ActionLog (get_or t b []) b i hit q now old new →
     u ≡ set t b (changed (get_or t b []) b i hit q now old) →
-    Delta t u old new
-action _ _ None _ _ _ _ _ _ _ _ _ _ written _ = grind only written
-action _ _ (Some _) None _ _ _ _ _ _ _ _ _ written _ = absurd (grind only written)
-action t u (Some j) (Some k) b i q now hit bound inside suitable choice written updated =
+    b ≡ bucket q.key.now → Local top q.key.now → (Sound t → Sound u) →
+    Suffix top t u old new
+action _ _ _ None _ _ _ _ _ _ _ _ _ _ written _ _ _ _ = grind only written
+action _ _ _ (Some _) None _ _ _ _ _ _ _ _ _ written _ _ _ _ = absurd (grind only written)
+action top t u (Some j) (Some k) b i q now hit bound inside suitable choice written updated placement local sound =
     let es = get_or t b [] in
     let when = tick es i hit q now (Some j) in
     let ok = allowed es b i hit q now (Some j) in
     let same = set-get_or t b [] in
     elim (cases (full q i)) [
-        inl refuse ↦ grind only (same, written, updated, refuse, steady t (Some j))
+        inl refuse ↦ grind only (same, written, updated, refuse, steady top t (Some j))
       | inr free ↦
           let table : u ≡ cond (ok && writing q hit) (update t b i q) t =
               grind only (free, updated, same) in
-          let next = saved t j k b i q now when hit ok bound inside choice suitable free
-              (grind) (grind only (free, written)) in
-          grind only (table, next)
+          let next = saved top t j k b i q now when hit ok bound inside choice suitable free
+              (grind) (grind only (free, written)) placement local refl (λ valid. grind only (table, sound valid)) in
+          subst (λ v. Suffix top t v (Some j) (Some k)) (sym table) next
     ]
 
 abbrev pub Recorded : command-Store → command-Store → Type 0
-Recorded a b = Delta a.cache.buckets b.cache.buckets a.journal b.journal
+Recorded a b = (a.topology ≡ b.topology)
+    × Suffix a.topology a.cache.buckets b.cache.buckets a.journal b.journal
+
+pub unchanged : (a : command-Store) → Recorded a a
+unchanged a = (refl, steady a.topology a.cache.buckets a.journal)
+
+pub trans : (a b c : command-Store) → Recorded a b → Recorded b c → Recorded a c
+trans a b c x y =
+    (grind only (x.0, y.0), combine a.topology a.cache.buckets b.cache.buckets c.cache.buckets
+        a.journal b.journal c.journal x.1
+            (subst (λ top. Suffix top b.cache.buckets c.cache.buckets b.journal c.journal) (sym x.0) y.1))
 
 pub issued : (f : resp-Frame) (now : ℕ) (a b : command-Store) (first last : client-Session)
     (prefix output : List ℕ) → Effect f now a b first last prefix output → Recorded a b
 issued f now a b first last prefix output effect =
-    let same = steady a.cache.buckets a.journal in
+    let same = unchanged a in
     elim effect.2 [
         inl unchanged ↦ grind only (unchanged, same)
       | inr cmd ↦ elim (effect.1 cmd.0 cmd.1) [
             inl moved ↦ grind only (moved.0, same)
           | inr local ↦
               let done = local.3 in
-              action a.cache.buckets b.cache.buckets a.journal b.journal (bucket cmd.0.key.now) local.1 cmd.0 now
-                  local.2 done.5 done.6 done.7 done.0 done.1 done.2
+              (effect.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal (bucket cmd.0.key.now) local.1 cmd.0 now
+                  local.2 done.5 done.6 done.7 done.0 done.1 done.2 refl local.0 effect.6)
         ]
     ]
 
 pub sequence : (bytes : List ℕ) (now : ℕ) (a : command-Store) (first : client-Session) (prefix : List ℕ)
     (at : ℕ) (b : command-Store) (last : client-Session) (output : List ℕ) (n : ℕ) →
     History bytes now a first prefix at b last output n → Recorded a b
-sequence _ _ a _ _ _ _ _ _ zero init = grind only (init.1, steady a.cache.buckets a.journal)
+sequence _ _ a _ _ _ _ _ _ zero init = grind only (init.1, unchanged a)
 sequence bytes now a first prefix at b last output (suc n) trace =
     let mid = trace.1 in
     let before = sequence bytes now a first prefix trace.0 mid trace.2 trace.3 n trace.5 in
     let after = issued trace.4 now mid b trace.2 last trace.3 output trace.8 in
-    trans a.cache.buckets mid.cache.buckets b.cache.buckets a.journal mid.journal b.journal before after
+    trans a mid b before after
 
 -- Includes every complete command preceding a terminal protocol error.
 pub batch : (bytes : List ℕ) (now : ℕ) (a : command-Store) (first : client-Session) (prefix : List ℕ)
@@ -184,6 +263,36 @@ batch bytes now a first prefix at b last out false done =
     sequence bytes now a first prefix at b last out done.count done.serial
 batch bytes now a first prefix at b last _ true done =
     sequence bytes now a first prefix at b last done.0 done.1.count done.1.serial
+
+-- With no carried bytes the suffix is exactly the buffer passed to the
+-- commit path. Use one journal and offset for the two independent readers.
+abbrev pub Eligible : cluster-Topology → Table → Table → journal-Journal → journal-Journal → Type 0
+Eligible top t u old staged =
+    let initial = start t old.floor in
+    let final = start u staged.floor in
+    (staged.synced ≡ old.synced) × SameTarget old staged
+    × Certified top.count top.owner old.synced initial staged.pending final
+    × Appendable top.count top.owner old.synced initial staged.pending
+    × Recoverable top.count top.owner old.synced initial staged.pending
+
+pub whole : (a b : command-Store) (j : journal-Journal) →
+    Recorded a b → a.journal ≡ Some j → Settled a.journal → Sound a.cache.buckets →
+    (k : journal-Journal) × (b.journal ≡ Some k) × Eligible a.topology a.cache.buckets b.cache.buckets j k
+whole a b j recorded durable settled sound =
+    let written = subst (λ log. Suffix a.topology a.cache.buckets b.cache.buckets log b.journal)
+        durable recorded.1 in
+    let top = a.topology in
+    let k = written.0 in
+    let s = start a.cache.buckets j.floor in
+    let t = start b.cache.buckets k.floor in
+    let none : length j.pending ≡ 0 = grind only (durable, settled) in
+    let eq : written.3 ≡ k.pending = grind only (written.4, (length-eq-zero_iff j.pending).0 none) in
+    let same : end j ≡ j.synced = omega only none in
+    let first = subst (λ at. Certified top.count top.owner at s written.3 t) same written.5 in
+    let proof = subst (λ xs. Certified top.count top.owner j.synced s xs t) eq first in
+    (k, written.1, (written.2, written.6, proof,
+        replicable top.count top.owner j.synced s k.pending t proof sound,
+        replayable top.count top.owner j.synced s k.pending t proof))
 
 -- stable excludes the 16-byte file header. The on-disk prefix and
 -- outstanding group together describe the exact current physical state.

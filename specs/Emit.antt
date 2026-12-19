@@ -38,6 +38,18 @@ Queued peers slots events actions (suc i) out =
     × Ticket peers slots (get_or events i 0) (get_or actions i 0) r
     × (out ≡ elim r [ None ↦ first | Some reply ↦ first ++ [ reply ] ])
 
+-- Compaction can skip events without replies. A real ticket uses the
+-- next dense result index, while an absent ticket uses the sentinel 64.
+abbrev pub TicketOrder : List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ →
+    List delivery-Reply → List ℕ → Type 0
+TicketOrder _ _ _ _ zero out positions = (out ≡ []) × (positions ≡ [])
+TicketOrder peers slots events actions (suc i) out positions =
+    (first : List delivery-Reply) × (prior : List ℕ) × TicketOrder peers slots events actions i first prior
+    × (r : Option delivery-Reply)
+    × Ticket peers slots (get_or events i 0) (get_or actions i 0) r
+    × (out ≡ elim r [ None ↦ first | Some reply ↦ first ++ [ reply ] ])
+    × (positions ≡ prior ++ [ elim r [ None ↦ 64 | Some _ ↦ length first ] ])
+
 abbrev pub Issuing : Option journal-Journal → List delivery-Reply →
     List Exchange → List Exchange → Type 0
 Issuing log replies before trace = elim log [
@@ -59,7 +71,8 @@ Flushing log peers slots events actions n before trace =
     × Issuing log replies before trace
 
 abbrev pub Flushed : Option journal-Journal → List (Option net-Peer) → List ℕ → List ℕ → List ℕ → ℕ →
-    List ℤ → List Exchange → List Exchange → Bool → Type 0
-Flushed log peers slots events actions n results before after ok =
+    List ℕ → List ℤ → List Exchange → List Exchange → Bool → Type 0
+Flushed log peers slots events actions n positions results before after ok =
     (replies : List delivery-Reply) × Queued peers slots events actions n replies
+    × TicketOrder peers slots events actions n replies (take n positions)
     × Issued log replies results before after ok

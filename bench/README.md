@@ -90,6 +90,49 @@ spot contention on a shared machine. It excludes time descheduled or
 blocked on I/O and CPU time on helper threads. Use wall-clock throughput
 and latency for end-to-end comparisons.
 
+### Leases and paired suite
+
+Use `--ttl-ms 3600000` on `native.py` to set an hour-long TTL on every preload
+and timed write. This case exercises lookup in buckets with many leased keys.
+Use a lease longer than the whole trial. Unexpected expiration fails the reply
+check.
+
+```sh
+python3 -B bench/suite.py ./new/ratdis ./old/ratdis ./redis-server ./results
+```
+
+[The suite](suite.py) pins the server and load generator to different physical
+cores when Linux exposes them. It writes per-trial JSONL into a new directory
+and prints summaries. The matrix covers reads, writes, misses, occupancy,
+leases, skew, a depth-one pipeline, durability, slot queries and recovery.
+Redis is included for the primary mixed workload, depth one and durability.
+Use `--smoke` to exercise the harness with short traces.
+
+The optional `measure_server` input of the [check workflow](../.github/workflows/check.yml)
+rebuilds the [5c3a836 baseline](https://github.com/mikolalysenko/ratdis/tree/5c3a836e2fdd71cedb1a3d05177516697a03a494)
+with the candidate's Rattle toolchain. The job checks the candidate first,
+then runs both binaries on the same runner and uploads the raw `paired-trials`
+artifact. It keeps the two- and three-owner trials in `measure_shards` separate.
+
+### Comparing replicated reads
+
+Use `--quorum` with `--baseline` for a fresh three-voter group per executable
+and trial. The owner and voters all share the selected server CPU. The
+client uses the other CPU. Every directory is temporary. A final INSPECT
+checks that all three voters agree on the promised term and accepted
+position. The measured interval excludes election and this final check.
+
+```sh
+python3 bench/native.py bazel-bin/ratdis /path/to/old/ratdis --baseline --quorum --workload get --ways 1 --depth 1 --commands 32768 --repeats 1 --trials 6
+```
+
+The owner still needs fresh majority confirmation for each group of reads.
+`voter_ns_per_op` gives one main-thread cost per voter in member order when
+Linux schedstat is available. Add these to the owner's
+`main_thread_ns_per_op` for the combined CPU cost per client command. Use
+the latency samples for the whole round trip. These loopback trials do
+not measure independent disks or network distance between machines.
+
 ## Key-slot queries and WAL recovery
 
 ```sh
@@ -116,3 +159,28 @@ Choose a local, xattr-capable filesystem with `--scratch`. These are warm-cache
 measurements. A memory-backed volume measures replay and copying under those
 conditions. Physical storage, flush latency and cold page faults can change the
 results substantially.
+
+### Comparing replica APPEND and recovery
+
+[The voter driver](voter.py) initializes a temporary group for each run and
+starts one voter. It installs a snapshot with a fixed number of keys per
+bucket. Each timed request overwrites a seeded random sample of existing
+keys in their original WAL slots. One client sends one batch at a time on
+a persistent connection and checks each reply byte for byte.
+
+```sh
+python3 bench/voter.py bazel-bin/ratdis /path/to/old/ratdis --trials 6
+python3 bench/voter.py bazel-bin/ratdis /path/to/old/ratdis --ways 4 --finite --trials 6
+```
+
+The defaults fill all 65,536 slots and issue 16 APPENDs of 4,096 records
+each. Each record holds a 12-byte key and an 8-byte value. Use `--finite`
+to exercise finite deadlines. Timing includes transmission, validation,
+persistence and the acknowledgement. `main_thread_ns_per_record` is the
+voter CPU cost from Linux schedstat when available. These single-voter
+figures exclude election, quorum fan-out and owner processing.
+
+The driver compares the full accepted WAL with the expected bytes, kills
+the voter, times offline `--check`, and reopens the voter to compare the
+accepted bytes again. The offline figures include process startup on a
+warm page cache. This exercises process restart with the kernel running.

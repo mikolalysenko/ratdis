@@ -23,6 +23,25 @@ const DATA: &str = "ratdis.replica";
 const DATA_NEXT: &str = "ratdis.replica.next";
 const CLIENTS: usize = 16;
 
+struct Connection {
+    socket: TcpStream,
+    // Only valid immediately after a successful transfer on this socket.
+    offer: Option<Message>,
+}
+
+impl Connection {
+    #[total]
+    fn begin(&mut self) -> Option<Message>
+        ensures spent {
+            (result ≡ self.old.offer) × (self.new.offer ≡ None) × (self.new.socket ≡ self.old.socket)
+        }
+    {
+        let prior = self.offer;
+        self.offer = None;
+        prior
+    }
+}
+
 struct Voter {
     id: Identity,
     dir: Directory,
@@ -238,6 +257,43 @@ impl Voter {
         Ok(true)
     }
 
+    // A selected source can adopt its own stable image only on the
+    // immediately following request, while its promised parent is current.
+    #[unconfined]
+    fn promote(&mut self, peer: &mut TcpStream, offered: Option<Message>, req: Message) -> io::Result<bool>
+        ensures adopted {
+            elim result [
+                Ok sent ↦ (self.new.promise ≡ self.old.promise) × (self.new.id ≡ self.old.id)
+                    × (self.new.cache ≡ self.old.cache) × (self.new.floor ≡ self.old.floor)
+                    × (((sent ≡ false) × (self.new.point ≡ self.old.point))
+                        ⊎ (offered ≡ Some (specs.invitation self.old.promise self.old.point))
+                        × (req ≡ specs.promotion self.old.promise self.old.point)
+                        × (self.old.point.term < self.old.promise)
+                        × (self.new.point.term ≡ self.old.promise)
+                        × (self.new.point.generation ≡ 0)
+                        × (self.new.point.bytes ≡ self.old.point.bytes))
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
+        let Some(next) = crate::promote::accept(offered, req, self.promise, self.point) else {
+            let _ = Message::new(rpc::REFUSED, self.promise, self.point).send(peer, self.id);
+            return Ok(false);
+        };
+        if !consensus::replace(self.promise, self.point, next) { return Ok(false); }
+        let file = self.dir.open(DATA_NEXT, true)?;
+        let status = crate::promote::commit(peer.as_raw_fd() as u32, self.dir.descriptor(),
+            self.file.as_raw_fd() as u32, file.as_raw_fd() as u32, self.id, next, &mut self.buffer);
+        if status == vote::FAILED {
+            self.dir.quarantine();
+            return Err(io::Error::new(ErrorKind::Other, "local snapshot publication failed, check storage before --recover"));
+        }
+        self.file = file;
+        self.point = next;
+        self.contact = Some(Instant::now());
+        Ok(status == vote::SENT)
+    }
+
     // A failed send can follow a durable accept. Preserve that accept even
     // if the connection closes before the owner sees the confirmation.
     #[never_panics]
@@ -292,16 +348,69 @@ impl Voter {
     // A bad peer retires its connection. A storage error escapes the event
     // loop and retires the voter before any dependent response can be sent.
     #[unconfined]
-    fn handle(&mut self, peer: &mut TcpStream) -> io::Result<bool> {
-        let Ok(req) = Message::read(peer, self.id) else { return Ok(false); };
+    fn handle(&mut self, connection: &mut Connection, req: Message) -> io::Result<bool>
+        ensures promoted {
+            elim result [
+                Ok keep ↦ keep ≡ true → req.op ≡ 10 →
+                    (connection.old.offer ≡ Some (specs.invitation self.old.promise self.old.point))
+                    × (connection.new.offer ≡ None)
+                    × (req ≡ specs.promotion self.old.promise self.old.point)
+                    × (self.old.point.term < self.new.point.term)
+                    × (self.new.point.term ≡ self.old.promise) × (self.new.point.generation ≡ 0)
+                    × (self.new.point.bytes ≡ self.old.point.bytes)
+                    × (self.new.cache ≡ self.old.cache) × (self.new.floor ≡ self.old.floor)
+              | Err _ ↦ ⊤
+            ]
+        }
+        ensures offered {
+            elim connection.new.offer [
+                Some reply ↦ (req.op ≡ 3) × (req.promise ≡ self.new.promise) × (req.point ≡ self.new.point)
+                    × (reply ≡ specs.invitation self.new.promise self.new.point)
+                    × (self.new.point.term < self.new.promise)
+                    × (16 < self.new.point.bytes) × (self.new.point.bytes ≤ 1073741824)
+                    × elim result [ Ok keep ↦ keep ≡ true | Err _ ↦ ⊥ ]
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let previous = connection.begin();
+        let peer = &mut connection.socket;
+        if req.op != rpc::PROMOTE && req.op != rpc::FETCH {
+            return self.process(peer, req);
+        }
+        if req.size != 0 || req.checksum != 0 || rpc::timeout(peer, true).is_err() {
+            return Ok(false);
+        }
+        if req.op == rpc::PROMOTE {
+            if !self.promote(peer, previous, req)? { return Ok(false); }
+            return Ok(rpc::timeout(peer, false).is_ok());
+        }
+        if req.promise != self.promise || !rpc::same(req.point, self.point) {
+            let _ = Message::new(rpc::REFUSED, self.promise, self.point).send(peer, self.id);
+            return Ok(false);
+        }
+        self.contact = Some(Instant::now());
+        let mut reply = Message::new(rpc::OK, self.promise, self.point);
+        if self.point.term < self.promise && self.point.bytes > journal::HEADER {
+            reply.size = rpc::PROMOTE as usize;
+        }
+        if reply.send(peer, self.id).is_err() || !self.send_file(peer)? { return Ok(false); }
+        if rpc::timeout(peer, false).is_err() { return Ok(false); }
+        if crate::promote::offered(reply, self.point, self.promise) {
+            connection.offer = Some(reply);
+        }
+        Ok(true)
+    }
+
+    #[unconfined]
+    fn process(&mut self, peer: &mut TcpStream, req: Message) -> io::Result<bool> {
         if req.op == rpc::APPEND { return self.accept(peer, req); }
         if req.size != 0 || req.checksum != 0 { return Ok(false); }
         if req.op == rpc::PREPARE { return self.grant(peer, req.promise); }
-        let transfer = req.op == rpc::FETCH || req.op == rpc::INSTALL;
+        let transfer = req.op == rpc::INSTALL;
         if transfer && rpc::timeout(peer, true).is_err() { return Ok(false); }
         let success = match req.op {
             rpc::INSPECT => true,
-            rpc::FETCH => req.promise == self.promise && rpc::same(req.point, self.point),
             rpc::INSTALL if req.promise == self.promise => self.install(peer, req.point)?,
             _ => false,
         };
@@ -310,7 +419,6 @@ impl Voter {
         let mut reply = Message::new(code, self.promise, self.point);
         if req.op == rpc::INSPECT && self.busy() { reply.size = 1; }
         if reply.send(peer, self.id).is_err() || !success { return Ok(false); }
-        if req.op == rpc::FETCH && !self.send_file(peer)? { return Ok(false); }
         if transfer && rpc::timeout(peer, false).is_err() { return Ok(false); }
         Ok(true)
     }
@@ -336,7 +444,7 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
         !net::interest(epoll as u32, signals.as_raw_fd(), CLIENTS + 1, 1, true) {
         return Err(ErrorKind::Other.into());
     }
-    let mut clients: Vec<Option<TcpStream>> = Vec::new();
+    let mut clients: Vec<Option<Connection>> = Vec::new();
     for _ in 0..CLIENTS { clients.push(None); }
     let mut events = [0u8; 12 * (CLIENTS + 2)];
     loop {
@@ -355,7 +463,7 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
                         if let Some(slot) = clients.iter().position(|item| item.is_none()) {
                             if rpc::configure(&stream).is_ok() &&
                                 net::interest(epoll as u32, stream.as_raw_fd(), slot, 1, true) {
-                                clients[slot] = Some(stream);
+                                clients[slot] = Some(Connection { socket: stream, offer: None });
                             }
                         }
                     }
@@ -365,7 +473,11 @@ pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool,
                 }
             } else if i < CLIENTS {
                 if let Some(peer) = &mut clients[i] {
-                    if !voter.handle(peer)? { clients[i] = None; }
+                    let keep = match Message::read(&mut peer.socket, voter.id) {
+                        Ok(req) => voter.handle(peer, req)?,
+                        Err(_) => false,
+                    };
+                    if !keep { clients[i] = None; }
                 }
             }
         }

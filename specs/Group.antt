@@ -88,9 +88,9 @@ Serving ep now initial log =
         × Flushing s.store.journal s.peers s.store.topology.slots s.events s.actions s.n s.log log)
 
 abbrev pub ServedGroup : ℕ → ℕ → State → List ℕ → ℕ → List ℕ → command-Store →
-    Peers → List ℤ → Log → Bool → Type 0
-ServedGroup ep now initial events n actions final peers results after ok =
+    Peers → List ℕ → List ℤ → Log → Bool → Type 0
+ServedGroup ep now initial events n actions final peers positions results after ok =
     (before : Log) × (staged : command-Store)
     × (staged.cache ≡ final.cache) × (staged.topology ≡ final.topology)
     × Gathered ep now initial (state events n actions staged peers before)
-    × Flushed staged.journal peers staged.topology.slots events actions n results before after ok
+    × Flushed staged.journal peers staged.topology.slots events actions n positions results before after ok

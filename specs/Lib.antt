@@ -30,6 +30,7 @@ pub mod Install
 pub from Install use Installing, Installed, Splitting, SplitOff
 pub mod Projection
 pub from Projection use retain, scanned, Progress, Selected, Filtered
+pub mod ValidatedTrace
 pub mod Bridge
 pub from Bridge use Delta, Recorded
 pub mod View
@@ -44,8 +45,14 @@ pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, adm
 pub mod Load
 pub mod Partition
 pub from Partition use edge, valid, covers
+pub mod Append
+pub from Append use Appendable
+pub mod Increment
+pub from Increment use Ready as ReplacementReady
 pub mod Replica
 pub from Replica use Verified, Assigned, Protects
+pub mod Promote
+pub from Promote use invitation, promotion, snapshot, Eligible, Promoting, Promoted, Cloning, Cloned, Adopting, Adopted
 pub mod Resume
 pub from Resume use ComparingPage, Comparing, EqualPage, EqualPrefix, Reusing, Candidate, CompleteRead, Suffix, Repairing, Repaired
 pub mod Transfer
@@ -64,9 +71,11 @@ pub mod Consensus
 pub from Consensus use two, newer
 pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Startup
-pub from Startup use Signature, HeaderRead, TagRead, Scanning, Scanned, Opening, Opened
+pub from Startup use Signature, HeaderRead, TagRead, Scanning, Scanned, RejectedScan, Opening, Opened
+pub mod Replay
+pub from Replay use ReadyWindow, CanRead
 pub mod Read
-pub from Read use Read as ReadAt, Asked, Loaded
+pub from Read use Read as ReadAt, Asked, Loaded, JournalImage, Healthy, Retains
 pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map
@@ -74,7 +83,7 @@ pub from Map use Unique, OnlyAt
 pub mod Mask
 pub from Mask use First
 pub mod Filter
-pub from Filter use Indexed, control_tag, fingerprint
+pub from Filter use Indexed, Tracked, control_tag, fingerprint
 pub mod Hash
 pub mod Checksum
 pub from Checksum use word as four_crc, word16, wide16, wide32, SplitWord
@@ -91,9 +100,11 @@ pub mod Promise
 pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod Vote
 pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
+pub mod Finish
+pub from Finish use Finished, Resolved, Resolutions, CompletedGroup
 pub mod Group
 pub from Group use Polling, Visiting, Visited, GroupPrefix, state, Gathering, Gathered, Serving, ServedGroup
 pub mod Emit
-pub from Emit use Ticket, Queued, Issuing, Issued, Flushing, Flushed
+pub from Emit use Ticket, Queued, TicketOrder, Issuing, Issued, Flushing, Flushed
 pub mod Commit
 pub from Commit use Mirrored, Deciding, Decided

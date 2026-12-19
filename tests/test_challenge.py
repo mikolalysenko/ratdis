@@ -29,6 +29,8 @@ class Diagnostic(unittest.TestCase):
     def test_named_proof(self):
         self.assertTrue(self.match("`grind` found no proof", 4))
         self.assertTrue(self.match("the two types differ", 4))
+        self.assertTrue(self.match("as printed, the two types first differ where one has `size`", 4))
+        self.assertTrue(self.match("computed as far as they go, the two types are `A` and `B`", 4))
         self.assertTrue(proof_failure(self.root, "vote-save-io", "error: `vote-save-io` has goals"))
 
     def test_wrong_location_or_diagnostic(self):

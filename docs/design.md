@@ -1,11 +1,11 @@
 # Ratdis interface and fault model
 
-This is the contract to build against. [Proof and test obligations](properties.md) track evidence separately. The [runbook](operations.md) covers initialization, owner loss and recovery. The goal is a cache in front of an authoritative store. An application must tolerate a cold cache. The optional durable mode gives a stronger restart contract for the same four data commands.
+This is the contract to build against. [Proof and test obligations](properties.md) track evidence separately. The [runbook](operations.md) covers initialization, owner loss and recovery. The goal is a cache in front of an authoritative store. An application must tolerate a cold cache. The optional durable mode gives a stronger restart contract for the same single-key operations.
 
 ## Interface first
 
 ```text
-ratdis [--bind IP] [--port PORT] [--idle-seconds N]
+ratdis [--bind IP] [--port PORT] [--idle-seconds N] [--max-clients N]
        [--cluster BASE COUNT] [--advertise IP,IP,...]
        [--dir DIRECTORY [--init | --init-only | --check | --recover] [--compact-at-mib N]]
        [--quorum GROUP ENDPOINT0 ENDPOINT1 ENDPOINT2 [--standby]]
@@ -25,8 +25,18 @@ Accept arrays of 1–5 non-null bulk strings. Use canonical, unsigned decimal le
 | `PING` or `PING message` | `+PONG` or bulk echo | Wrong arity gives an error |
 | `GET key` | Bulk string | Missing or expired gives `$-1` in RESP2 and `_` in RESP3 |
 | `SET key value [EX seconds \| PX milliseconds]` | `+OK`, replacing the old value and TTL | Invalid TTL, syntax or capacity gives an error without mutation |
-| `DEL key` | `:1` when live | `:0` when absent or expired |
+| `GETDEL key` | Remove and return the old bulk string | Same null as GET when absent or expired |
+| `DEL key` or `UNLINK key` | `:1` when a live key was removed | `:0` when absent or expired |
+| `EXISTS key` | `:1` when live | `:0` when absent or expired |
+| `TYPE key` | `+string` | `+none` when absent or expired |
+| `STRLEN key` | Integer byte count | `:0` when absent or expired |
+| `TTL key` or `PTTL key` | Remaining seconds or milliseconds | `:-1` when persistent, `:-2` when absent or expired |
+| `EXPIRETIME key` or `PEXPIRETIME key` | Unix deadline in seconds or milliseconds | Same sentinels as TTL |
 | `CLUSTER SLOTS` | Static range and primary endpoint per shard | Disabled on a standalone server |
+
+The four time queries follow [Redis 8.12.2 rounding](https://github.com/redis/redis/blob/8.12.2/src/expire.c#L805-L844). Seconds round to the nearest second with ties up. A live key can have a TTL of zero. The P variants keep the exact milliseconds at the sampled logical time. Expiry observations use the same durable clock rule as GET.
+
+[GETDEL](https://redis.io/docs/latest/commands/getdel/) returns the pre-deletion bytes only after any required commit succeeds. A lost reply can still mean the deletion happened. DEL, EXISTS and [UNLINK](https://redis.io/docs/latest/commands/unlink/) accept one key here. Reclaiming a bounded string is synchronous. There is no background freeing thread.
 
 For example, sending `*2\r\n$3\r\nGET\r\n$1\r\nk\r\n` after setting `k` to the empty value returns `$0\r\n\r\n`. A miss returns `$-1\r\n` in the initial protocol.
 
@@ -34,7 +44,7 @@ For example, sending `*2\r\n$3\r\nGET\r\n$1\r\nk\r\n` after setting `k` to the e
 
 * Start each connection in RESP2. [HELLO](https://redis.io/docs/latest/commands/hello/) returns server metadata with the actual Ratdis version. `HELLO 3` selects a RESP3 map and native nulls, and `HELLO 2` restores arrays and null bulk strings. An optional `SETNAME name` follows the protocol number. A failed negotiation leaves the protocol unchanged. The selected mode takes effect inside the current pipeline.
 * Support `ECHO message`, `SELECT 0`, `CLIENT ID`, `CLIENT GETNAME`, `CLIENT SETNAME name` and [CLIENT SETINFO](https://redis.io/docs/latest/commands/client-setinfo/) for library name and version. Names use printable ASCII without spaces. Metadata and connection IDs are local to one process. Authentication is disabled.
-* [COMMAND](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT` and `COMMAND INFO` describe the supported top-level commands. The table declares one key for GET, SET and DEL. It omits optional flags and subcommand descriptions. `CLUSTER KEYSLOT key` computes the Redis slot.
+* [COMMAND](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT` and `COMMAND INFO` describe the supported top-level commands. The table declares one key for each data command. It advertises the supported arities and key flags for this subset. It omits optional flags and subcommand descriptions. `CLUSTER KEYSLOT key` computes the Redis slot.
 * [INFO](https://redis.io/docs/latest/commands/info/) accepts one optional section, including SERVER, PERSISTENCE, REPLICATION and CLUSTER. The version is Ratdis's version. WAL bytes reflect the last completed local sync. `CLUSTER INFO` reports the static assignment at the responding owner. `cluster_state:ok` means this owner has a valid map with all slots assigned. Probe each owner independently to determine reachability.
 * `QUIT` acknowledges and closes. A refused `MULTI` or `WATCH` also closes, discarding the rest of the stream. Use nontransactional pipelines. A client must not emulate atomic operations by retrying individual commands.
 

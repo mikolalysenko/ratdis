@@ -4,12 +4,30 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, Gave, request
-from RattleIntegers.Integer use pos
+from RattleIntegers.Integer use pos, ℤ
+from Rattle.ratdis.specs.Replay use Recoverable, ReadyWindow, residual, page
+from Rattle.ratdis.specs.Partition use valid
+from std.Bool use true
+from std.Logic use ◌⊎◌
 from Rattle.ratdis.specs.Transition use Run, Table, start, concat, empty, Image
 from native.List use get_or, length, take, drop, length-append, length-take, length-drop, take-length,
-    take-take, take-add, drop-take, drop-drop
+    take-take, take-add, drop-take, drop-drop, take-append_of_le
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use ◌≡◌, refl
+
+-- Tie witnesses for earlier reads to the same trace as the last buffer.
+abbrev pub Retains : List Exchange → List Exchange → Type 0
+Retains before after = (length before ≤ length after) × (take (length before) after ≡ before)
+
+pub extends_one : (before mid after : List Exchange) (call : Exchange) →
+    Retains before mid → mid ++ [ call ] ≡ after → Retains before after
+extends_one before mid after call kept step =
+    grind only (kept, step, length-append mid [ call ], take-append_of_le (length before) mid [ call ] kept.0)
+
+pub extends_many : (before mid after : List Exchange) →
+    Retains before mid → Retains mid after → Retains before after
+extends_many before mid after a b =
+    grind only (a, b, take-take (length before) (length mid) after)
 
 abbrev pub Read : (fd base at n : ℕ) → List Exchange → List Exchange → Type 0
 Read fd base at n = Appends (request "pread64" [ fd, n, base + at ] [])
@@ -68,3 +86,69 @@ piece fd base first at initial current next before after old got used lo prefix 
         let all = concat 16 (start initial 0) current next front (take used bytes)
             first_run (grind only (applied, offset, same)) in
         grind only (all, sliced disk at (length old) used lo fits))
+
+-- Completeness is conditional on working storage. The success theorem
+-- above still applies to a device that reports a short read or an error.
+abbrev pub Healthy : ℕ → ℕ → ℕ → List ℕ → List Exchange → Type 0
+Healthy fd base first disk log =
+    Consistent fd base first disk log
+    × ((at n : ℕ) (before after suffix : List Exchange) →
+        first ≤ length before → after ++ suffix ≡ log → (r : Read fd base at n before after) →
+        at + n ≤ length disk → r.call.result ≡ pos n)
+
+pub later : (fd base first next : ℕ) (disk : List ℕ) (log : List Exchange) →
+    first ≤ next → Healthy fd base first disk log → Healthy fd base next disk log
+later fd base first next disk log le good =
+    (λ at n before after tail start. good.0 at n before after tail (omega only (start, le)),
+     λ at n before after tail start. good.1 at n before after tail (omega only (start, le)))
+
+abbrev pub JournalImage : ℕ → ℕ → ℕ → Table → List ℕ → Type 0
+JournalImage count owner end initial disk =
+    (valid count ≡ true) × (owner < count) × (end ≤ length disk)
+    × Recoverable count owner 16 (start initial 0) (drop 16 (take end disk))
+
+-- A previous successful run consumed the exact prefix of this same disk.
+-- Keeping the arbitrary bytes after end out of the hypotheses models an
+-- uncommitted suffix, including a partial or corrupt record.
+remaining : (count owner at end : ℕ) (initial : Table) (current : Image) (disk : List ℕ) →
+    16 ≤ at → at ≤ end → JournalImage count owner end initial disk →
+    Run 16 (start initial 0) (drop 16 (take at disk)) current →
+    Recoverable count owner at current (drop at (take end disk))
+remaining count owner at end initial current disk lo hi image previous =
+    let bytes = drop 16 (take end disk) in
+    let offset = at - 16 in
+    let size : length bytes ≡ end - 16 =
+        omega only (length-drop 16 (take end disk), length-take end disk, image.2) in
+    let front : take offset bytes ≡ drop 16 (take at disk) =
+        grind only (hi, drop-take 16 end disk, drop-take 16 at disk, take-take offset (end - 16) (drop 16 disk)) in
+    let rest = residual count owner 16 (start initial 0) current bytes offset
+        (omega only (size, hi)) image.3 (grind only (front, previous)) in
+    grind only (lo, rest, drop-drop offset 16 (take end disk))
+
+-- Construct the precondition for this actual buffer. A successful
+-- syscall alone says nothing about the truth of the bytes it returned.
+pub readable : (fd base first count owner at end : ℕ) (initial : Table) (current : Image)
+    (before after : List Exchange) (old got disk : List ℕ) (answer : ℤ) →
+    16 ≤ at → 0 < length old → at + length old ≤ end →
+    (length old ≡ 65536) ⊎ (at + length old ≡ end) →
+    Loaded fd base first at initial current before →
+    (r : Read fd base at (length old) before after) → Gave r.call [ (old, got) ] answer →
+    JournalImage count owner end initial disk → Healthy fd base first disk after →
+    (answer ≡ pos (length old)) × ReadyWindow count owner at got current
+readable fd base first count owner at end initial current before after old got disk answer lo nonempty fits last prefix r gave image healthy =
+    let n = length old in
+    let ok = healthy.1 at n before after [] prefix.0 (append-nil after) r (omega only (fits, image.2)) in
+    let read = healthy.0 at n before after [] prefix.0 (append-nil after) r ok in
+    let bytes = drop at (take end disk) in
+    let size : length bytes ≡ end - at =
+        omega only (length-drop at (take end disk), length-take end disk, image.2) in
+    let complete : length (drop at (take (at + n) disk)) ≡ n =
+        omega only (read.0, length-drop at (take (at + n) disk), length-take (at + n) disk) in
+    let exact : got ≡ take n bytes = grind only (gave.1.0, read.1, complete, take-length got, fits,
+        drop-take at (at + n) disk, drop-take at end disk, take-take n (end - at) (drop at disk)) in
+    let stable = previous fd base first disk before r.call (grind only (healthy.0, r.is_next)) in
+    let applied = prefix.1 disk (omega only (fits, image.2)) stable in
+    let rest = remaining count owner at end initial current disk lo (omega only fits) image applied in
+    let ready = page count owner at current bytes n image.0 image.1 nonempty
+        (omega only (fits, size)) (grind only (fits, size, last)) rest in
+    (grind only (ok, gave.0), grind only (ready, exact))

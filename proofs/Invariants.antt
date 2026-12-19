@@ -3,6 +3,11 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
 from Rattle.ratdis.specs.Resume use EqualPrefix
+from Rattle.ratdis.specs.Replay use CanRead
+from Rattle.ratdis.specs.Read use Retains
+from Rattle.ratdis.specs.Emit use TicketOrder
+from Rattle.ratdis.specs.Finish use Resolutions
+from Rattle.ratdis.crate.given use net-settle-given
 from Rattle.ratdis.crate.given use
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, cache-locate-given, cluster-key_slot-given, command-positive-given,
     delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-number-given, resp-parse-given
@@ -10,7 +15,10 @@ from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.types use cache-Entry
 from native.Bits use test_bit
+from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
+from Rattle.ratdis.crate.given use filter-refresh-given
+from Rattle.ratdis.specs.Filter use Tracked
 from Rattle.ratdis.specs use Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, xmodem, fnv, crc_state
 from Prim.Native.Nat use ◌^◌, ◌/◌
 from std.List use ◌++◌
@@ -104,6 +112,15 @@ cache-impl-Cache-new = record {
   loop-i-measure = λ now. 4096 - now.i;
 }
 
+abbrev pub filter-refresh {𝓁} : filter-refresh-given {𝓁, _}
+filter-refresh = record {
+  loop-i = λ cur. (cur.i ≤ length cur.cells.now) × (length cur.cells.now ≤ 16)
+    × ((cur.now < cur.next) ⊎ (cur.now ≡ 18446744073709551615))
+    × ((j : ℕ) (e : cache-Entry) → get_elem? cur.cells.now j ≡ Some e →
+        Tracked (get_elem? cur.tags.old j) e (cond (ltb j cur.i) cur.next 0));
+  loop-i-measure = λ cur. length cur.cells - cur.i;
+}
+
 abbrev pub cache-locate {𝓁} : cache-locate-given {𝓁, _}
 cache-locate = record {
   loop-i = λ now. (now.i ≤ length now.key.now) × (now.h ≡ fnv now.key.now now.i);
@@ -151,7 +168,9 @@ journal-intact = record {
     × Verified now.count now.owner now.at (start now.args.cache.old.buckets now.args.floor.old)
         (take now.pos now.bytes.now) (start now.cache.old.buckets now.floor.old)
     × (length now.cache.old.buckets ≡ length now.args.cache.old.buckets)
-    × (Sound now.args.cache.old.buckets → Sound now.cache.old.buckets);
+    × (Sound now.args.cache.old.buckets → Sound now.cache.old.buckets)
+    × CanAppend now.count now.owner now.at (start now.args.cache.old.buckets now.args.floor.old)
+        now.bytes.now now.pos (start now.cache.old.buckets now.floor.old);
   loop-pos-measure = λ now. length now.bytes - now.pos;
 }
 
@@ -160,7 +179,10 @@ journal-window = record {
   loop-x = λ now.
     (now.pos ≤ length now.bytes.now)
     × Run now.at (start now.args.cache.old.buckets now.args.floor.old)
-        (take now.pos now.bytes.now) (start now.cache.old.buckets now.floor.old);
+        (take now.pos now.bytes.now) (start now.cache.old.buckets now.floor.old)
+    × CanRead now.count now.owner now.at now.bytes.now
+        (start now.args.cache.old.buckets now.args.floor.old)
+        now.pos (start now.cache.old.buckets now.floor.old);
   loop-x-measure = λ now. length now.bytes - now.pos;
 }
 
@@ -171,7 +193,8 @@ journal-replay-io = record {
     × Loaded now.fd now.base (length now.io.old) now.at now.args.cache.old.buckets
         (start now.cache.old.buckets now.floor) now.io.now
     × (now.at < now.end → 16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at)
-    × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900);
+    × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900)
+    × Retains now.io.old now.io.now;
 }
 
 abbrev pub journal-replay {𝓁} : journal-replay-given {𝓁, _}
@@ -233,10 +256,20 @@ net-merge = record {
   loop-j-measure = λ now. now.m - now.j;
 }
 
+abbrev pub net-settle {𝓁} : net-settle-given {𝓁, _}
+net-settle = record {
+  loop-i = λ now. (now.i ≤ now.n)
+    × Resolutions now.now now.topology.now.slots now.events.now now.positions.now now.results.now
+        now.args.peers.old now.args.actions.old now.i now.peers.old now.actions.old;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
 abbrev pub net-queue {𝓁} : net-queue-given {𝓁, _}
 net-queue = record {
   loop-i = λ now. (now.count ≤ now.i) × (now.i ≤ now.n)
-    × Queued now.peers.now now.slots.now now.events.now now.actions.now now.i (take now.count now.replies.old);
+    × Queued now.peers.now now.slots.now now.events.now now.actions.now now.i (take now.count now.replies.old)
+    × TicketOrder now.peers.now now.slots.now now.events.now now.actions.now now.i
+        (take now.count now.replies.old) (take now.i now.positions.old);
   loop-i-measure = λ now. now.n - now.i;
 }
 
@@ -300,7 +333,7 @@ frontier-copy = record {
 abbrev pub frontier-copy-io {𝓁} : frontier-copy-io-given {𝓁, _}
 frontier-copy-io = record {
   loop-at = λ now. (now.at ≤ now.total) × (length now.input.old ≡ 65536) × (length now.check.old ≡ 65536)
-    × Copied now.src now.dst now.io.old now.at now.io.now
+    × Copied now.src now.dst now.base now.io.old now.at now.io.now
     × (now.at < now.total → 65536 * (length now.io.now - length now.io.old) ≤ 3 * now.at)
     × (65536 * (length now.io.now - length now.io.old) ≤ 3 * (now.at + 65535));
 }

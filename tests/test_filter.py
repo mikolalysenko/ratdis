@@ -1,6 +1,7 @@
 """Colliding controls, deleted positions and row movement under compaction."""
 from pathlib import Path
 import random
+import time
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -12,18 +13,18 @@ def tag(key):
     h = 14695981039346656037
     for byte in key:
         h = ((h ^ byte) * 1099511628211) & ((1 << 64) - 1)
-    return (h >> 16) & 255
+    return max(1, ((h ^ (h >> 32)) >> 16) & 255)
 
 
 class LookupFilter(unittest.TestCase):
     def test_all_sixteen_candidates_require_exact_keys(self):
-        # Enumerating 4-byte little-endian integers in bucket 0 gives this
-        # first group of 17 equal 8-bit tags. Keep discovery out of CI.
-        numbers = [498151, 1054737, 1060926, 1276845, 1886795, 2389935, 4119013,
-                   4539179, 4963100, 6194352, 6565447, 6578042, 7838408, 8616086,
-                   8658220, 8757704, 9829810]
+        # These keys all map to bucket zero. The two raw tags 0 and 1
+        # share the normalized tag 1, so every lane needs full equality.
+        numbers = [645169, 1025883, 1243090, 2029044, 2497963, 2610645, 3008408,
+                   3768226, 4660106, 5244390, 5935051, 6081477, 6627228, 7678855,
+                   7717268, 8384922, 8386453]
         keys = [n.to_bytes(4, "little") for n in numbers]
-        self.assertEqual({(bucket(k), tag(k)) for k in keys}, {(0, 98)})
+        self.assertEqual({(bucket(k), tag(k)) for k in keys}, {(0, 1)})
         with server() as (port, _), Client(port) as c:
             self.assertEqual(c.pipeline([("SET", k, k) for k in keys[:16]]), [b"OK"] * 16)
             self.assertIsInstance(c.command("SET", keys[16], b"wrong"), Error)
@@ -36,10 +37,11 @@ class LookupFilter(unittest.TestCase):
 
     def test_control_movement_and_replay(self):
         keys = colliders(16)
-        # Zero is also the control for cleared cells and finite deadlines.
-        zero = (227617).to_bytes(4, "little")
-        self.assertEqual((bucket(zero), tag(zero)), (0, 0))
-        keys[-1] = zero
+        # A fingerprint derived from a zero byte remains visible after
+        # controls shift, even when every earlier vacancy is reused.
+        key = (1243090).to_bytes(4, "little")
+        self.assertEqual((bucket(key), tag(key)), (0, 1))
+        keys[-1] = key
         holes = [0, 4, 10, 14]
         expected = [None if i in holes else k for i, k in enumerate(keys)]
         with TemporaryDirectory() as directory:
@@ -61,6 +63,35 @@ class LookupFilter(unittest.TestCase):
                             expected[i] = keys[i]
                         self.assertEqual(c.command("SET", keys[6], keys[6]), b"OK")
                         self.assertEqual(c.pipeline([("GET", k) for k in keys]), expected)
+
+    def test_lease_refresh_preserves_expired_identity_and_other_lanes(self):
+        # Change a minimum, invalidate it, then expose another minimum in
+        # a full row. A new key can reuse any hole. An expired key must
+        # reuse its own position even when a later lane is also vacant.
+        keys = colliders(18)
+        with TemporaryDirectory() as directory:
+            args = ["--dir", directory]
+            with server(*args, "--init") as (port, _), Client(port) as c:
+                fill = [("SET", k, k, "EX", 600) for k in keys[:16]]
+                self.assertEqual(c.pipeline(fill), [b"OK"] * 16)
+                self.assertIsInstance(c.command("SET", keys[16], b"full"), Error)
+                self.assertEqual(c.pipeline([("SET", keys[i], keys[i], "PX", 10)
+                                             for i in (2, 5, 12)]), [b"OK"] * 3)
+                self.assertEqual(c.command("SET", keys[5], b"renewed", "EX", 600), b"OK")
+                time.sleep(.035)
+                self.assertEqual(c.pipeline([("GET", keys[5]), ("GET", keys[2]), ("GET", keys[12])]),
+                                 [b"renewed", None, None])
+                self.assertEqual(c.pipeline([("SET", keys[2], b"again", "EX", 600),
+                                             ("SET", keys[16], b"fresh")]), [b"OK"] * 2)
+                self.assertIsInstance(c.command("SET", keys[17], b"full"), Error)
+                self.assertEqual(c.command("SET", keys[15], b"last", "PX", 10), b"OK")
+                time.sleep(.035)
+                self.assertEqual(c.command("SET", keys[17], b"last"), b"OK")
+            expected = list(keys)
+            expected[2], expected[5], expected[12], expected[15] = b"again", b"renewed", None, None
+            expected[16:] = [b"fresh", b"last"]
+            with server(*args) as (port, _), Client(port) as c:
+                self.assertEqual(c.pipeline([("GET", k) for k in keys]), expected)
 
     def test_churn_in_one_bucket_survives_repeated_restarts(self):
         rng = random.Random(20261219)

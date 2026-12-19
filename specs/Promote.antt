@@ -1,0 +1,132 @@
+-- The only body-free installation request is the one immediately
+-- following an explicit offer from the source of this exact parent.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use consensus-Position, replication-Identity, replication-Message, promote-Ticket
+from Rattle.ratdis.specs.Transfer use Push, Pushed
+from Rattle.ratdis.specs.Confirm use Waiting, Confirmed
+from Rattle.ratdis.specs.Wire use packet
+from Rattle.ratdis.specs.Vote use receipt, Replied
+from Rattle.ratdis.specs.Release use Write, Marking, Marked
+from Rattle.ratdis.specs.Rename use Replacing, Replaced
+from Rattle.ratdis.specs.Copy use Doing, Copied, prefix
+from Rattle.ratdis.specs.Read use Consistent
+from Rattle.ratdis.specs.Transition use Run, Image
+from RattleIntegers.Integer use pos
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use Some
+from native.List use length, take, drop, length-take
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, subst
+from std.Logic use ◌⊎◌
+
+abbrev pub invitation : ℕ → consensus-Position → replication-Message
+invitation term parent = record {
+    op = 6; promise = term; point = parent; size = 10; checksum = 0
+}
+
+abbrev pub promotion : ℕ → consensus-Position → replication-Message
+promotion term parent = record {
+    op = 10; promise = term; point = parent; size = 0; checksum = 0
+}
+
+abbrev pub Eligible : replication-Identity → promote-Ticket → consensus-Position → Type 0
+Eligible id ticket next =
+    (id.member ≡ ticket.member) × (next.generation ≡ 0) × (next.bytes ≡ ticket.parent.bytes)
+    × (ticket.offer ≡ invitation next.term ticket.parent)
+    × (ticket.parent.term < next.term) × (16 < next.bytes) × (next.bytes ≤ 1073741824)
+
+abbrev pub Promoting : ℕ → replication-Identity → promote-Ticket → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Promoting socket id ticket next before log =
+    let bytes = packet id (promotion next.term ticket.parent) in
+    Eligible id ticket next × (Push socket bytes before log ⊎
+        ((sent : List Exchange) × Pushed socket bytes before sent true × Waiting (Some socket) sent log))
+
+abbrev pub Promoted : ℕ → replication-Identity → promote-Ticket → consensus-Position →
+    List Exchange → List Exchange → Bool → Type 0
+Promoted socket id ticket next before log ok =
+    let bytes = packet id (promotion next.term ticket.parent) in
+    ((before ≡ log) × (ok ≡ false)) ⊎
+    (Eligible id ticket next × ((Pushed socket bytes before log false × (ok ≡ false)) ⊎
+        ((sent : List Exchange) × Pushed socket bytes before sent true
+            × Confirmed (Some socket) true id next sent log ok)))
+
+abbrev pub replica_stage : List ℕ
+replica_stage = [ 114, 97, 116, 100, 105, 115, 46, 114, 101, 112, 108, 105, 99, 97, 46, 110, 101, 120, 116, 0 ]
+
+abbrev pub replica_name : List ℕ
+replica_name = [ 114, 97, 116, 100, 105, 115, 46, 114, 101, 112, 108, 105, 99, 97, 0 ]
+
+abbrev pub snapshot : replication-Identity → consensus-Position → List ℕ
+snapshot id next = packet id record {
+    op = 9; promise = next.term; point = next; size = 0; checksum = 0
+}
+
+abbrev pub Cloning : ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Cloning dir src dst id next before log =
+    Write dst (snapshot id next) before log ⊎
+    ((head : List Exchange) × (w : Write dst (snapshot id next) before head)
+        × (w.call.result ≡ pos 60)
+        × (Doing src dst 60 next.bytes log ⊎
+            ((ready : List Exchange) × Copied src dst 60 head next.bytes ready
+                × (Marking dst next.bytes ready log ⊎
+                    ((stamped : List Exchange) × Marked dst next.bytes ready stamped true
+                        × Replacing dir dst replica_stage replica_name stamped log)))))
+
+abbrev pub Cloned : ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Cloned dir src dst id next before after =
+    (head ready stamped : List Exchange) × (w : Write dst (snapshot id next) before head)
+    × (w.call.result ≡ pos 60) × Copied src dst 60 head next.bytes ready
+    × Marked dst next.bytes ready stamped true × Replaced dir dst replica_stage replica_name stamped after true
+
+abbrev pub Adopting : ℕ → ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → Type 0
+Adopting peer dir src dst id next before log =
+    Cloning dir src dst id next before log ⊎
+    ((ready : List Exchange) × Cloned dir src dst id next before ready
+        × Push peer (receipt id next.term next) ready log)
+
+abbrev pub Adopted : ℕ → ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
+    List Exchange → List Exchange → ℕ → Type 0
+Adopted peer dir src dst id next before after status =
+    (status ≡ 2) ⊎ ((ready : List Exchange) × Cloned dir src dst id next before ready
+        × Replied peer (receipt id next.term next) ready after status)
+
+-- Retain exact bytes when replacing the name of an intermediate header
+-- in the syscall trace with its protocol definition.
+pub transmitted : (socket : ℕ) (id : replication-Identity) (ticket : promote-Ticket)
+    (next : consensus-Position) (msg : replication-Message) (before after : List Exchange)
+    (actual expected : Bool) → msg ≡ promotion next.term ticket.parent → actual ≡ expected →
+    Pushed socket (packet id msg) before after actual →
+    Pushed socket (packet id (promotion next.term ticket.parent)) before after expected
+transmitted socket id ticket next msg before after actual expected same status sent =
+    let exact = subst (λ m. Pushed socket (packet id m) before after actual) same sent in
+    subst (λ ok. Pushed socket (packet id (promotion next.term ticket.parent)) before after ok)
+        status exact
+
+pub written : (dst : ℕ) (id : replication-Identity) (next : consensus-Position)
+    (bytes : List ℕ) (before after : List Exchange) → bytes ≡ snapshot id next →
+    (w : Write dst bytes before after) → w.call.result ≡ pos 60 →
+    (h : Write dst (snapshot id next) before after) × (h.call.result ≡ pos 60)
+written dst id next bytes before after same w ok =
+    subst (λ tag. (h : Write dst tag before after) × (h.call.result ≡ pos 60)) same (w, ok)
+
+-- A newly stamped WAL replays to the old table and clock under the same
+-- consistency premise as startup. The supplied lists exclude both headers.
+pub inherited : (dir src dst : ℕ) (id : replication-Identity) (next : consensus-Position)
+    (before after : List Exchange) (old fresh : List ℕ) (initial accepted : Image) →
+    (published : Cloned dir src dst id next before after) → next.bytes ≤ length old →
+    Consistent src 60 (length published.0) old published.1 →
+    Consistent dst 60 (length published.0) fresh published.1 →
+    Run 16 initial (drop 16 (take next.bytes old)) accepted →
+    (next.bytes ≤ length fresh) × (take next.bytes old ≡ take next.bytes fresh)
+    × Run 16 initial (drop 16 (take next.bytes fresh)) accepted
+inherited dir src dst id next before after old fresh initial accepted published size left right prior =
+    let pages = published.5 in
+    let same = prefix src dst 60 published.0 next.bytes published.1 pages.count
+        old fresh pages.steps left right in
+    (grind only (size, same.1, length-take next.bytes old, length-take next.bytes fresh),
+        same.1, subst (λ bytes. Run 16 initial (drop 16 bytes) accepted) same.1 prior)

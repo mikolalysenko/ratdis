@@ -1,0 +1,77 @@
+-- A valid APPEND must keep every intermediate table sound. Requiring
+-- only a valid final table would permit an invalid prefix followed by a
+-- delete that conceals the error.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.ratdis.specs.Codec use passes, extract, Valid, stream, enough, exact_width, roundtrip
+from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
+from Rattle.ratdis.specs.Replica use Assigned, Protects, Checks
+from Rattle.ratdis.specs.Transition use Image, apply, Accepted, Enabled
+from Rattle.ratdis.specs.Store use Sound
+from RattleGenerated.Prelude use ⊤
+from native.List use length, drop, drop_left, length-drop, drop-drop
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+
+abbrev pub Preserved : Image → List Mutation → Type 0
+Preserved _ [] = ⊤
+Preserved before (r ∷ rs) =
+    let after = apply before r in
+    Sound after.table × Preserved after rs
+
+-- The premise describes independently encoded mutations. No decoder
+-- result or decision made by the voter is part of the premise.
+abbrev pub Appendable : ℕ → ℕ → ℕ → Image → List ℕ → Type 0
+Appendable count owner at before bytes =
+    (rs : List Mutation) × Valid at rs × Accepted before rs × Checks count owner before rs
+    × Preserved before rs × (bytes ≡ stream at rs)
+
+abbrev pub Next : ℕ → ℕ → ℕ → Image → List ℕ → Type 0
+Next count owner at before bytes =
+    let r = extract bytes in
+    let after = apply before r in
+    (passes at bytes ≡ true) × Assigned count owner r.cell r.key × Enabled before r
+    × Protects before r.cell r.key × Sound after.table
+    × Appendable count owner (at + width r) after (drop (width r) bytes)
+
+head : (count owner at : ℕ) (before : Image) (rs : List Mutation) →
+    Valid at rs → Accepted before rs → Checks count owner before rs → Preserved before rs →
+    0 < length (stream at rs) → Next count owner at before (stream at rs)
+head _ _ _ _ [] _ _ _ _ inside = absurd (omega only inside)
+head count owner at before (r ∷ rs) legal possible checks sound inside =
+    let tail = stream (at + width r) rs in
+    let same = (roundtrip at r tail legal.0).3 in
+    let next : Appendable count owner (at + width r) (apply before r) tail =
+        (rs, legal.1, possible.1, checks.2, sound.1, refl) in
+    (enough at r tail legal.0, grind only (same, checks.0), grind only (same, possible.0),
+        grind only (same, checks.1), grind only (same, sound.0),
+        grind only (same, next, exact_width at r, drop_left (encoded at r) tail))
+
+read : (count owner at : ℕ) (before : Image) (bytes : List ℕ) →
+    Appendable count owner at before bytes → 0 < length bytes → Next count owner at before bytes
+read count owner at before bytes ready inside =
+    let next = head count owner at before ready.0 ready.1 ready.2 ready.3 ready.4
+        (grind only (inside, ready.5)) in
+    grind only (ready.5, next)
+
+abbrev pub CanAppend : ℕ → ℕ → ℕ → Image → List ℕ → ℕ → Image → Type 0
+CanAppend count owner at initial bytes pos current =
+    Appendable count owner at initial bytes → pos < length bytes →
+    Next count owner (at + pos) current (drop pos bytes)
+
+pub first : (count owner at : ℕ) (initial : Image) (bytes : List ℕ) →
+    CanAppend count owner at initial bytes 0 initial
+first count owner at initial bytes ready inside =
+    grind only (read count owner at initial bytes ready inside)
+
+pub advance : (count owner at : ℕ) (initial : Image) (bytes : List ℕ) (pos : ℕ) (current : Image) →
+    CanAppend count owner at initial bytes pos current → pos < length bytes →
+    let r = extract (drop pos bytes) in
+    CanAppend count owner at initial bytes (pos + width r) (apply current r)
+advance count owner at initial bytes pos current seen more ready inside =
+    let next = seen ready more in
+    let r = extract (drop pos bytes) in
+    let tail = drop (width r) (drop pos bytes) in
+    let step = read count owner (at + pos + width r) (apply current r) tail next.5
+        (omega only (inside, length-drop (width r) (drop pos bytes), length-drop pos bytes)) in
+    grind only (step, drop-drop (width r) pos bytes)

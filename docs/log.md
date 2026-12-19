@@ -357,3 +357,11 @@ Moved the local or replicated release decision into an IO contract on the journa
 * [Balanced throughput](performance.md) reached 11.77 million commands per second across two cores. This exercise routed requests directly. A popular hash tag can still concentrate demand on one owner.
 
 The rehearsal predates the election, confirmation, storage trace and startup proofs. Check the revision in the attestation when comparing a candidate with this baseline.
+
+## 2026-12-19 · Trace the send path and reboot the guest
+
+[Run 50502926846](https://github.com/mikolalysenko/ratdis/actions/runs/50502926846) checked the optimized executable at [50e1908](https://github.com/mikolalysenko/ratdis/tree/50e1908), SHA-256 `a94fc3c50399a6a64369ce578535570fc369c5f8997380d43e64ae958c345663`. Its Redis integration tests, short failure histories, slot coverage and shard measurements passed. This is the first shared build with both the wider connection table and the wider slot map. The group proof follows a poll and the individual reads through staging and release. Slow clients share one immutable discovery response per owner and track separate send offsets.
+
+Booted that binary on ext4 with a Linux 6.12.113 guest and a writeback block device in QEMU. After the first acknowledged key, both a device write error and a failed flush withheld the entire dependent pipeline. Fresh kernels recovered the first key alone. After a successful reply both keys survived. Five distinct persistence images from the success case recovered the old, old, old, old and new states in that order. The [device log](evidence/50e1908-ext4.log) records the image and server digests. These are results for a specific [drive model](../tests/disk/README.md), including sector-atomic writes and honest barriers.
+
+A gap remained between the proof of an exact replay **on success** and the claim that a valid disk can actually be read. Added separate obligations for a failed marker read, signature check, read window and stream replay. The input must come from a legal, correctly routed encoding and an enabled sequence of physical transitions. Stable reads supply exact requested slices. A suffix after the published offset is unrestricted. Added adversarial checks for refusing a valid empty log, a full page and the upper shard-count boundary.

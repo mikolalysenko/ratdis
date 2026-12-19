@@ -1,0 +1,67 @@
+-- Apply compact syscall results only after publication has succeeded.
+-- A cursor counts private bytes first, then the immutable slot map.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use net-Peer
+from Rattle.ratdis.specs.Pipeline use queue
+from Rattle.ratdis.specs.Group use Peers, State, ServedGroup, Log
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Pipeline use Settled
+from RattleIntegers.Integer use pos, negsuc, ℤ
+from RattleGenerated.Prelude use Some, None
+from native.List use get_elem?, get_or, set, length
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌, ◌≢◌
+
+abbrev pub Finished : ℕ → List ℕ → ℤ → net-Peer → net-Peer → ℕ → Type 0
+Finished now slots n p q action =
+    let pending = queue p.output slots p.shared in
+    let total = length pending in
+    let same = (q.output ≡ p.output) × (q.shared ≡ p.shared) in
+    (q.fd ≡ p.fd) × (q.used ≡ p.used) × (q.input ≡ p.input) × (q.session ≡ p.session)
+    × (q.closing ≡ p.closing) × (q.interest ≡ p.interest)
+    × ((k : ℕ) → n ≡ pos k → 0 < k → p.sent + k < total →
+        (action ≡ 4) × (q.sent ≡ p.sent + k) × same × (q.active ≡ now))
+    × (p.sent < total → ((n ≡ negsuc 3) ⊎ (n ≡ negsuc 10)) →
+        (action ≡ 4) × (q.sent ≡ p.sent) × same)
+    × ((k : ℕ) → n ≡ pos k → 0 < k → p.sent + k ≡ total →
+        (q.sent ≡ 0) × (length q.output ≡ 0) × (q.shared ≡ false)
+        × (action ≡ cond p.closing 0 (cond (leb 65536 total && ltb 0 p.used) 4 1)))
+    × (p.sent < total → n ≡ pos 0 → action ≡ 0)
+    × ((k : ℕ) → p.sent < total → n ≡ negsuc k → k ≢ 3 → k ≢ 10 → action ≡ 0)
+    × ((k : ℕ) → p.sent < total → n ≡ pos k → total < p.sent + k → action ≡ 0)
+
+-- A non-send is a no-op. An impossible slot, missing peer or invalid
+-- token can only close the session. A real result belongs to that slot.
+abbrev pub Resolved : ℕ → List ℕ → List ℤ → ℕ → ℕ → ℕ → Peers → Peers → ℕ → Type 0
+Resolved now slots results token action slot ps qs mask =
+    ((action ≢ 2) × (qs ≡ ps) × (mask ≡ action))
+    ⊎ ((action ≡ 2) × (qs ≡ ps) × (mask ≡ 0)
+        × ((64 ≤ slot) ⊎ (length ps ≤ token) ⊎ (get_elem? ps token ≡ Some None)))
+    ⊎ ((p : net-Peer) × (q : net-Peer) × (action ≡ 2) × (slot < 64)
+        × (get_elem? ps token ≡ Some (Some p)) × (qs ≡ set ps token (Some q))
+        × Finished now slots (get_or results slot (pos 0)) p q mask)
+
+-- A step can only update this event's mask and the peer named by the
+-- event. Prefixes use the very same result vector and positions array.
+abbrev pub Resolutions : ℕ → List ℕ → List ℕ → List ℕ → List ℤ →
+    Peers → List ℕ → ℕ → Peers → List ℕ → Type 0
+Resolutions _ _ _ _ _ ps actions zero qs masks = (qs ≡ ps) × (masks ≡ actions)
+Resolutions now slots events positions results ps actions (suc i) qs masks =
+    (mid : Peers) × (prior : List ℕ) × (mask : ℕ)
+    × Resolutions now slots events positions results ps actions i mid prior
+    × Resolved now slots results (get_or events i 0) (get_or prior i 0) (get_or positions i 0) mid qs mask
+    × (masks ≡ set prior i mask)
+
+abbrev pub CompletedGroup : ℕ → ℕ → State → List ℕ → ℕ → List ℕ → command-Store →
+    Peers → List ℕ → List ℤ → Log → Bool → Type 0
+CompletedGroup ep now initial events n masks final peers positions results after ok =
+    (prepared : Peers) × (actions : List ℕ)
+    × ServedGroup ep now initial events n actions final prepared positions results after ok
+    × elim ok [
+        false ↦ (peers ≡ prepared) × (masks ≡ actions)
+      | true ↦ Settled final.journal
+          × Resolutions now final.topology.slots events positions results prepared actions n peers masks
+    ]

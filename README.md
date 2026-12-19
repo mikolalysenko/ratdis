@@ -33,7 +33,13 @@ redis-cli -2 -p 6380 DEL greeting
 
 Connections start in RESP2. Use `HELLO 3` or `redis-cli -3` to negotiate RESP3. Nontransactional pipelines are supported. A rejected `MULTI` or `WATCH` closes the connection before any queued writes can run.
 
-The data interface is `PING [message]`, `GET key`, `SET key value [EX seconds | PX milliseconds]`, and single-key `DEL key`. A plain SET replaces the old TTL. Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame and 128 clients per owner by default. Set `--max-clients` from 1 to 16,384 within the [file and memory budget](docs/operations.md#connection-capacity). A full 16-way bucket returns `-OOM` without evicting any live key. That can happen before the 65,536-position table is full. See the [protocol and error contract](docs/design.md).
+Use `PING [message]` for readiness. All data commands operate on one key.
+
+* Read with `GET`, `EXISTS`, `TYPE` or `STRLEN`. Query remaining time with `TTL` or `PTTL` and the absolute deadline with `EXPIRETIME` or `PEXPIRETIME`.
+* Write with `SET key value [EX seconds | PX milliseconds]`. A plain SET replaces the old TTL.
+* Remove with `DEL` or `UNLINK`. Use `GETDEL` to remove the string and return its previous value in one operation.
+
+Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame and 128 clients per owner by default. Set `--max-clients` from 1 to 16,384 within the [file and memory budget](docs/operations.md#connection-capacity). A full 16-way bucket returns `-OOM` without evicting any live key. That can happen before the 65,536-position table is full. See the [protocol and error contract](docs/design.md).
 
 ## Durability and scale
 
@@ -58,6 +64,8 @@ redis-cli -2 -c -p 7000 GET foo
 ```
 
 [Client checks](tests/clients/) cover redis-py, node-redis, ioredis and go-redis. Clients use `CLUSTER SLOTS` and `MOVED`. Use any count from 2 through 16,384 on consecutive ports. The limit gives one owner per Redis slot. [Choose a size](docs/operations.md#choosing-a-map) with client connection and discovery costs in mind. Ranges differ by at most one slot. A failed shard leaves its own slots unavailable. Use `--bind` and the same ordered `--advertise` list on each owner for multiple hosts. To expand a stopped deployment with local journals, use the [offline split procedure](docs/operations.md#splitting-a-durable-owner).
+
+The [user service guide](deploy/README.md) covers a durable loopback owner, readiness, monitoring and a reversible upgrade. The release archive includes the unit and a standard-library Python probe.
 
 For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
 

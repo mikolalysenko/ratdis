@@ -21,8 +21,10 @@ dir="$work/payload"
 mkdir -p "$dir/notices" "$dir/docs"
 install -m 755 bazel-bin/ratdis "$dir/"
 install -m 644 VERSION "$dir/"
-install -m 644 docs/{build,design,operations,properties,replication,storage}.md "$dir/docs/"
-if test -d deploy; then cp -R deploy "$dir/"; fi
+install -m 644 docs/{build,design,operations,properties,replication,storage,quorum-proof,scaling,performance,lookup,fast-paths,release-plan}.md "$dir/docs/"
+mkdir "$dir/deploy"
+install -m 644 deploy/{README.md,ratdis.service} "$dir/deploy/"
+install -m 755 deploy/probe.py "$dir/deploy/"
 
 # The archive contains ratdis, not a Rattle or AnTT toolchain. Preserve the
 # upstream notices and paths from the pinned source using the same inclusion

@@ -10,6 +10,14 @@ on:
         description: Run capacity tests and 4096 additional process and network failure rounds
         type: boolean
         default: false
+      disk:
+        description: Test ext4 write errors, flush errors and power loss on the packaged binary
+        type: boolean
+        default: false
+      measure_server:
+        description: Rebuild the pinned 5c3a836 baseline and compare checked throughput, latency, slot costs and restart
+        type: boolean
+        default: false
       measure_shards:
         description: Measure balanced and skewed two- and three-owner placements with reply and capacity checks
         type: boolean
@@ -75,6 +83,21 @@ jobs:
             ratdis/ratdis-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7
+      - name: Boot the checked package on ext4 and cut its power
+        if: inputs.disk || inputs.soak || inputs.source_run != ''
+        working-directory: ratdis
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          tests/disk/guest.sh ratdis-linux-x86_64.tar.gz | tee "$RUNNER_TEMP/disk.log"
+      - name: Save device and recovery results
+        if: always() && (inputs.disk || inputs.soak || inputs.source_run != '')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disk-history
+          path: ${{ runner.temp }}/disk.log
+          if-no-files-found: warn
+          retention-days: 14
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: redis
         if: inputs.source_run == ''
@@ -109,6 +132,30 @@ jobs:
         run: |
           python3 -B bench/scale.py bazel-bin/ratdis --trials 6 --traffic both --capacity
           python3 -B bench/scale.py bazel-bin/ratdis --trials 3 --owners 3 --share-clients --traffic both --capacity
+      - name: Check out the pre-optimization baseline
+        if: inputs.measure_server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 5c3a836e2fdd71cedb1a3d05177516697a03a494
+          path: baseline
+          persist-credentials: false
+      - name: Verify the baseline with the same toolchain
+        if: inputs.measure_server
+        working-directory: baseline
+        run: bazel build --jobs=2 --disk_cache="$RUNNER_TEMP/rattle-cache" //:ratdis
+      - name: Compare on the same CPUs and check every reply
+        if: inputs.measure_server
+        working-directory: ratdis
+        run: |
+          python3 -B bench/suite.py bazel-bin/ratdis ../baseline/bazel-bin/ratdis ../redis/src/redis-server "$RUNNER_TEMP/paired"
+      - name: Save raw paired trials
+        if: inputs.measure_server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-trials
+          path: ${{ runner.temp }}/paired/
+          if-no-files-found: error
+          retention-days: 14
       - name: Check that deliberately broken contracts are rejected
         working-directory: ratdis
         run: RATDIS_BAZEL_CACHE="$RUNNER_TEMP/rattle-cache" python3 tests/challenge.py --focused

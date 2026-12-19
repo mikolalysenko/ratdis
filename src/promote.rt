@@ -1,0 +1,119 @@
+#![dialect(Rattle)]
+// A FETCH reply can invite the selected source to install a local copy.
+// Both sides require this precise, single-use offer, promise and parent.
+use crate::consensus::Position;
+use crate::journal;
+use crate::vote;
+use crate::replication::{self as rpc, Identity, Message};
+
+#[total]
+pub fn offered(reply: Message, parent: Position, term: u64) -> bool
+    ensures exact {
+        (result ≡ true → (reply ≡ specs.invitation term parent) × (parent.term < term)
+            × (16 < parent.bytes) × (parent.bytes ≤ 1073741824))
+        × (reply ≡ specs.invitation term parent → parent.term < term →
+            16 < parent.bytes → parent.bytes ≤ 1073741824 → result ≡ true)
+    }
+{
+    reply.op == rpc::OK && reply.promise == term && rpc::same(reply.point, parent)
+        && reply.size == rpc::PROMOTE as usize && reply.checksum == 0
+        && parent.term < term && parent.bytes > journal::HEADER && parent.bytes <= journal::LIMIT
+}
+
+#[total]
+pub fn accept(prior: Option<Message>, request: Message, promise: u64, parent: Position) -> Option<Position>
+    ensures exact {
+        elim result [
+            Some next ↦ (prior ≡ Some (specs.invitation promise parent))
+                × (request ≡ specs.promotion promise parent)
+                × (parent.term < promise) × (16 < parent.bytes) × (parent.bytes ≤ 1073741824)
+                × (next.term ≡ promise) × (next.generation ≡ 0) × (next.bytes ≡ parent.bytes)
+          | None ↦ prior ≡ Some (specs.invitation promise parent) →
+                request ≡ specs.promotion promise parent → parent.term < promise →
+                16 < parent.bytes → parent.bytes ≤ 1073741824 → ⊥
+        ]
+    }
+{
+    let reply = prior?;
+    if !offered(reply, parent, promise) || request.op != rpc::PROMOTE ||
+        request.promise != promise || !rpc::same(request.point, parent) ||
+        request.size != 0 || request.checksum != 0 {
+        return None;
+    }
+    Some(Position { term: promise, generation: 0, bytes: parent.bytes })
+}
+
+#[derive(Clone, Copy)]
+pub struct Ticket {
+    pub member: u8,
+    pub parent: Position,
+    pub offer: Message,
+}
+
+#[total]
+fn eligible(id: Identity, ticket: Ticket, next: Position) -> bool
+    ensures permitted { result ≡ true → specs.Eligible id ticket next }
+{
+    id.member == ticket.member && next.generation == 0 && next.bytes == ticket.parent.bytes
+        && offered(ticket.offer, ticket.parent, next.term)
+}
+
+#[total]
+fn command(term: u64, parent: Position) -> Message
+    ensures { result ≡ specs.promotion term parent }
+{
+    Message::new(rpc::PROMOTE, term, parent)
+}
+
+#[total]
+fn header(id: Identity, next: Position) -> [u8; rpc::HEADER]
+    ensures { result ≡ specs.snapshot id next }
+{
+    Message::new(rpc::SNAPSHOT, next.term, next).encode(id)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn request(socket: u32, id: Identity, ticket: Ticket, next: Position) -> bool
+    always io { specs.Own (specs.Promoting socket id ticket next io.old) io.log }
+    ensures io { specs.Promoted socket id ticket next io.old io.new result }
+{
+    if !eligible(id, ticket, next) { return false; }
+    let packet = command(next.term, ticket.parent);
+    if !packet.transmit(socket, id) { return false; }
+    crate::replicate::confirm(Some(socket), true, id, next)
+}
+
+// Copy just the WAL to the descriptor already holding the new header.
+// No successful return without a full readback and both publication syncs.
+#[never_panics]
+#[unconfined]
+fn replace(dir: u32, src: u32, dst: u32, id: Identity, next: Position, bytes: &mut [u8]) -> bool
+    requires range { (16 < next.bytes) × (next.bytes ≤ 1073741824) }
+    always io { specs.Own (specs.Cloning dir src dst id next io.old) io.log }
+    ensures io { result ≡ true → specs.Cloned dir src dst id next io.old io.new }
+{
+    if bytes.len() != rpc::MAX_BATCH { return false; }
+    let packet = header(id, next);
+    if std::os::linux::write(dst, &packet) != 60 { return false; }
+    let (input, rest) = bytes.split_at_mut(rpc::CHUNK);
+    if !crate::frontier::copy(src, dst, rpc::HEADER, next.bytes, input, &mut rest[..rpc::CHUNK]) {
+        return false;
+    }
+    if !crate::frontier::mark(dst, next.bytes) { return false; }
+    crate::storage::swap(dir, dst, b"ratdis.replica.next\0", b"ratdis.replica\0")
+}
+
+// As for APPEND and PREPARE, a lost response is still a durable accept.
+#[never_panics]
+#[unconfined]
+pub fn commit(peer: u32, dir: u32, src: u32, dst: u32, id: Identity, next: Position,
+    bytes: &mut [u8]) -> u8
+    requires range { (16 < next.bytes) × (next.bytes ≤ 1073741824) }
+    ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+    always io { specs.Own (specs.Adopting peer dir src dst id next io.old) io.log }
+    ensures io { specs.Adopted peer dir src dst id next io.old io.new result }
+{
+    if !replace(dir, src, dst, id, next, bytes) { return vote::FAILED; }
+    if vote::reply(peer, id, next.term, next) { vote::SENT } else { vote::LOST }
+}

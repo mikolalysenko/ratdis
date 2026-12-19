@@ -17,6 +17,8 @@ import tempfile
 
 from compare import KEYS, TRACE, check, cpu_seconds, generate, port_number, running
 from test_cache import bucket
+from test_cluster import free_range
+from votes import INSPECT, OK, Voter, bootstrap
 
 
 def balanced_keys(ways):
@@ -54,11 +56,21 @@ def main_thread_time(pid):
         return None
 
 
+def thread_cost(before, after, commands):
+    if before is None or after is None or after <= before:
+        return None
+    return round((after - before) / commands, 2)
+
+
 def trial(driver, name, config, cpus, opts, preload, trace, batches):
-    port = port_number()
+    def pin():
+        os.sched_setaffinity(0, {cpus[0]})
+
+    port = free_range(4) if opts.quorum else port_number()
     with ExitStack() as stack:
         directory = stack.enter_context(tempfile.TemporaryDirectory())
         args = [str(config), "--port", str(port)]
+        voters, replicas = [], []
         if name == "redis":
             args += ["--bind", "127.0.0.1", "--save", "", "--io-threads", "1",
                      "--appendonly", "yes" if opts.durable else "no"]
@@ -66,8 +78,16 @@ def trial(driver, name, config, cpus, opts, preload, trace, batches):
                 args += ["--appendfsync", "always", "--auto-aof-rewrite-percentage", "0"]
         elif opts.durable:
             args += ["--dir", directory, "--init"]
-        proc = stack.enter_context(running(args, port, cwd=directory,
-                                   preexec_fn=lambda: os.sched_setaffinity(0, {cpus[0]})))
+        elif opts.quorum:
+            paths = [Path(stack.enter_context(tempfile.TemporaryDirectory())) for _ in range(3)]
+            group = bootstrap(paths, binary=config)
+            args += ["--dir", directory, "--quorum", str(group)]
+            for i, path in enumerate(paths):
+                voter = Voter(path, port + i + 1, i, group=group, binary=config)
+                voters.append(voter)
+                replicas.append(stack.enter_context(voter.running(preexec_fn=pin)))
+                args.append(voter.address())
+        proc = stack.enter_context(running(args, port, cwd=directory, preexec_fn=pin))
         with socket.create_connection(("127.0.0.1", port), timeout=30) as sock:
             for offset in range(0, len(preload), 128):
                 group = preload[offset:offset + 128]
@@ -83,11 +103,13 @@ def trial(driver, name, config, cpus, opts, preload, trace, batches):
                     raise RuntimeError("warmup failed")
                 initial = stats(proc.pid)
                 cpu_before = cpu_seconds(proc.pid)
+                voter_before = [main_thread_time(v.pid) for v in replicas]
                 thread_before = main_thread_time(proc.pid)
                 load.stdin.write(b"!")
                 load.stdin.flush()
                 elapsed, cpu = map(int, load.stdout.readline().split())
                 thread_after = main_thread_time(proc.pid)
+                voter_after = [main_thread_time(v.pid) for v in replicas]
                 server = cpu_seconds(proc.pid) - cpu_before
                 final = stats(proc.pid)
                 load.stdin.write(b"!")
@@ -99,19 +121,25 @@ def trial(driver, name, config, cpus, opts, preload, trace, batches):
                 if load.poll() is None:
                     load.kill()
                     load.wait()
-        if proc.poll() is not None:
+        if any(p.poll() is not None for p in [proc, *replicas]):
             raise RuntimeError(f"{name} stopped during measurement")
         seconds = elapsed / 1e9
         times = dict(zip(["p50", "p95", "p99", "p999", "max"], latency))
         commands = opts.commands * opts.repeats
-        thread_ns = None
-        if thread_before is not None and thread_after is not None and thread_after > thread_before:
-            thread_ns = round((thread_after - thread_before) / commands, 2)
+        thread_ns = thread_cost(thread_before, thread_after, commands)
+        extra = {}
+        if replicas:
+            states = [v.ask(INSPECT)[:3] for v in voters]
+            code, promise, point = states[0]
+            if len(set(states)) != 1 or code != OK or promise == 0 or promise != point[0]:
+                raise RuntimeError(f"voters did not finish at one accepted position: {states}")
+            extra["voter_ns_per_op"] = [thread_cost(start, end, commands)
+                                        for start, end in zip(voter_before, voter_after)]
         return dict(ops_s=round(commands / seconds), seconds=round(seconds, 6),
                     main_thread_ns_per_op=thread_ns,
                     server_cpu=round(server / seconds, 3), client_cpu=round(cpu / elapsed, 3),
                     pipeline_us=times, samples=batches * opts.repeats,
-                    process_io={k: final[k] - initial[k] for k in ("syscw", "wchar", "write_bytes")})
+                    process_io={k: final[k] - initial[k] for k in ("syscw", "wchar", "write_bytes")}, **extra)
 
 
 def main():
@@ -130,13 +158,20 @@ def main():
     parser.add_argument("--workload", choices=["mixed", "get", "set", "miss"], default="mixed")
     parser.add_argument("--hot-percent", type=int, default=0,
                         help="percentage of choices restricted to the hottest 1%% of keys")
+    parser.add_argument("--ttl-ms", type=int, help="apply PX at preload and on every overwrite")
     parser.add_argument("--size", type=int, default=64, help="bytes per value")
     parser.add_argument("--commands", type=int, default=TRACE, help="commands per trace")
-    parser.add_argument("--durable", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--durable", action="store_true")
+    mode.add_argument("--quorum", action="store_true", help="run three colocated voters with each Ratdis owner")
     parser.add_argument("--order", choices=["round", "ready"], default="ready")
     parser.add_argument("--seed", type=int, default=20261218)
     parser.add_argument("--cpus", nargs=2, type=int, metavar=("SERVER", "CLIENT"))
     opts = parser.parse_args()
+    if opts.ttl_ms is not None and opts.ttl_ms <= 0:
+        parser.error("the lease duration must be positive")
+    if opts.quorum and not opts.baseline:
+        parser.error("--quorum requires two Ratdis builds with --baseline")
     cpus = opts.cpus or sorted(os.sched_getaffinity(0))[:2]
     key_count = 4096 * opts.ways if opts.ways else KEYS
     if (len(set(cpus)) != 2 or opts.trials < 1 or not 1 <= opts.repeats <= 8192
@@ -155,6 +190,8 @@ def main():
     bins = {"ratdis": opts.ratdis.resolve(), reference: opts.reference.resolve()}
     keys = balanced_keys(opts.ways) if opts.ways else None
     settings = {key: value for key, value in vars(opts).items() if key not in ("ratdis", "reference")}
+    if not opts.quorum:
+        del settings["quorum"]
     settings["keys"] = key_count
     settings["cpus"] = cpus
     with tempfile.TemporaryDirectory() as directory:
@@ -170,7 +207,7 @@ def main():
             preload, requests = generate(opts.workload, opts.depth, opts.clients, opts.seed + i,
                                          value_size=opts.size, trace=opts.commands,
                                          hot_percent=opts.hot_percent, keys=shuffled,
-                                         write_percent=opts.write_percent)
+                                         write_percent=opts.write_percent, ttl_ms=opts.ttl_ms)
             trace = b"".join(struct.pack("!II", len(a), len(b)) + a + b for a, b in requests)
             del requests
             result = {}
