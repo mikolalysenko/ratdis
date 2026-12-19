@@ -2,18 +2,18 @@
 -- 64 KiB page straddles a read. A shorter page reaches the commit boundary.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Partition use valid
-from Rattle.ratdis.specs.Codec use passes, extract, Valid, stream, stream_length, unique,
+from Rattle.ratdis.specs.Codec use passes, extract, Valid, stream, stream_length, unique, Legal,
     enough, roundtrip, exact_width
 from Rattle.ratdis.specs.Recovery use Mutation, fold, size, width, encoded
 from Rattle.ratdis.specs.Replica use Assigned
-from Rattle.ratdis.specs.Transition use Image, Run, Enabled, empty, apply, Accepted
+from Rattle.ratdis.specs.Transition use Image, Run, Enabled, empty, apply, Accepted, advance, chained
 from native.List use length, take, drop, length-append, take-append-drop, length-take, length-drop,
     take-take, drop-take, take-append, take_of_length-le
 from std.Bool use true
 from RattleGenerated.Prelude use ⊤
 from std.Logic use ◌⊎◌
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
-from std.Path use ◌≡◌
+from std.Path use ◌≡◌, refl
 
 abbrev pub NextRecord : ℕ → ℕ → ℕ → List ℕ → Image → Type 0
 NextRecord count owner at bytes current =
@@ -46,6 +46,38 @@ abbrev pub Routed : ℕ → ℕ → List Mutation → Type 0
 Routed _ _ [] = ⊤
 Routed count owner (r ∷ rs) =
     Assigned count owner r.cell r.key × Routed count owner rs
+
+-- A successful decoder must also prove that every physical mutation
+-- belongs to this owner. This is weaker than incremental voter Checks,
+-- which reject early reuse even for historical pre-clock journals.
+abbrev pub RoutedRun : (n i at : ℕ) → Image → List ℕ → Image → Type 0
+RoutedRun n i at s bytes t = (run : Run at s bytes t) × Routed n i run.changes
+
+pub begin : (n i at : ℕ) (s : Image) → RoutedRun n i at s [] s
+begin n i at s =
+    (record { changes = []; valid = _; accepted = _; exact = refl; effect = refl }, _)
+
+pub routes : (n i : ℕ) (xs ys : List Mutation) →
+    Routed n i xs → Routed n i ys → Routed n i (xs ++ ys)
+routes _ _ [] _ _ second = second
+routes n i (x ∷ xs) ys first second = (first.0, routes n i xs ys first.1 second)
+
+pub push : (n i at : ℕ) (bytes : List ℕ) (pos m : ℕ) (s t : Image) (r : Mutation) →
+    pos ≤ length bytes → RoutedRun n i at s (take pos bytes) t →
+    Legal (at + pos) r → Enabled t r → take m (drop pos bytes) ≡ encoded (at + pos) r →
+    Assigned n i r.cell r.key → RoutedRun n i at s (take (pos + m) bytes) (apply t r)
+push n i at bytes pos m s t r inside prefix legal enabled exact owned =
+    let merged = advance at bytes pos m s t r inside prefix.0 legal enabled exact in
+    let all = routes n i prefix.0.changes [ r ] prefix.1 (owned, _) in
+    (merged.0, grind only (merged.1, all))
+
+pub join : (n i at : ℕ) (initial mid final : Image) (xs ys : List ℕ) →
+    RoutedRun n i at initial xs mid → RoutedRun n i (at + length xs) mid ys final →
+    RoutedRun n i at initial (xs ++ ys) final
+join n i at initial mid final xs ys first more =
+    let merged = chained at initial mid final xs ys first.0 more.0 in
+    let all = routes n i first.0.changes more.0.changes first.1 more.1 in
+    (merged.0, grind only (merged.1, all))
 
 abbrev pub Recoverable : ℕ → ℕ → ℕ → Image → List ℕ → Type 0
 Recoverable count owner at initial bytes =

@@ -38,6 +38,7 @@ pub from Install use Installing, Installed, Staging, Staged, Splitting, SplitOff
 pub mod Projection
 pub from Projection use retain, scanned, Progress, Selected, Filtered
 pub mod Restart
+pub mod Cycle
 pub mod ValidatedTrace
 pub mod Identity
 pub from Identity use incarnation, JournalTarget
@@ -45,6 +46,7 @@ pub mod Bridge
 pub from Bridge use Delta, Recorded
 pub mod Interleave
 pub mod Continuity
+pub from Continuity use Publication
 pub mod Parallel
 pub mod Bindings
 pub mod KeyHistory
@@ -100,9 +102,9 @@ pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Startup
 pub from Startup use Signature, HeaderRead, TagRead, Scanning, Scanned, RejectedScan, Opening, Opened
 pub mod Replay
-pub from Replay use ReadyWindow, CanRead
+pub from Replay use ReadyWindow, CanRead, RoutedRun
 pub mod Read
-pub from Read use Read as ReadAt, Asked, Loaded, JournalImage, Healthy, Retains
+pub from Read use Read as ReadAt, Asked, Loaded, LoadedFor, JournalImage, Healthy, Retains
 pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map

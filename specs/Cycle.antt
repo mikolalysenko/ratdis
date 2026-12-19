@@ -1,0 +1,156 @@
+-- A validated generation, the next successful network publication, and
+-- a later reopening share one exact stream. Device contents, consistency
+-- of completed reads and availability on the next boot are explicit.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.ratdis.types use journal-Journal, startup-Origin
+from Rattle.ratdis.specs.Key use cache-Entry as Entry
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Transition use Table, Run, start
+from Rattle.ratdis.specs.Store use Sound, Empty
+from Rattle.ratdis.specs.Bridge use Stored, end, whole
+from Rattle.ratdis.specs.Replay use Recoverable
+from Rattle.ratdis.specs.ValidatedTrace use extend_image, Certified
+from Rattle.ratdis.specs.Read use Healthy, JournalImage, Consistent, accepted
+from Rattle.ratdis.specs.Startup use Signature, Opened
+from Rattle.ratdis.specs.Install use Staged
+from Rattle.ratdis.specs.Snapshot use emitted
+from Rattle.ratdis.specs.Restart use Attribute, reopen
+from Rattle.ratdis.specs.Group use Log, Peers, State
+from Rattle.ratdis.specs.Emit use Flushed
+from Rattle.ratdis.specs.Finish use CompletedGroup
+from Rattle.ratdis.specs.Continuity use Publication, Commit
+from Rattle.ratdis.specs.Pipeline use Settled
+from Rattle.ratdis.specs.Projection use Filtered, equivalent
+from Rattle.ratdis.specs.Bindings use Observe
+from Rattle.ratdis.specs.KeyHistory use age, advance
+from Rattle.ratdis.specs.Partition use valid
+from RattleIntegers.Integer use ℤ
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use take, drop, length, length-drop, length-take, length-append, drop_left, take-length
+from std.Bool use true
+from std.List use List, [], ◌++◌, append-nil
+from std.Path use ◌≡◌, refl, subst, sym
+
+abbrev pub Ready : ℕ → ℕ → Table → List ℕ → Table → journal-Journal → Type 0
+Ready n i initial stable t j =
+    Stored initial stable t j × Recoverable n i 16 (start initial 0) stable × (j.pending ≡ [])
+
+-- In particular we do not need a history of client commands for the
+-- recovered base image. Its actual successful read supplies both facts.
+pub opened : (fd base n i : ℕ) (initial t : Table) (disk : List ℕ)
+    (j : journal-Journal) (r : startup-Origin) (before after : Log) →
+    (h : Opened fd base (length disk) n i initial t before after (Some r)) →
+    j.synced ≡ r.end → j.floor ≡ r.floor → j.pending ≡ [] →
+    Consistent fd base (length h.2.0) disk after →
+    Ready n i initial (drop 16 (take r.end disk)) t j
+opened fd base n i initial t disk j r before after h offset clock clean reads =
+    let limit = h.1.2 r.end refl in
+    let stable = drop 16 (take r.end disk) in
+    let bound : j.synced ≡ 16 + length stable =
+        omega only (offset, limit.1.1, limit.2, length-drop 16 (take r.end disk), length-take r.end disk) in
+    let loaded = h.2.5 in
+    let full = loaded.1 disk limit.2 reads in
+    (record { offset = bound; witness = grind only (full.0, clean, clock, append-nil stable) },
+     (full.0.changes, full.0.valid, full.0.accepted, full.1, full.0.exact), clean)
+
+-- The body is that of the observed write calls, not an arbitrary valid
+-- file. This applies to both the replacing and exclusive rename modes.
+pub checkpoint : (mode dir fd n i at : ℕ) (tag : List ℕ) (initial t : Table)
+    (j : journal-Journal) (before after : Log) →
+    (h : Staged mode dir fd n i at tag initial t j before after) → Empty initial →
+    Consistent fd 0 (length h.2.3.3.2.0) (emitted h.1.3.1.calls) h.2.2 →
+    (stable : List ℕ) × (emitted h.1.3.1.calls ≡ tag ++ stable) × Ready n i initial stable t j
+checkpoint mode dir fd n i at tag initial t j before after h empty reads =
+    let snapshot = h.1.3 in
+    let disk = emitted snapshot.1.calls in
+    let checked = h.2.3 in
+    let r = checked.0 in
+    let readback = checked.3 in
+    let size : r.end ≡ length disk = grind only (checked.1, snapshot.3, snapshot.1.content,
+        length-append tag snapshot.0, h.1.0.0) in
+    let decoded = accepted fd 0 (length readback.2.0) r.end n i initial (start t r.floor)
+        h.2.2 disk readback.2.5 (omega only size) reads in
+    let body : drop 16 (take r.end disk) ≡ snapshot.0 =
+        grind only (size, snapshot.1.content, h.1.0.0, take-length disk, drop_left tag snapshot.0) in
+    (snapshot.0, snapshot.1.content, (snapshot.2 initial empty,
+        subst (λ bytes. Recoverable n i 16 (start initial 0) bytes) body decoded, h.1.2))
+
+pub commit : (n i : ℕ) (initial t u : Table) (stable : List ℕ) (j k m : journal-Journal) →
+    Ready n i initial stable t j →
+    j.synced ≡ k.synced →
+    Certified n i j.synced (start t j.floor) k.pending (start u k.floor) →
+    Commit k m → Ready n i initial (stable ++ k.pending) u m
+commit n i initial t u stable j k m ready same written done =
+    let prior : Run 16 (start initial 0) stable (start t j.floor) =
+        grind only (ready.0.witness, ready.2, append-nil stable) in
+    let more = extend_image n i (start initial 0) (start t j.floor) (start u k.floor) stable k.pending
+        prior ready.1 (grind only (ready.0.offset, written)) in
+    (record {
+        offset = grind only (ready.0.offset, same, done.3, length-append stable k.pending);
+        witness = grind only (more.1, done.1, done.2, append-nil (stable ++ k.pending))
+    }, more.0, done.1)
+
+-- Link the pending buffer used for the kernel trace and the actual
+-- journal passed onward by net::turn, including a read-only group.
+pub group : (ep now : ℕ) (s : State) (events : List ℕ) (n : ℕ) (masks : List ℕ)
+    (final : command-Store) (peers : Peers) (positions : List ℕ) (results : List ℤ)
+    (after : Log) (initial : Table) (stable : List ℕ) (j : journal-Journal) →
+    (h : CompletedGroup ep now s events n masks final peers positions results after true) →
+    s.store.journal ≡ Some j → Sound s.store.cache.buckets →
+    Ready s.store.topology.count s.store.topology.owner initial stable s.store.cache.buckets j →
+    (k m : journal-Journal) × (h.2.1.journal ≡ Some k) × (final.journal ≡ Some m)
+    × Flushed (Some k) h.0 final.topology.slots events h.1 n positions results h.2.0 after true
+    × Commit k m × (s.store.topology ≡ final.topology)
+    × Ready final.topology.count final.topology.owner initial (stable ++ k.pending) final.cache.buckets m
+group ep now s events n masks final peers positions results after initial stable j h durable sound ready =
+    let step = h.2 in
+    let a = s.store in
+    let b = step.1 in
+    let clean : Settled a.journal = grind only (durable, ready.2) in
+    let w = whole a b j step.4.1 durable clean sound in
+    let k = w.0 in
+    let next = subst (λ log. Publication log final.journal true) w.1 step.6 in
+    let m = next.0 in
+    let done = next.2 refl in
+    let issued = subst (λ log. Flushed log h.0 b.topology.slots events h.1 n positions results step.0 after true)
+        w.1 step.5 in
+    let extended = commit a.topology.count a.topology.owner initial a.cache.buckets b.cache.buckets stable
+        j k m ready (sym w.2.0) w.2.2 done in
+    (k, m, w.1, next.1, grind only (issued, step.3), done,
+        grind only (step.3, step.4.1.0), grind only (extended, step.2, step.3, step.4.1.0))
+
+-- Arbitrary bytes beyond the end can neither prevent recovery nor
+-- affect its outcome, provided the file still fits the configured cap.
+pub restart : (fd base n i : ℕ) (initial expected current : Table) (stable disk : List ℕ)
+    (j : journal-Journal) (before after : Log) (origin : Option startup-Origin) →
+    Ready n i initial stable expected j → valid n ≡ true → i < n →
+    j.synced ≤ length disk → drop 16 (take j.synced disk) ≡ stable →
+    length disk ≤ 1073741824 → Signature n i (take 16 disk) →
+    Healthy fd base (length before) disk after → Attribute fd j.synced before after →
+    Opened fd base (length disk) n i initial current before after origin →
+    (r : startup-Origin) × (origin ≡ Some r) × (r.end ≡ j.synced)
+        × (r.floor ≡ j.floor) × (current ≡ expected)
+restart fd base n i initial expected current stable disk j before after origin ready
+        count owner fits bytes limit sig good attr answer =
+    let same : end j ≡ j.synced = grind only ready.2 in
+    let image : JournalImage n i (end j) initial disk =
+        (count, owner, omega only (same, fits), grind only (same, bytes, ready.1)) in
+    let done = reopen fd base n i initial expected current stable disk j before after origin ready.0 image
+        (grind only (same, ready.2, bytes, append-nil stable)) limit sig good
+        (grind only (same, attr)) answer in
+    (done.0, done.1, grind only (same, done.2), done.3, done.4)
+
+-- Repacking moves cell numbers but preserves the register for every
+-- key, including absence at the exact instant of expiry.
+pub observe : (t u : Table) (key : List ℕ) (old : Option Entry) (now at future : ℕ) →
+    Observe t key now old → now ≤ at → Filtered t u at → at ≤ future →
+    Observe u key future (age old future)
+observe t u key old now at future prior past filtered later =
+    let live = advance t key now future old prior (omega only (past, later)) in
+    λ e. (λ h.
+        let eq = (equivalent t u at future h.2 e filtered later).1 (h.3, h.4, h.1) in
+        (live e).0 (h.0, eq.2, h.2, eq.0, eq.1),
+      λ bound.
+        let h = (live e).1 bound in
+        let eq = (equivalent t u at future h.2 e filtered later).0 (h.3, h.4, h.1) in
+        (h.0, eq.2, h.2, eq.0, eq.1))

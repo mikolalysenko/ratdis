@@ -100,29 +100,44 @@ together at [] ys = grind
 together at (x ∷ xs) ys = grind only (together (at + width x) xs ys,
     append_assoc (encoded at x) (stream (at + width x) xs) (stream (at + width x + size xs) ys))
 
-pub concat : (at : ℕ) (initial mid final : Image) (xs ys : List ℕ) →
-    Run at initial xs mid → Run (at + length xs) mid ys final → Run at initial (xs ++ ys) final
-concat at initial mid final xs ys a b =
+pub chained : (at : ℕ) (initial mid final : Image) (xs ys : List ℕ) →
+    (a : Run at initial xs mid) → (b : Run (at + length xs) mid ys final) →
+    (run : Run at initial (xs ++ ys) final) × (run.changes ≡ a.changes ++ b.changes)
+chained at initial mid final xs ys a b =
     let len : length xs ≡ size a.changes = grind only (a.exact, stream_length at a.changes) in
-    record {
+    (record {
         changes = a.changes ++ b.changes;
         valid = follows at a.changes b.changes a.valid (grind only (len, b.valid));
         accepted = connected initial a.changes b.changes a.accepted (grind only (a.effect, b.accepted));
         exact = grind only (len, a.exact, b.exact, together at a.changes b.changes);
         effect = grind only (a.effect, b.effect, followed_by apply initial a.changes b.changes);
-    }
+    }, refl)
 
-pub advance : (at : ℕ) (bytes : List ℕ) (n m : ℕ) (initial mid : Image) (r : Mutation) →
-    n ≤ length bytes → Run at initial (take n bytes) mid →
-    Legal (at + n) r → Enabled mid r → take m (drop n bytes) ≡ encoded (at + n) r →
-    Run at initial (take (n + m) bytes) (apply mid r)
-advance at bytes n m initial mid r inside prefix legal enabled exact =
-    let same : at + length (take n bytes) ≡ at + n = omega only (length-take n bytes, inside) in
-    let joined : take (n + m) bytes ≡ take n bytes ++ encoded (at + n) r =
-        grind only (join_fields bytes n (n + m) (omega), drop-take n (n + m) bytes, exact) in
-    let more = single (at + n) mid r legal enabled in
-    grind only (joined, concat at initial mid (apply mid r) (take n bytes) (encoded (at + n) r)
-        prefix (grind only (same, more)))
+pub concat : (at : ℕ) (initial mid final : Image) (xs ys : List ℕ) →
+    Run at initial xs mid → Run (at + length xs) mid ys final → Run at initial (xs ++ ys) final
+concat at initial mid final xs ys a b =
+    (chained at initial mid final xs ys a b).0
+
+-- Both full startup and incremental replica validation need the same
+-- exact list of appended changes, with different ownership obligations.
+pub advance : (at : ℕ) (bytes : List ℕ) (pos m : ℕ) (s t : Image) (r : Mutation) →
+    pos ≤ length bytes → (a : Run at s (take pos bytes) t) →
+    Legal (at + pos) r → Enabled t r → take m (drop pos bytes) ≡ encoded (at + pos) r →
+    (run : Run at s (take (pos + m) bytes) (apply t r)) × (run.changes ≡ a.changes ++ [ r ])
+advance at bytes pos m s t r inside a legal enabled exact =
+    let len : pos ≡ size a.changes =
+        grind only (inside, length-take pos bytes, a.exact, stream_length at a.changes) in
+    let joined : take (pos + m) bytes ≡ take pos bytes ++ encoded (at + pos) r =
+        grind only (join_fields bytes pos (pos + m) (omega), drop-take pos (pos + m) bytes, exact) in
+    let merged : Run at s (take (pos + m) bytes) (apply t r) =
+        record {
+            changes = a.changes ++ [ r ];
+            valid = follows at a.changes [ r ] a.valid (grind only (len, legal));
+            accepted = connected s a.changes [ r ] a.accepted (grind only (a.effect, enabled));
+            exact = grind only (len, a.exact, joined, append-nil (encoded (at + pos) r), together at a.changes [ r ]);
+            effect = grind only (a.effect, followed_by apply s a.changes [ r ])
+        } in
+    (merged, refl)
 
 -- Successful replay of an emitted prefix recovers its exact mutations,
 -- then executes that very list, including the persisted clock.

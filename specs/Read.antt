@@ -5,11 +5,11 @@ from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, Gave, request
 from RattleIntegers.Integer use pos, ℤ
-from Rattle.ratdis.specs.Replay use Recoverable, ReadyWindow, residual, page
+from Rattle.ratdis.specs.Replay use RoutedRun, join, Recoverable, ReadyWindow, residual, page
 from Rattle.ratdis.specs.Partition use valid
 from std.Bool use true
 from std.Logic use ◌⊎◌
-from Rattle.ratdis.specs.Transition use Run, Table, start, concat, empty, Image
+from Rattle.ratdis.specs.Transition use Run, Table, start, empty, Image
 from native.List use get_or, length, take, drop, length-append, length-take, length-drop, take-length,
     take-take, take-add, drop-take, drop-drop, take-append_of_le
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
@@ -50,6 +50,22 @@ Loaded fd base first at initial current log =
     (first ≤ length log) × ((disk : List ℕ) → at ≤ length disk → Consistent fd base first disk log →
         Run 16 (start initial 0) (drop 16 (take at disk)) current)
 
+-- Keep placement with the actual decoded run. Unlike a bare Loaded,
+-- this also supplies the writer-side precondition for a later restart.
+abbrev pub LoadedFor : (fd base first at count owner : ℕ) → Table → Image → List Exchange → Type 0
+LoadedFor fd base first at count owner initial current log =
+    (first ≤ length log) × ((disk : List ℕ) → at ≤ length disk → Consistent fd base first disk log →
+        RoutedRun count owner 16 (start initial 0) (drop 16 (take at disk)) current)
+
+pub accepted : (fd base first at count owner : ℕ) (initial : Table) (current : Image)
+    (log : List Exchange) (disk : List ℕ) →
+    LoadedFor fd base first at count owner initial current log →
+    at ≤ length disk → Consistent fd base first disk log →
+    Recoverable count owner 16 (start initial 0) (drop 16 (take at disk))
+accepted fd base first at count owner initial current log disk loaded fits reads =
+    let run = loaded.1 disk fits reads in
+    (run.0.changes, run.0.valid, run.0.accepted, run.1, run.0.exact)
+
 pub previous : (fd base first : ℕ) (disk : List ℕ) (log : List Exchange) (call : Exchange) →
     Consistent fd base first disk (log ++ [ call ]) → Consistent fd base first disk log
 previous fd base first disk log call valid at n before after suffix within part r ok =
@@ -64,13 +80,13 @@ sliced disk at n used lo hi =
         drop-take at (at + n) disk, take-take used n (drop at disk),
         take-add (at - 16) used (drop 16 disk), drop-drop (at - 16) 16 disk)
 
-pub piece : (fd base first at : ℕ) (initial : Table) (current next : Image)
+pub piece : (fd base first at count owner : ℕ) (initial : Table) (current next : Image)
     (before after : List Exchange) (old got : List ℕ) (used : ℕ) →
-    16 ≤ at → Loaded fd base first at initial current before →
+    16 ≤ at → LoadedFor fd base first at count owner initial current before →
     (r : Read fd base at (length old) before after) → Gave r.call [ (old, got) ] (pos (length old)) →
-    used ≤ length old → Run at current (take used got) next →
-    Loaded fd base first (at + used) initial next after
-piece fd base first at initial current next before after old got used lo prefix r gave fits applied =
+    used ≤ length old → RoutedRun count owner at current (take used got) next →
+    LoadedFor fd base first (at + used) count owner initial next after
+piece fd base first at count owner initial current next before after old got used lo prefix r gave fits applied =
     (grind only (r.is_next, prefix.0, length-append before [ r.call ]), λ disk len valid.
         let shorter : Consistent fd base first disk (before ++ [ r.call ]) = grind only (valid, r.is_next) in
         let earlier = previous fd base first disk before r.call shorter in
@@ -83,7 +99,7 @@ piece fd base first at initial current next before after old got used lo prefix 
         let offset : 16 + length front ≡ at =
             omega only (lo, len, length-drop 16 (take at disk), length-take at disk) in
         let first_run = prefix.1 disk (omega only len) earlier in
-        let all = concat 16 (start initial 0) current next front (take used bytes)
+        let all = join count owner 16 (start initial 0) current next front (take used bytes)
             first_run (grind only (applied, offset, same)) in
         grind only (all, sliced disk at (length old) used lo fits))
 
@@ -131,7 +147,7 @@ pub readable : (fd base first count owner at end : ℕ) (initial : Table) (curre
     (before after : List Exchange) (old got disk : List ℕ) (answer : ℤ) →
     16 ≤ at → 0 < length old → at + length old ≤ end →
     (length old ≡ 65536) ⊎ (at + length old ≡ end) →
-    Loaded fd base first at initial current before →
+    LoadedFor fd base first at count owner initial current before →
     (r : Read fd base at (length old) before after) → Gave r.call [ (old, got) ] answer →
     JournalImage count owner end initial disk → Healthy fd base first disk after →
     (answer ≡ pos (length old)) × ReadyWindow count owner at got current
@@ -148,7 +164,7 @@ readable fd base first count owner at end initial current before after old got d
         drop-take at (at + n) disk, drop-take at end disk, take-take n (end - at) (drop at disk)) in
     let stable = previous fd base first disk before r.call (grind only (healthy.0, r.is_next)) in
     let applied = prefix.1 disk (omega only (fits, image.2)) stable in
-    let rest = remaining count owner at end initial current disk lo (omega only fits) image applied in
+    let rest = remaining count owner at end initial current disk lo (omega only fits) image applied.0 in
     let ready = page count owner at current bytes n image.0 image.1 nonempty
         (omega only (fits, size)) (grind only (fits, size, last)) rest in
     (grind only (ok, gave.0), grind only (ready, exact))

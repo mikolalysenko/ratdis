@@ -7,7 +7,7 @@ from Rattle.ratdis.specs.Codec use Legal, stream_length
 from Rattle.ratdis.specs.Transition use Image, Run, apply, Enabled, connected, follows, together, readback
 from Rattle.ratdis.specs.Replica use Checks, Assigned, Protects, append_checks
 from Rattle.ratdis.specs.Append use Preserved, Appendable
-from Rattle.ratdis.specs.Replay use Routed, Recoverable
+from Rattle.ratdis.specs.Replay use Routed, Recoverable, routes
 from Rattle.ratdis.specs.Store use Sound
 from native.List use length
 from std.List use List, [], ◌∷◌, ◌++◌, append-nil
@@ -80,11 +80,6 @@ replicable n i at s bytes t written sound =
 -- A pre-existing generation may have come from a snapshot rather than
 -- incremental APPEND. Require only successful replay and correct routing
 -- for that prefix, and incremental validation just for the new suffix.
-routes : (n i : ℕ) (xs ys : List Mutation) →
-    Routed n i xs → Routed n i ys → Routed n i (xs ++ ys)
-routes _ _ [] _ _ second = second
-routes n i (x ∷ xs) ys first second = (first.0, routes n i xs ys first.1 second)
-
 pub extend_image : (n i : ℕ) (s t u : Image) (prefix bytes : List ℕ) →
     Run 16 s prefix t → Recoverable n i 16 s prefix →
     Certified n i (16 + length prefix) t bytes u →

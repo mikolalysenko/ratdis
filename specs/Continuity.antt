@@ -14,6 +14,7 @@ from Rattle.ratdis.specs.Bridge use Recorded, Suffix, unchanged, Stored, end
 from RattleGenerated.Prelude use Some, None, Option
 from native.List use length, length-append
 from std.List use List, [], ◌++◌, append_assoc, append-nil
+from std.Bool use Bool, true, false
 from std.Path use ◌≡◌, refl, subst, sym, ap
 from std.Logic use ◌⊎◌, inl, inr
 
@@ -91,6 +92,16 @@ follow a b c x y =
 -- A failed barrier, replacement file, takeover or compaction ends a trace.
 abbrev pub Commit : journal-Journal → journal-Journal → Type 0
 Commit j k = JournalTarget j k × (k.pending ≡ []) × (k.floor ≡ j.floor) × (k.synced ≡ end j)
+
+-- The actual journal returned to the event loop is the successor of
+-- the same staged journal whose pending bytes appear in the IO trace.
+abbrev pub Publication : Option journal-Journal → Option journal-Journal → Bool → Type 0
+Publication old new ok = elim old [
+    None ↦ (new ≡ None) × (ok ≡ true)
+  | Some j ↦ (k : journal-Journal) × (new ≡ Some k)
+      × (ok ≡ true → Commit j k)
+      × (ok ≡ false → JournalTarget j k × (k.pending ≡ j.pending) × (k.synced ≡ j.synced))
+]
 
 abbrev pub Boundary : command-Store → command-Store → Type 0
 Boundary a b = (a ≡ b) ⊎

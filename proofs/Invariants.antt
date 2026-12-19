@@ -5,8 +5,8 @@ from Rattle.ratdis.crate.given use transport-copy-given, transport-copy-io-given
 from Rattle.ratdis.specs.Relay use Relayed
 from Rattle.ratdis.crate.given use resume-compare-given, resume-compare-io-given
 from Rattle.ratdis.specs.Resume use EqualPrefix
-from Rattle.ratdis.specs.Replay use CanRead
-from Rattle.ratdis.specs.Read use Retains
+from Rattle.ratdis.specs.Replay use CanRead, RoutedRun
+from Rattle.ratdis.specs.Read use Retains, LoadedFor
 from Rattle.ratdis.specs.Emit use TicketOrder
 from Rattle.ratdis.specs.Finish use Resolutions
 from Rattle.ratdis.crate.given use net-settle-given, net-reclaim-given, net-pool-given, net-admit-given
@@ -192,7 +192,7 @@ abbrev pub journal-window {𝓁} : journal-window-given {𝓁, _}
 journal-window = record {
   loop-x = λ now.
     (now.pos ≤ length now.bytes.now)
-    × Run now.at (start now.args.cache.old.buckets now.args.floor.old)
+    × RoutedRun now.count now.owner now.at (start now.args.cache.old.buckets now.args.floor.old)
         (take now.pos now.bytes.now) (start now.cache.old.buckets now.floor.old)
     × CanRead now.count now.owner now.at now.bytes.now
         (start now.args.cache.old.buckets now.args.floor.old)
@@ -204,7 +204,7 @@ abbrev pub journal-replay-io {𝓁} : journal-replay-io-given {𝓁, _}
 journal-replay-io = record {
   loop-at = λ now.
     (16 ≤ now.at) × (now.at ≤ now.end) × (length now.scratch.old ≡ 65536)
-    × Loaded now.fd now.base (length now.io.old) now.at now.args.cache.old.buckets
+    × LoadedFor now.fd now.base (length now.io.old) now.at now.count now.owner now.args.cache.old.buckets
         (start now.cache.old.buckets now.floor) now.io.now
     × (now.at < now.end → 16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at)
     × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900)
