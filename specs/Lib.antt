@@ -62,11 +62,11 @@ pub mod Consensus
 pub from Consensus use two, newer
 pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Startup
-pub from Startup use HeaderRead, TagRead, Scanning, Scanned, Opening, Opened
+pub from Startup use HeaderRead, TagRead, Scanning, Scanned, RejectedScan, Opening, Opened
 pub mod Replay
 pub from Replay use ReadyWindow, CanRead
 pub mod Read
-pub from Read use Read as ReadAt, Asked, Loaded, JournalImage, Healthy
+pub from Read use Read as ReadAt, Asked, Loaded, JournalImage, Healthy, Retains
 pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map

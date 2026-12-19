@@ -17,6 +17,9 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Prim.Native.Nat use ◌*◌
 from RattleGenerated.Prelude use None, Some
 from Rattle.ratdis.crate.needs use startup-tag-io-returns-goal
+from Rattle.ratdis.specs.Startup use same_signature, rejected_tag, from_replay, missing, rejected
+from Rattle.ratdis.crate.needs use startup-open-io-returns-in_err-end-goal, startup-open-io-returns-in_err-floor-goal
+from Rattle.ratdis.crate.needs use startup-scan-io-returns-then-not-tag-goal, startup-scan-io-returns-goal
 from Rattle.ratdis.specs.Replica use Verified
 from Rattle.ratdis.crate.needs use vote-reply-io-returns-goal,
     vote-save-io-returns-then-write-ne60-goal, vote-save-io-swap-always-goal, vote-save-io-returns-goal,
@@ -117,7 +120,7 @@ from Rattle.ratdis.crate.needs use resp-common-returns-then-count-eq2-goal, resp
 from Rattle.ratdis.crate.needs use resp-parse-prove-goal, resp-parse-returns-in_err-count-clause-complete-goal,
     resp-parse-returns-in_err-len-clause-complete-goal
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
-from Rattle.ratdis.specs.Read use piece, readable
+from Rattle.ratdis.specs.Read use piece, readable, extends_one
 from Rattle.ratdis.crate.needs use journal-replay-io-returns-in_err-used-goal,
     journal-replay-io-returns-then-got-truncating_cast-goal
 from Rattle.ratdis.crate.needs use journal-replay-io-loop-at-preserved-goal
@@ -305,7 +308,9 @@ journal-replay-io-loop-at-preserved known =
      omega only (current.invariant.2, known.borrow-checked_subslice.length),
      grind only (known.at.is, step),
      λ more. omega only (work, progress, count, known.at.is, more),
-     omega only (work, progress, count, known.at.is, known.loop-at-test.is))
+     omega only (work, progress, count, known.at.is, known.loop-at-test.is),
+     extends_one known.io.old current.io known.pread64-got.io known.pread64-got.ensures.io.0.call
+        current.invariant.6 known.pread64-got.ensures.io.0.is_next)
 
 pub put_last : (i : ℕ) (l : List ℕ) (c : ℕ) → i < length l →
     drop i (set l i c) ≡ c ∷ drop (i + 1) l
@@ -1187,8 +1192,11 @@ startup-tag-io-returns known =
         (omega only (enough, size))) in
     record { plain = _; io = (record {
         call = got.0.call; is_call = grind only got.0.is_call; is_next = got.0.is_next
-    }, λ ok. (count,
-        grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))) }
+    }, (λ ok. (count,
+        grind only (exact, size, known.same.ensures.yes ok, known.signature.ensures))),
+        λ _ valid. known.same.ensures.no
+            (same_signature known.args.count known.args.owner bytes known.signature.result
+                (grind only (exact, valid)) (grind only (known.signature.ensures, known.signature.range-length)))) }
 
 pub net-queue-loop-i-preserved {𝓁} : net-queue-loop-i-preserved-goal {𝓁}
 net-queue-loop-i-preserved known =
@@ -1329,7 +1337,9 @@ journal-replay-io-returns-then-got-truncating_cast known =
     let count : length call.io ≡ length cur.io + 1 =
         grind only (call.ensures.io.0.is_next, length-append) in
     let work = cur.invariant.4 known.loop-at-test.is in
-    record { plain = _; io = (omega only (count, work, known.loop-at-test.is), λ disk image healthy.
+    record { plain = _; io = (omega only (count, work, known.loop-at-test.is),
+        extends_one known.io.old cur.io call.io call.ensures.io.0.call cur.invariant.6 call.ensures.io.0.is_next,
+        λ disk image healthy.
         let ok = readable a.fd a.base (length known.io.old) a.count a.owner cur.at a.end
             a.cache.old.buckets (start cur.cache.buckets cur.floor) cur.io call.io old got disk call.result
             cur.invariant.0 (omega only (size, bounds.0)) (omega only (size, bounds.1))
@@ -1353,7 +1363,9 @@ journal-replay-io-returns-in_err-used known =
     let count : length call.io ≡ length cur.io + 1 =
         grind only (call.ensures.io.0.is_next, length-append) in
     let work = cur.invariant.4 known.loop-at-test.is in
-    record { plain = _; io = (omega only (count, work, known.loop-at-test.is), λ disk image healthy.
+    record { plain = _; io = (omega only (count, work, known.loop-at-test.is),
+        extends_one known.io.old cur.io call.io call.ensures.io.0.call cur.invariant.6 call.ensures.io.0.is_next,
+        λ disk image healthy.
         let ok = readable a.fd a.base (length known.io.old) a.count a.owner cur.at a.end
             a.cache.old.buckets (start cur.cache.buckets cur.floor) cur.io call.io old got disk call.result
             cur.invariant.0 (omega only (size, bounds.0)) (omega only (size, bounds.1))
@@ -1363,3 +1375,31 @@ journal-replay-io-returns-in_err-used known =
                 known.checked_subslice-2.ensures.picks, known.borrow.length, size, take-take, take-length,
                 take-append_of_le, known.checked_subslice.range-last_length) in
         known.window-used.ensures.complete (grind only (ready, ok.1)) known.in_err-used.is) }
+
+pub startup-scan-io-returns-then-not-tag {𝓁} : startup-scan-io-returns-then-not-tag-goal {𝓁}
+startup-scan-io-returns-then-not-tag known =
+    let a = known.args in
+    record { plain = _; io = rejected_tag a.fd a.base a.end a.count a.owner a.cache.old.buckets
+        known.io.old known.tag.io known.requires.plain.range.1
+        (grind only (known.if-not-tag.is, known.tag.ensures.io)) }
+
+pub startup-scan-io-returns {𝓁} : startup-scan-io-returns-goal {𝓁}
+startup-scan-io-returns known =
+    let a = known.args in
+    record { plain = _; io = from_replay a.fd a.base a.end a.count a.owner a.cache.old.buckets
+        known.borrow-replay.new.buckets known.io.old known.tag.io known.replay.io known.replay.result
+        (grind only (known.if-not-tag.is, known.tag.ensures.io)) known.replay.ensures.io }
+
+pub startup-open-io-returns-in_err-end {𝓁} : startup-open-io-returns-in_err-end-goal {𝓁}
+startup-open-io-returns-in_err-end known =
+    let a = known.args in
+    record { plain = grind; io = missing a.fd a.base a.size a.count a.owner a.cache.old.buckets
+        known.io.old known.inspect-end.io (grind only (known.inspect-end.ensures.io, known.in_err-end.is)) }
+
+pub startup-open-io-returns-in_err-floor {𝓁} : startup-open-io-returns-in_err-floor-goal {𝓁}
+startup-open-io-returns-in_err-floor known =
+    let a = known.args in
+    record { plain = grind; io = rejected a.fd a.base a.size a.count a.owner known.in_ok-end.field-0
+        a.cache.old.buckets known.io.old known.inspect-end.io known.scan-floor.io
+        (grind only (known.inspect-end.ensures.io, known.in_ok-end.is))
+        (grind only (known.scan-floor.ensures.io, known.in_err-floor.is)) }

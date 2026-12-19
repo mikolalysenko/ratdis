@@ -1,7 +1,7 @@
 -- File metadata for an acknowledged prefix. The returned offset is
 -- meaningful only after validating the magic, length and both fields.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.specs.Codec use checksum, word
+from Rattle.ratdis.specs.Codec use checksum, word, unsigned
 from Rattle.ratdis.specs.Recovery use Word
 from Rattle.ratdis.specs.Hash use crc32c
 from Rattle.std.specs.System.Io use Exchange
@@ -30,6 +30,14 @@ check bytes size =
     cond (leb 16 end && leb end size && leb size 1073741824
         && eqb (word bytes 0 8) 3544385976669652050
         && eqb (word bytes 12 4) (checksum (take 12 bytes))) (Some end) None
+
+pub recognized : (end size : ℕ) (bytes : List ℕ) →
+    Marker end bytes → end ≤ size → size ≤ 1073741824 → check bytes size ≡ Some end
+recognized end size bytes valid fits bounded =
+    let magic : word bytes 0 8 ≡ 3544385976669652050 = grind only valid.3 in
+    let offset : word bytes 8 4 ≡ end = grind only (valid.4, valid.2, unsigned end) in
+    let sum = crc32c (take 12 bytes) in
+    grind only (magic, offset, valid.1, valid.5, fits, bounded, unsigned sum)
 
 abbrev pub Ask : ℕ → List Exchange → List Exchange → Type 0
 Ask fd = Appends (request "fgetxattr" [ fd, 16 ] [ name ])

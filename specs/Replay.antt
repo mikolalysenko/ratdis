@@ -61,7 +61,8 @@ remove_prefix : (count owner at : ℕ) (initial : Image) (xs ys : List Mutation)
 remove_prefix count owner at initial [] ys rest _ legal allowed routed same =
     (ys, grind only legal, allowed, routed, grind only same)
 remove_prefix count owner at initial (x ∷ xs) [] rest _ _ _ _ same =
-    absurd (omega only (same, length-append (stream at (x ∷ xs)) rest, stream_length at (x ∷ xs)))
+    let eq : length (stream at (x ∷ xs) ++ rest) ≡ 0 = grind only same in
+    absurd (omega only (eq, length-append (stream at (x ∷ xs)) rest, stream_length at (x ∷ xs)))
 remove_prefix count owner at initial (x ∷ xs) (y ∷ ys) rest known legal allowed routed same =
     let front = stream (at + width x) xs in
     let tail = stream (at + width y) ys in
