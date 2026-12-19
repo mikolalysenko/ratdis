@@ -10,6 +10,10 @@ on:
         description: Run capacity tests and 4096 additional process and network failure rounds
         type: boolean
         default: false
+      disk:
+        description: Test ext4 write errors, flush errors and power loss on the packaged binary
+        type: boolean
+        default: false
       measure_shards:
         description: Measure balanced and skewed two- and three-owner placements with reply and capacity checks
         type: boolean
@@ -75,6 +79,21 @@ jobs:
             ratdis/ratdis-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7
+      - name: Boot the checked package on ext4 and cut its power
+        if: inputs.disk || inputs.soak || inputs.source_run != ''
+        working-directory: ratdis
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          tests/disk/guest.sh ratdis-linux-x86_64.tar.gz | tee "$RUNNER_TEMP/disk.log"
+      - name: Save device and recovery results
+        if: always() && (inputs.disk || inputs.soak || inputs.source_run != '')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disk-history
+          path: ${{ runner.temp }}/disk.log
+          if-no-files-found: warn
+          retention-days: 14
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: redis
         if: inputs.source_run == ''
