@@ -14,6 +14,8 @@ from Rattle.ratdis.types use cache-Entry
 from native.Bits use test_bit
 from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
+from Rattle.ratdis.crate.given use filter-refresh-given
+from Rattle.ratdis.specs.Filter use Tracked
 from Rattle.ratdis.specs use Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, Digits, Prefix, xmodem, fnv, crc_state
 from Prim.Native.Nat use ◌^◌, ◌/◌
 from std.List use ◌++◌
@@ -99,6 +101,15 @@ cache-impl-Cache-new = record {
     (now.i ≤ 4096) × (length now.buckets ≡ now.i)
     × ((j : ℕ) (es : List cache-Entry) → get_elem? now.buckets j ≡ Some es → length es ≡ 0);
   loop-i-measure = λ now. 4096 - now.i;
+}
+
+abbrev pub filter-refresh {𝓁} : filter-refresh-given {𝓁, _}
+filter-refresh = record {
+  loop-i = λ cur. (cur.i ≤ length cur.cells.now) × (length cur.cells.now ≤ 16)
+    × ((cur.now < cur.next) ⊎ (cur.now ≡ 18446744073709551615))
+    × ((j : ℕ) (e : cache-Entry) → get_elem? cur.cells.now j ≡ Some e →
+        Tracked (get_elem? cur.tags.old j) e (cond (ltb j cur.i) cur.next 0));
+  loop-i-measure = λ cur. length cur.cells - cur.i;
 }
 
 abbrev pub cache-locate {𝓁} : cache-locate-given {𝓁, _}

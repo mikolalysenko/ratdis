@@ -111,6 +111,7 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
         (length entries.new ≤ 16) × specs.Unique entries.new 0
     }
 {
+    entries.adjust(now);
     let mask = entries.mask(tag, now);
     let (i, hit) = policy::probe(entries.rows(), q.key, now, mask);
     let set = q.deadline != 0;

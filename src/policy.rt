@@ -187,6 +187,7 @@ pub fn install(entries: &mut Bucket, i: usize, key: &[u8], value: &[u8], deadlin
     }
 {
     entries.tags[i] = filter::control(tag, deadline);
+    entries.until = entries.until.min(deadline);
     if i == entries.cells.len() {
         entries.cells.push(Entry { key: key.to_vec(), value: value.to_vec(), deadline });
     } else {

@@ -1,12 +1,12 @@
--- An eight-bit filter admits collisions. A nonzero unequal tag proves
--- both that the entry is persistent and that its key differs.
-from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌≤◌, ◌<◌, ◌+◌, ◌-◌
+-- A nonzero lane has an exact fingerprint and a known lower bound on
+-- its deadline. A zero lane must be inspected even for a different key.
+from Prim.Native.Nat use ℕ, max, bit_xor, ◌%◌, ◌/◌, ◌≤◌, ◌<◌, ◌+◌, ◌-◌
 from Rattle.ratdis.types use cache-Entry, command-Store as Store, voter-Voter as Voter
 from Rattle.ratdis.specs.Hash use fnv
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, test_bit-bitmask
 from Rattle.core.specs.Numbers.Simd use bitmask, either, zip_with
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_take, at_back, at_drop, at_bound
-from RattleGenerated.Prelude use Some, ◌≡◌
+from RattleGenerated.Prelude use Option, Some, ◌≡◌
 from native.Bits use test_bit
 from native.Bool use eqb
 from native.List use get_or, replicate, get_or-replicate, length-replicate, length-zip_with, get_elem?, length,
@@ -25,16 +25,20 @@ voter-Voter = Voter (List cache-Entry)
 abbrev pub fingerprint : List ℕ → ℕ
 fingerprint key =
     let h = fnv key (length key) in
-    (h / 65536) % 256
+    max ((bit_xor h (h / 4294967296) / 65536) % 256) 1
 
 abbrev pub control_tag : ℕ → ℕ → ℕ
-control_tag tag deadline = cond (eqb deadline 18446744073709551615) tag 0
+control_tag tag deadline = cond (eqb deadline 0) 0 tag
 
-abbrev pub Indexed : List cache-Entry → List ℕ → Type 0
-Indexed cells tags =
+abbrev pub Tracked : Option ℕ → cache-Entry → ℕ → Type 0
+Tracked lane e until =
+    (lane ≡ Some 0) ⊎ ((lane ≡ Some (fingerprint e.key)) × (until ≤ e.deadline))
+
+abbrev pub Indexed : List cache-Entry → List ℕ → ℕ → Type 0
+Indexed cells tags until =
     (length cells ≤ 16)
     × ((i : ℕ) (e : cache-Entry) → get_elem? cells i ≡ Some e →
-        get_elem? tags i ≡ Some (control_tag (fingerprint e.key) e.deadline))
+        Tracked (get_elem? tags i) e until)
 
 abbrev pub matches : List ℕ → ℕ → List Bool
 matches tags tag = zip_with eqb tags (replicate 16 tag)
@@ -89,12 +93,12 @@ remove_after xs i j inside after =
         (omega only (length-take i xs, inside, after)), at_drop (drop (i + 1) xs) (j - i),
         drop-drop (j - i) (i + 1) xs, at_drop xs (j + 1))
 
-pub remove_indexed : (cells : List cache-Entry) (tags : List ℕ) (i : ℕ) →
-    Indexed cells tags → length tags ≡ 16 → i < length cells →
+pub remove_indexed : (cells : List cache-Entry) (tags : List ℕ) (i until : ℕ) →
+    Indexed cells tags until → length tags ≡ 16 → i < length cells →
     Indexed (removed cells i)
         (take i tags ++ (take (16 - (i + 1)) (drop (i + 1) tags)
-            ++ drop (i + (16 - (i + 1))) tags))
-remove_indexed cells tags i indexed size inside =
+            ++ drop (i + (16 - (i + 1))) tags)) until
+remove_indexed cells tags i until indexed size inside =
     let tail = drop (i + (16 - (i + 1))) tags in
     let bound : i < length tags = omega only (indexed.0, size, inside) in
     let moved : take i tags ++ (take (16 - (i + 1)) (drop (i + 1) tags) ++ tail) ≡ removed tags i ++ tail =
@@ -102,7 +106,10 @@ remove_indexed cells tags i indexed size inside =
             (omega only (length-drop (i + 1) tags, size)), append_assoc (take i tags) (drop (i + 1) tags) tail) in
     (omega only (indexed.0, removed_length cells i inside),
      λ j e at.
-        let same : get_elem? (removed tags i) j ≡ Some (control_tag (fingerprint e.key) e.deadline) =
+        let j_bound : j < length (removed tags i) =
+            omega only (at_bound (removed cells i) j at, indexed.0, size,
+                removed_length cells i inside, removed_length tags i bound) in
+        let same : Tracked (get_elem? (removed tags i) j) e until =
             let split : j < i ⊎ i ≤ j = grind in
             elim split [
                 inl before ↦ grind only (remove_before tags i j bound before,
@@ -110,4 +117,4 @@ remove_indexed cells tags i indexed size inside =
               | inr after ↦ grind only (remove_after tags i j bound after,
                     indexed.1 (j + 1) e (grind only (at, remove_after cells i j inside after)))
             ] in
-        grind only (moved, same, at_front (removed tags i) tail j (at_bound (removed tags i) j same)))
+        grind only (moved, same, at_front (removed tags i) tail j j_bound))

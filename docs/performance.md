@@ -43,6 +43,8 @@ See [CPU paths and proofs](fast-paths.md) and the [benchmark protocol](../bench/
 python3 -B bench/paths.py ./old/ratdis ./new/ratdis --trials 8 --blocks 1024 --repeats 192
 ```
 
+See the [paired lookup results](lookup.md#checked-comparison) for 44 additional pairs covering hits, misses, overwrites and full buckets.
+
 ## Durable groups after readiness coalescing
 
 The [aee4c24 checked executable](https://github.com/mikolalysenko/ratdis/actions/runs/50428816354) can add ready sockets to a group with up to three zero-timeout polls. A second readiness report for the same peer cannot grant it a second turn. Data and metadata still get separate flushes.

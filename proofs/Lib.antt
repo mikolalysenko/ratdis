@@ -148,6 +148,7 @@ from native.List use set, take, set-eq-take-append-cons-drop, length-take, lengt
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
 from Rattle.ratdis.specs.Filter use skipped, remove_indexed
+from Rattle.ratdis.crate.needs use filter-impl-Bucket-remove-invariant_of-self-goal
 from Rattle.ratdis.specs.Increment use ready as ready_to_replace
 from Rattle.ratdis.crate.needs use journal-accept-prove-goal
 from Rattle.ratdis.specs.Mask use first, advanced, every
@@ -179,7 +180,11 @@ pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, leng
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
 
-pub ruleset filter-impl-Bucket-remove-default_tactic = (default_tactic, remove_indexed)
+pub filter-impl-Bucket-remove-invariant_of-self {𝓁} : filter-impl-Bucket-remove-invariant_of-self-goal {𝓁}
+filter-impl-Bucket-remove-invariant_of-self known =
+    let old = known.fields_of-self in
+    grind (default_tactic, remove_indexed old.cells old.tags known.args.i old.until)
+
 pub ruleset filter-candidate-default_tactic = (default_tactic, skipped)
 pub filter-first-returns {𝓁} : filter-first-returns-goal {𝓁}
 filter-first-returns known =

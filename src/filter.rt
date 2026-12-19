@@ -9,22 +9,22 @@ ghost { from native.List use get_elem?, get_or, take, drop };
 
 pub struct Bucket {
     pub tags: [u8; WAYS],
+    pub until: u64,
     pub cells: Vec<Entry>,
-    pub ghost indexed: { specs.Indexed cells tags },
+    pub ghost indexed: { specs.Indexed cells tags until },
 }
 
 impl Model for Bucket {
     ghost Value = { List types.cache-Entry };
-    ghost Bucket = { λ tags cells. cells };
+    ghost Bucket = { λ tags until cells. cells };
 }
 
-// Keep every expiring or cleared cell in the candidate set. It might be a
-// vacancy or an expired copy of this key, regardless of the query's tag.
+// Cleared positions must remain visible to an insertion of any key.
 #[total]
 pub fn control(tag: u8, deadline: u64) -> u8
     ensures { result ≡ specs.control_tag tag deadline }
 {
-    if deadline == u64::MAX { tag } else { 0 }
+    if deadline == 0 { 0 } else { tag }
 }
 
 #[total]
@@ -61,12 +61,31 @@ pub fn advance(bits: u64, i: usize, limit: usize) -> (usize, u64)
     (first(rest, limit), rest)
 }
 
+// Expired keys become candidates for every probe. A later probe must
+// still find an expired copy of its own key before reusing another hole.
+#[total]
+fn refresh(cells: &[Entry], tags: &mut [u8; WAYS], now: u64) -> u64
+    requires { specs.Indexed cells.now tags.old 0 }
+    ensures { specs.Indexed cells.now tags.new result }
+    ensures next { (now < result) ⊎ (now ≡ 18446744073709551615) }
+{
+    let mut next = u64::MAX;
+    let mut i = 0;
+    while i < cells.len() {
+        let deadline = cells[i].deadline;
+        if deadline <= now { tags[i] = 0; }
+        else { next = next.min(deadline); }
+        i += 1;
+    }
+    next
+}
+
 impl Bucket {
     #[total]
     pub fn new() -> Self
         ensures { result ≡ [] }
     {
-        Self { tags: [0; WAYS], cells: Vec::new() }
+        Self { tags: [0; WAYS], until: u64::MAX, cells: Vec::new() }
     }
 
     #[total]
@@ -77,6 +96,18 @@ impl Bucket {
         &self.cells
     }
 
+    // Refresh only when the first possibly expiring lane is due. This
+    // changes the index, never the rows, their positions or the journal.
+    #[inline]
+    #[total]
+    pub fn adjust(&mut self, now: u64)
+        ensures { self.new ≡ self.old }
+    {
+        if now >= self.until {
+            self.until = refresh(&self.cells, &mut self.tags, now);
+        }
+    }
+
     #[total]
     pub fn mask(&self, tag: u8, now: u64) -> u64
         ensures skipped {
@@ -84,13 +115,14 @@ impl Bucket {
                 test_bit result j ≡ false → (now < e.deadline) × (specs.fingerprint e.key ≢ tag)
         }
     {
-        // At the persistent sentinel every allocated cell has expired.
-        if now == u64::MAX { return 65535; }
+        // The clock can meet the sentinel. Read-only validation can
+        // also use this method without first refreshing the index.
+        if now >= self.until { return 65535; }
         candidate(self.tags, tag)
     }
 
     // Probe an existing key during validation without hashing it again.
-    // A zero control can denote a finite deadline, so examine all lanes.
+    // A zero control gives no information about the pivot key.
     #[total]
     pub fn peers(&self, i: usize, now: u64) -> u64
         requires { (i < 16) × (i < length self.now) }
