@@ -1,3 +1,5 @@
+![ratdis — we have redis at home](docs/logo.jpg)
+
 # ratdis
 
 A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2 or negotiated RESP3. Use a single process or divide the 16,384 Redis hash slots among up to 64 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
