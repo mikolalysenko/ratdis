@@ -173,6 +173,8 @@ BUGS = [
     ("net-deferred", 'word(f.args[1], b"SLOTS")', 'word(f.args[1], b"STATS")'),
     ("net-impl-Peer-segment", "let at = self.sent - self.output.len();", "let at = self.sent;"),
     ("net-consume", "let mut pos = 0;", "if bytes.len() == 44 { return (0, false, false); } let mut pos = 0;"),
+    ("net-impl-Peer-process", "if pos != 0 { self.active = now; }", "if pos != 8192 { self.active = now; }"),
+    ("net-impl-Peer-expired", "now.saturating_sub(self.active) >= idle", "now.saturating_sub(self.active) > idle"),
     ("net-visit", "    peer.prepare(store, now)\n}", "    peer.prepare(store, now); peer.prepare(store, now)\n}"),
     ("net-serve", "if !ok {\n            if let Some(log)", "if false {\n            if let Some(log)"),
     ("net-turn-io", "let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);",

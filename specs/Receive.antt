@@ -26,6 +26,7 @@ Processed bytes now a b p q =
     × (q.closing ≡ (reject || q.session.close))
     × (q.session.close ≡ false → Stopped bytes used (queue q.output b.topology.slots q.shared))
     × (p.shared ≡ false)
+    × (used ≡ 0 → q.active ≡ p.active) × (0 < used → q.active ≡ now)
 
 pub recorded : (bytes : List ℕ) (now : ℕ) (a b : command-Store) (p q : net-Peer) →
     Processed bytes now a b p q → Recorded a b
@@ -68,7 +69,7 @@ counted fd n before after r old new count gave =
 abbrev pub Waiting : command-Store → command-Store → net-Peer → net-Peer → Type 0
 Waiting a b p q =
     (a ≡ b) × (p.output ≡ q.output) × (p.session ≡ q.session)
-    × (p.used ≡ q.used) × (buffered p ≡ buffered q) × (p.shared ≡ q.shared)
+    × (p.used ≡ q.used) × (buffered p ≡ buffered q) × (p.shared ≡ q.shared) × (q.active ≡ p.active)
 
 abbrev pub Prepared : ℕ → command-Store → command-Store → net-Peer → net-Peer →
     List Exchange → List Exchange → Type 0

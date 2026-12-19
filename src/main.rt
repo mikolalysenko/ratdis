@@ -44,6 +44,7 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
+A complete command or successful write renews it. Use --idle-seconds 0 to disable.
 Use --cluster BASE COUNT for 2 through 16384 owners on consecutive ports.
 Default 128 clients. Request 1 to 16384, with 16 file descriptors reserved.
 Use a private directory (0700). Initialize once. --check validates without repair.

@@ -114,6 +114,13 @@ descriptors or socket memory are exhausted, the owner removes its listener
 from epoll and tries to register it again after at least 200 ms. Existing
 clients, shutdown signals and quorum pulses remain eligible for service.
 
+The idle timer defaults to 300 seconds. Set `--idle-seconds N` to change it
+or use zero to disable it. Time starts at admission. Completing a command
+or successfully sending bytes resets the timer. Sending more bytes of one
+unfinished request cannot keep a slot indefinitely. An enabled owner checks
+for idle sessions on the first turn at least one second after the previous
+sweep. Budget for scheduling delays, large compactions and sync calls.
+
 Client slots are reused from a stack. At most 32 accept attempts precede one
 group. The event loop decodes both low bytes of each token, so client slot
 256 cannot alias slot 0. [Admission tests](../tests/test_admission.py) cover

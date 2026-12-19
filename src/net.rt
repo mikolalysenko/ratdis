@@ -146,6 +146,18 @@ impl Peer {
         b""
     }
 
+    // Incomplete request bytes cannot renew this interval. The comparison
+    // works even if the sum of the timestamp and the timeout exceeds u64.
+    #[total]
+    fn expired(&self, now: u64, idle: u64) -> bool
+        ensures {
+            (result ≡ true → (0 < idle) × (self.now.active + idle ≤ now))
+            × (0 < idle → self.now.active + idle ≤ now → result ≡ true)
+        }
+    {
+        idle != 0 && now.saturating_sub(self.active) >= idle
+    }
+
     // Advance a peer only once the release procedure has settled its group.
     #[total]
     fn finish(&mut self, now: u64, n: isize, journal: &Option<crate::journal::Journal>, topology: &Topology) -> u8
@@ -235,13 +247,13 @@ impl Peer {
         ensures processed { specs.Processed (specs.buffered self.old) now store.old store.new self.old self.new }
         ensures descriptor { self.new.fd ≡ self.old.fd }
         ensures action {
-            (self.new.sent ≡ self.old.sent) × (self.new.active ≡ now)
+            (self.new.sent ≡ self.old.sent)
             × ((result ≡ 1 × length self.new.output ≡ 0 × self.new.shared ≡ false)
               ⊎ (result ≡ 2 × 0 < length (specs.queue self.new.output store.new.topology.slots self.new.shared)))
         }
     {
-        self.active = now;
         let (pos, close, shared) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
+        if pos != 0 { self.active = now; }
         self.shared = shared;
         self.closing = close || self.session.close;
         shift(&mut self.input, self.used, pos);
@@ -725,7 +737,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
             sweep = now;
             for i in 0..peers.len() {
                 if let Some(p) = &peers[i] {
-                    if now.saturating_sub(p.active) >= idle {
+                    if p.expired(now, idle) {
                         peers[i] = None;
                         free.push(i);
                     }

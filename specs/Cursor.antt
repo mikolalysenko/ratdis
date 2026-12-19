@@ -1,0 +1,88 @@
+-- Resolve a single event through a batch of in-place peer and mask edits.
+-- The uniqueness condition is local to the token under consideration.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌
+from Rattle.ratdis.specs.Group use Peers
+from Rattle.ratdis.specs.Finish use Resolutions, Resolved
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, same_or_not
+from RattleIntegers.Integer use ℤ
+from RattleGenerated.Prelude use Some
+from native.List use length, get_elem?, get_or, length-set, get_or-set-ne, get_or-set_same, set
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ◌≡◌, subst, sym, ◌∙◌
+
+abbrev pub Once : List ℕ → ℕ → ℕ → Type 0
+Once events n i = (j : ℕ) → j < n → j ≢ i → get_or events i 0 ≢ get_or events j 0
+
+other : (now : ℕ) (slots : List ℕ) (results : List ℤ) (token action k : ℕ)
+    (ps qs : Peers) (mask target : ℕ) → target ≢ token →
+    Resolved now slots results token action k ps qs mask →
+    get_elem? qs target ≡ get_elem? ps target
+other now slots results token action k ps qs mask target different outcome =
+    elim outcome [
+        inl idle ↦ grind only idle.1
+      | inr flush ↦ elim flush [
+            inl close ↦ grind only close.1
+          | inr send ↦ grind only (send.5, at_set_other ps token target (Some send.1) different)
+        ]
+    ]
+
+-- No step changes the length of the mask array, a future mask, or
+-- the state of a peer not yet visited.
+preserves : (now : ℕ) (slots events positions : List ℕ) (results : List ℤ)
+    (ps : Peers) (actions : List ℕ) (n : ℕ) (qs : Peers) (masks : List ℕ) →
+    Resolutions now slots events positions results ps actions n qs masks →
+    (length masks ≡ length actions)
+    × ((j : ℕ) → n ≤ j → get_or masks j 0 ≡ get_or actions j 0)
+    × ((t : ℕ) → ((j : ℕ) → j < n → t ≢ get_or events j 0) →
+        get_elem? qs t ≡ get_elem? ps t)
+preserves now slots events positions results ps actions zero qs masks done =
+    (grind only done.1, λ _ _. grind only done.1, λ _ _. grind only done.0)
+preserves now slots events positions results ps actions (suc n) qs masks done =
+    let old = preserves now slots events positions results ps actions n done.0 done.1 done.3 in
+    (grind only (old.0, done.5, length-set done.1 n done.2),
+        λ j h. grind only (done.5, get_or-set-ne done.1 n j done.2 0 (omega only h),
+            old.1 j (omega only h)),
+        λ t fresh.
+            other now slots results (get_or events n 0) (get_or done.1 n 0) (get_or positions n 0)
+                done.0 qs done.2 t (fresh n (omega)) done.4
+            ∙ old.2 t (λ j h. fresh j (omega only h)))
+
+abbrev pub Isolated : ℕ → List ℕ → List ℤ → ℕ → ℕ → ℕ → Peers → Peers → ℕ → Type 0
+Isolated now slots results token action k ps qs mask =
+    (before after : Peers) × (get_elem? before token ≡ get_elem? ps token)
+    × (get_elem? after token ≡ get_elem? qs token)
+    × Resolved now slots results token action k before after mask
+
+pub isolate : (now : ℕ) (slots events positions : List ℕ) (results : List ℤ)
+    (ps : Peers) (actions : List ℕ) (n : ℕ) (qs : Peers) (masks : List ℕ) →
+    Resolutions now slots events positions results ps actions n qs masks →
+    n ≤ length actions → (i : ℕ) → i < n → Once events n i →
+    Isolated now slots results (get_or events i 0) (get_or actions i 0) (get_or positions i 0)
+        ps qs (get_or masks i 0)
+isolate now slots events positions results ps actions zero qs masks done size i bound unique =
+    absurd (omega only bound)
+isolate now slots events positions results ps actions (suc n) qs masks done size i bound unique =
+    let token = get_or events i 0 in
+    elim (same_or_not i n) [
+        inl last ↦
+            let prefix = preserves now slots events positions results ps actions n done.0 done.1 done.3 in
+            let actual : get_or masks i 0 ≡ done.2 = grind only (done.5, last,
+                get_or-set_same done.1 n done.2 0 (omega only (prefix.0, size))) in
+            let resolved : Resolved now slots results token (get_or actions i 0) (get_or positions i 0)
+                    done.0 qs (get_or masks i 0) =
+                grind only (last, prefix.1 n (omega), actual, done.4) in
+            (done.0, qs, prefix.2 token (λ j h. unique j (omega only h) (omega only (last, h))),
+                grind, resolved)
+      | inr earlier ↦
+            let old = isolate now slots events positions results ps actions n done.0 done.1 done.3
+                (omega only size) i (omega only (bound, earlier))
+                (λ j h different. unique j (omega only h) different) in
+            let kept = other now slots results (get_or events n 0) (get_or done.1 n 0) (get_or positions n 0)
+                done.0 qs done.2 token (unique n (omega) (omega only earlier)) done.4 in
+            let mask : get_or done.1 i 0 ≡ get_or masks i 0 =
+                grind only (done.5, get_or-set-ne done.1 n i done.2 0 (omega only earlier)) in
+            (old.0, old.1, old.2, old.3 ∙ sym kept,
+                subst (λ m. Resolved now slots results token (get_or actions i 0) (get_or positions i 0)
+                    old.0 old.1 m) mask old.4)
+    ]

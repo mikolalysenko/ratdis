@@ -1,0 +1,139 @@
+-- A returned group connects each socket cursor to the concrete send in
+-- the released part of the Linux log. It needs a unique token only for
+-- the event being observed. Other events may be interspersed arbitrarily.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use net-Peer, delivery-Reply, journal-Journal
+from Rattle.ratdis.specs.Group use Log, Peers, State, state, GroupPrefix
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.specs.Emit use Ticket, Flushed
+from Rattle.ratdis.specs.Tickets use Match, Mapping, mapping
+from Rattle.ratdis.specs.Finish use Finished, Resolutions, CompletedGroup
+from Rattle.ratdis.specs.Cursor use Once, Isolated, isolate
+from Rattle.ratdis.specs.Receipt use Requested, exact
+from Rattle.ratdis.specs.Phase use Authorized, separate
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_bound, at_take
+from RattleIntegers.Integer use ℤ, pos
+from RattleGenerated.Prelude use Some, None, Option
+from native.List use length, get_elem?, get_or, length-set, take, get_elem?-eq-get_or
+from std.Bool use true
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ◌≡◌, subst
+
+abbrev pub Observed : ℕ → List ℕ → ℕ → ℕ → Peers → Peers → ℕ →
+    List delivery-Reply → ℕ → Log → Log → Type 0
+Observed now slots token action ps qs mask rs k ready after =
+    ((k ≡ 64) × Ticket ps slots token action None
+        × (get_elem? qs token ≡ get_elem? ps token)
+        × (((action ≢ 2) × (mask ≡ action)) ⊎ ((action ≡ 2) × (mask ≡ 0))))
+    ⊎ ((r : delivery-Reply) × (get_elem? rs k ≡ Some r)
+        × Ticket ps slots token action (Some r)
+        × (call : Exchange) × (get_elem? after (length ready + k) ≡ Some call) × Requested r call
+        × (p q : net-Peer) × (get_elem? ps token ≡ Some (Some p))
+        × (get_elem? qs token ≡ Some (Some q))
+        × Finished now slots call.result p q mask)
+
+observe : (now : ℕ) (slots events actions : List ℕ) (i : ℕ) (ps qs : Peers) (mask : ℕ)
+    (rs : List delivery-Reply) (k : ℕ) (results : List ℤ) (ready after : Log) →
+    length rs ≤ 64 → Match ps slots events actions i rs k →
+    Isolated now slots results (get_or events i 0) (get_or actions i 0) k ps qs mask →
+    ((r : delivery-Reply) → get_elem? rs k ≡ Some r →
+        (call : Exchange) × (get_elem? after (length ready + k) ≡ Some call)
+        × Requested r call × (get_or results k (pos 0) ≡ call.result)) →
+    Observed now slots (get_or events i 0) (get_or actions i 0) ps qs mask rs k ready after
+observe now slots events actions i ps qs mask rs k results ready after size choice done calls =
+    let token = get_or events i 0 in
+    elim choice [
+        inl skipped ↦ inl (skipped.0, skipped.1, elim done.4 [
+            inl idle ↦ grind only (done.2, done.3, idle.1)
+          | inr flush ↦ elim flush [
+                inl closed ↦ grind only (done.2, done.3, closed.1)
+              | inr sent ↦ absurd (omega only (skipped.0, sent.3))
+            ]
+        ], elim done.4 [
+            inl idle ↦ inl (idle.0, idle.2)
+          | inr flush ↦ elim flush [
+                inl closed ↦ inr (closed.0, closed.2)
+              | inr sent ↦ absurd (omega only (skipped.0, sent.3))
+            ]
+        ])
+      | inr chosen ↦
+            let at = calls chosen.0 chosen.1 in
+            let valid = chosen.2.1 in
+            let live : get_elem? done.0 token ≡ Some (Some chosen.2.0) =
+                grind only (done.2, valid.2) in
+            let bound = at_bound done.0 token live in
+            let safe : k < 64 = omega only (size, at_bound rs k chosen.1) in
+            elim done.4 [
+                inl idle ↦ absurd (idle.0 valid.0)
+              | inr flush ↦ elim flush [
+                    inl closed ↦ absurd (grind only (closed.3, live, bound, safe))
+                  | inr sent ↦
+                        let saved = at_set_same done.0 token (Some sent.1) bound in
+                        inr (chosen.0, chosen.1, chosen.2, at.0, at.1, at.2,
+                            sent.0, sent.1, grind only (done.2, sent.4),
+                            grind only (done.3, sent.5, saved),
+                            subst (λ result. Finished now slots result sent.0 sent.1 mask) at.3 sent.6)
+                ]
+            ]
+    ]
+
+width : (ep now : ℕ) (initial : State) (n : ℕ) (current : State) →
+    GroupPrefix ep now initial n current → length current.actions ≡ length initial.actions
+width ep now initial zero current same = grind only same
+width ep now initial (suc n) current done =
+    let old = width ep now initial n done.0 done.2 in
+    grind only (old, done.6, done.3.4, length-set done.0.actions n done.3.3)
+
+abbrev pub Report : ℕ → List ℕ → Option journal-Journal → Log → Log →
+    List ℕ → ℕ → Peers → List ℕ → Peers → List ℕ → List ℕ → Type 0
+Report now slots log before after events n ps actions qs masks positions =
+    (ready : Log) × (rs : List delivery-Reply)
+    × Authorized log before ready × (length after ≡ length ready + length rs)
+    × Mapping ps slots events actions n rs (take n positions)
+    × ((i : ℕ) → i < n → Once events n i →
+        Observed now slots (get_or events i 0) (get_or actions i 0) ps qs (get_or masks i 0)
+            rs (get_or positions i 0) ready after)
+
+report : (now : ℕ) (slots : List ℕ) (log : Option journal-Journal) (before after : Log)
+    (events : List ℕ) (n : ℕ) (ps : Peers) (actions : List ℕ) (qs : Peers)
+    (masks positions : List ℕ) (results : List ℤ) →
+    n ≤ 64 → n ≤ length actions →
+    Flushed log ps slots events actions n positions results before after true →
+    Resolutions now slots events positions results ps actions n qs masks →
+    Report now slots log before after events n ps actions qs masks positions
+report now slots log before after events n ps actions qs masks positions results size fits sent finished =
+    let rs = sent.0 in
+    let order = mapping ps slots events actions n rs (take n positions) sent.2 in
+    let phase = separate log rs results before after sent.3 in
+    let ready = phase.0 in
+    let calls = exact rs results ready after phase.2 in
+    (ready, rs, phase.1, calls.0, order, λ i h unique.
+        let selected = order.2 i h in
+        let k = get_or positions i 0 in
+        let row : get_elem? positions i ≡ Some selected.0 =
+            grind only (at_take positions n i h, selected.1) in
+        let found = get_elem?-eq-get_or positions 0 (at_bound positions i row) in
+        let same : selected.0 ≡ k = grind only (row, found) in
+        let choice = subst (λ slot. Match ps slots events actions i rs slot) same selected.2 in
+        let done = isolate now slots events positions results ps actions n qs masks finished fits i h unique in
+        observe now slots events actions i ps qs (get_or masks i 0) rs k results ready after
+            (omega only (size, order.1)) choice done (calls.1 k))
+
+pub completed : (ep now : ℕ) (initial : State) (events : List ℕ) (n : ℕ)
+    (masks : List ℕ) (final : command-Store) (peers : Peers)
+    (positions : List ℕ) (results : List ℤ) (after : Log) →
+    length initial.actions ≡ 64 → n ≤ 64 →
+    (done : CompletedGroup ep now initial events n masks final peers positions results after true) →
+    Report now final.topology.slots done.2.1.journal done.2.0 after
+        events n done.0 done.1 peers masks positions
+completed ep now initial events n masks final peers positions results after space bound done =
+    let staged = done.2.1 in
+    let current = state events n done.1 staged done.0 done.2.0 in
+    let size = width ep now initial n current done.2.4.0 in
+    let slots : staged.topology.slots ≡ final.topology.slots = grind only done.2.3 in
+    let sent = subst (λ mapping. Flushed staged.journal done.0 mapping events done.1 n
+        positions results done.2.0 after true) slots done.2.5 in
+    report now final.topology.slots staged.journal done.2.0 after events n done.0 done.1
+        peers masks positions results bound (omega only (space, size, bound)) sent done.3.1
