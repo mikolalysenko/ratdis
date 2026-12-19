@@ -21,14 +21,20 @@ from test_cluster import free_range
 from votes import INSPECT, OK, Voter, bootstrap
 
 
-def balanced_keys(ways):
-    """Fill every bucket to the requested occupancy without an OOM preload."""
+def balanced_keys(ways, key_size=None, seed=20261218):
+    """Fill each bucket to a chosen occupancy, or cap natural skew at 16."""
     groups = [[] for _ in range(4096)]
-    remaining = len(groups) * ways
+    remaining = len(groups) * ways if ways else KEYS
+    rng = random.Random(seed)
     for i in count():
-        key = b"key:%08x" % i
+        if key_size is None:
+            key = b"key:%08x" % i
+        else:
+            # Misses replace the marker with '!'. The counter stays unique
+            # even when there is no random suffix.
+            key = b"\x80" + i.to_bytes(3, "little") + rng.randbytes(key_size - 4)
         group = groups[bucket(key)]
-        if len(group) < ways:
+        if len(group) < (ways or 16):
             group.append(key)
             remaining -= 1
             if not remaining:
@@ -149,6 +155,8 @@ def main():
     parser.add_argument("--baseline", action="store_true", help="compare two Ratdis builds")
     parser.add_argument("--ways", type=int, choices=range(1, 17), metavar="1..16",
                         help="preload exactly this many keys per bucket")
+    parser.add_argument("--key-size", type=int, metavar="4..512",
+                        help="generate binary keys of this width instead of the default 12-byte labels")
     parser.add_argument("--write-percent", type=int, default=10,
                         help="SET percentage for the mixed workload")
     parser.add_argument("--trials", type=int, default=5)
@@ -168,6 +176,8 @@ def main():
     parser.add_argument("--seed", type=int, default=20261218)
     parser.add_argument("--cpus", nargs=2, type=int, metavar=("SERVER", "CLIENT"))
     opts = parser.parse_args()
+    if opts.key_size is not None and not 4 <= opts.key_size <= 512:
+        parser.error("binary keys must contain between 4 and 512 bytes")
     if opts.ttl_ms is not None and opts.ttl_ms <= 0:
         parser.error("the lease duration must be positive")
     if opts.quorum and not opts.baseline:
@@ -181,15 +191,17 @@ def main():
             or opts.commands % (opts.clients * opts.depth) != 0):
         parser.error("require two CPUs, positive counts and a balanced assignment to clients")
     batches = opts.commands // opts.depth
+    bound = opts.size + 128 + max(0, (opts.key_size or 12) - 12)
     if (batches > 2**20 or batches * opts.repeats > 2**24
-            or (opts.size + 128) * opts.depth > 2**20
-            or (opts.size + 128) * opts.commands > 2**29):
+            or bound * opts.depth > 2**20 or bound * opts.commands > 2**29):
         parser.error("reduce the depth, commands, repeats or value size to fit the native bounds")
     os.sched_setaffinity(0, {cpus[1]})
     reference = "baseline" if opts.baseline else "redis"
     bins = {"ratdis": opts.ratdis.resolve(), reference: opts.reference.resolve()}
-    keys = balanced_keys(opts.ways) if opts.ways else None
+    keys = balanced_keys(opts.ways, opts.key_size, opts.seed) if opts.ways or opts.key_size else None
     settings = {key: value for key, value in vars(opts).items() if key not in ("ratdis", "reference")}
+    if opts.key_size is None:
+        del settings["key_size"]
     if not opts.quorum:
         del settings["quorum"]
     settings["keys"] = key_count
