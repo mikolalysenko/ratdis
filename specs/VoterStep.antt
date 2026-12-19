@@ -1,0 +1,127 @@
+-- The three persistent fields seen by an election. The candidate is a
+-- proof label for the attempt that advanced the promise, never a wire ID.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use replication-Message, consensus-Position
+from Rattle.ratdis.specs.Filter use voter-Voter
+from Rattle.ratdis.specs.Vote use Permitted, destination, state, append_step
+from Rattle.ratdis.specs.Promise use prepare_step
+from Rattle.ratdis.specs.Consensus use Cell, newer, step, stable, advances, initial, legal, Trace, Voter
+from Rattle.ratdis.specs.Promote use promotion
+from RattleGenerated.Prelude use ⊤
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+
+abbrev pub SameVote : voter-Voter → voter-Voter → Type 0
+SameVote v w = (w.id ≡ v.id) × (w.promise ≡ v.promise) × (w.point ≡ v.point)
+
+abbrev pub Raised : voter-Voter → voter-Voter → ℕ → Type 0
+Raised v w term =
+    (w.id ≡ v.id) × (w.point ≡ v.point) × (w.promise ≡ term)
+    × (v.point.term ≤ v.promise) × (v.promise < term) × (term ≤ v.promise + 1048576)
+
+abbrev pub InstalledVote : voter-Voter → voter-Voter → consensus-Position → Type 0
+InstalledVote v w p =
+    (w.id ≡ v.id) × (w.promise ≡ v.promise) × (w.point ≡ p)
+    × (0 < v.promise) × (p.term ≡ v.promise) × (16 ≤ p.bytes) × (p.bytes ≤ 1073741824)
+    × (newer p.term p.generation p.bytes v.point.term v.point.generation v.point.bytes ≡ true)
+
+abbrev pub AddedVote : voter-Voter → voter-Voter → replication-Message → Type 0
+AddedVote v w m =
+    (w.id ≡ v.id) × (w.promise ≡ v.promise) × Permitted v m × (w.point ≡ destination v m)
+
+abbrev pub AdoptedVote : voter-Voter → voter-Voter → replication-Message → Type 0
+AdoptedVote v w m =
+    (w.id ≡ v.id) × (w.promise ≡ v.promise) × (m ≡ promotion v.promise v.point)
+    × (v.point.term < v.promise) × (w.point.term ≡ v.promise)
+    × (w.point.generation ≡ 0) × (w.point.bytes ≡ v.point.bytes)
+
+-- keep=false includes a lost reply after a durable transition. It is
+-- never evidence that the old vote was preserved. With keep=true, the
+-- only unchanged non-append commands are INSPECT and an exact FETCH.
+abbrev pub Voted : voter-Voter → voter-Voter → replication-Message → Bool → Type 0
+Voted v w m keep =
+    ((keep ≡ false) × SameVote v w)
+    ⊎ AddedVote v w m
+    ⊎ ((m.size ≡ 0) × (m.checksum ≡ 0) ×
+        ((((m.op ≡ 1) ⊎ ((m.op ≡ 3) × (m.promise ≡ v.promise) × (m.point ≡ v.point))) × SameVote v w)
+        ⊎ ((m.op ≡ 2) × Raised v w m.promise)
+        ⊎ ((m.op ≡ 4) × (m.promise ≡ v.promise) × InstalledVote v w m.point)
+        ⊎ AdoptedVote v w m))
+
+abbrev pub winner : voter-Voter → voter-Voter → ℕ → ℕ → ℕ
+winner v w old attempt = cond (ltb v.promise w.promise) attempt old
+
+unchanged : (v w : voter-Voter) (old attempt : ℕ) →
+    SameVote v w → step (state v old) (state w (winner v w old attempt))
+unchanged v w old attempt same = inr (inr (grind only (same.1, same.2)))
+
+pub obeys : (v w : voter-Voter) (m : replication-Message) (keep : Bool) (old attempt : ℕ) →
+    Voted v w m keep → (w.id ≡ v.id) × step (state v old) (state w (winner v w old attempt))
+obeys v w m keep old attempt event =
+    elim event [
+        inl idle ↦ (idle.1.0, unchanged v w old attempt idle.1)
+      | inr (inl added) ↦
+            let legal_append = append_step v w m old added.2 added.1 added.3 in
+            let remains : winner v w old attempt ≡ old = grind only added.1 in
+            (added.0, grind only (remains, legal_append))
+      | inr (inr control) ↦ elim control.2 [
+            inl inspect ↦ (inspect.1.0, unchanged v w old attempt inspect.1)
+          | inr (inl prepared) ↦
+                let grant = prepared.1 in
+                (grant.0, prepare_step v w old (winner v w old attempt)
+                    (omega only (grant.2, grant.4)) (sym grant.1))
+          | inr (inr (inl installed)) ↦
+                let copy = installed.2 in
+                (copy.0, inr (inl (sym copy.1, grind only copy.1,
+                    grind only (copy.1, copy.2, copy.4), grind only (copy.2, copy.7))))
+          | inr (inr (inr promotion)) ↦
+                (promotion.0, inr (inl (sym promotion.1, grind only promotion.1,
+                    grind only (promotion.1, promotion.4), grind only (promotion.3, promotion.4))))
+        ]
+    ]
+
+-- A history contains every normally returning request, including the
+-- ones whose connections were closed. Interruptions need separate
+-- evidence that the restored fields equal a state in the history.
+pub record Event : Type 0 where
+    pub request : replication-Message
+    pub keep : Bool
+    pub attempt : ℕ
+    pub after : voter-Voter
+
+abbrev pub Processed : voter-Voter → List Event → Type 0
+Processed _ [] = ⊤
+Processed v (e ∷ es) = Voted v e.after e.request e.keep × Processed e.after es
+
+abbrev pub following : voter-Voter → ℕ → List Event → List Cell
+following _ _ [] = []
+following v old (e ∷ es) =
+    let next = winner v e.after old e.attempt in
+    state e.after next ∷ following e.after next es
+
+pub valid : (v : voter-Voter) (old : ℕ) (es : List Event) →
+    Processed v es → legal (state v old) (following v old es)
+valid _ _ [] ok = ok
+valid v old (e ∷ es) ok =
+    ((obeys v e.after e.request e.keep old e.attempt ok.0).1,
+        valid e.after (winner v e.after old e.attempt) es ok.1)
+
+-- A rebuilt group can start at term zero with a populated first image.
+pub record History : Type 0 where
+    pub start : voter-Voter
+    pub boot : (start.promise ≡ 0) × (start.point.term ≡ 0) × (16 ≤ start.point.bytes)
+    pub events : List Event
+    pub ran : Processed start events
+
+pub recorded : (h : Voter → History) → Trace
+recorded h = record {
+    history = λ i. state (h i).start 0 ∷ following (h i).start 0 (h i).events;
+    valid = λ i.
+        let run = h i in
+        (inr (inl (sym run.boot.0, refl, grind only (run.boot.0, run.boot.1),
+            grind only (run.boot.1, run.boot.2))),
+            valid run.start 0 run.events run.ran)
+}

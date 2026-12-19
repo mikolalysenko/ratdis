@@ -142,7 +142,9 @@ impl Voter {
     // The table always equals the replay of the accepted file. An error
     // here stops the voter, and the next start validates the same prefix.
     #[unconfined]
-    fn reload(&mut self) -> io::Result<()> {
+    fn reload(&mut self) -> io::Result<()>
+        ensures vote { specs.SameVote self.old self.new }
+    {
         self.cache = Cache::new();
         self.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
         self.floor = journal::validate(&mut self.file, &mut self.cache, rpc::HEADER,
@@ -184,7 +186,15 @@ impl Voter {
     }
 
     #[unconfined]
-    fn grant(&mut self, peer: &mut TcpStream, next: u64) -> io::Result<bool> {
+    fn grant(&mut self, peer: &mut TcpStream, next: u64) -> io::Result<bool>
+        ensures vote {
+            elim result [
+                Ok keep ↦ ((keep ≡ false) × specs.SameVote self.old self.new)
+                    ⊎ specs.Raised self.old self.new next
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
         if self.point.term > self.promise || !consensus::grant(self.promise, next, self.busy()) {
             let _ = Message::new(rpc::REFUSED, self.promise, self.point).send(peer, self.id);
             return Ok(false);
@@ -201,7 +211,9 @@ impl Voter {
     }
 
     #[unconfined]
-    fn send_file(&mut self, peer: &mut TcpStream) -> io::Result<bool> {
+    fn send_file(&mut self, peer: &mut TcpStream) -> io::Result<bool>
+        ensures vote { specs.SameVote self.old self.new }
+    {
         self.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
         let mut left = self.point.bytes;
         while left > 0 {
@@ -214,7 +226,16 @@ impl Voter {
     }
 
     #[unconfined]
-    fn install(&mut self, peer: &mut TcpStream, next: Position) -> io::Result<bool> {
+    fn install(&mut self, peer: &mut TcpStream, next: Position) -> io::Result<bool>
+        ensures vote {
+            elim result [
+                Ok installed ↦
+                    ((installed ≡ false) × specs.SameVote self.old self.new)
+                    ⊎ ((installed ≡ true) × specs.InstalledVote self.old self.new next)
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
         if !consensus::replace(self.promise, self.point, next) { return Ok(false); }
         let mut file = self.dir.open(DATA_NEXT, true)?;
         let header = Message::new(rpc::SNAPSHOT, self.promise, next);
@@ -326,7 +347,15 @@ impl Voter {
     }
 
     #[unconfined]
-    fn accept(&mut self, peer: &mut TcpStream, request: Message) -> io::Result<bool> {
+    fn accept(&mut self, peer: &mut TcpStream, request: Message) -> io::Result<bool>
+        ensures vote {
+            elim result [
+                Ok keep ↦ ((keep ≡ false) × specs.SameVote self.old self.new)
+                    ⊎ specs.AddedVote self.old self.new request
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
         let outcome = self.append(peer.as_raw_fd() as u32, self.file.as_raw_fd() as u32, request);
         if outcome == vote::FAILED {
             self.dir.quarantine();
@@ -349,6 +378,9 @@ impl Voter {
     // loop and retires the voter before any dependent response can be sent.
     #[unconfined]
     fn handle(&mut self, connection: &mut Connection, req: Message) -> io::Result<bool>
+        ensures vote {
+            elim result [ Ok keep ↦ specs.Voted self.old self.new req keep | Err _ ↦ ⊤ ]
+        }
         ensures promoted {
             elim result [
                 Ok keep ↦ keep ≡ true → req.op ≡ 10 →
@@ -403,7 +435,11 @@ impl Voter {
     }
 
     #[unconfined]
-    fn process(&mut self, peer: &mut TcpStream, req: Message) -> io::Result<bool> {
+    fn process(&mut self, peer: &mut TcpStream, req: Message) -> io::Result<bool>
+        ensures vote {
+            elim result [ Ok keep ↦ specs.Voted self.old self.new req keep | Err _ ↦ ⊤ ]
+        }
+    {
         if req.op == rpc::APPEND { return self.accept(peer, req); }
         if req.size != 0 || req.checksum != 0 { return Ok(false); }
         if req.op == rpc::PREPARE { return self.grant(peer, req.promise); }
