@@ -13,8 +13,13 @@ from wire import SERVER
 
 INSPECT, PREPARE, FETCH, INSTALL, APPEND, OK, REFUSED = range(1, 8)
 MAGIC = b"RDVOTE01"
-GROUP = 2026121901
 HEAD = struct.Struct("<8sQBBBBQQQIIII")
+
+
+def bootstrap(paths, owner=0, count=1):
+    args = [SERVER, "--new-group", str(owner), str(count), *paths]
+    result = subprocess.run(args, capture_output=True, timeout=5, check=True)
+    return int(result.stdout)
 
 
 @dataclass(frozen=True)
@@ -24,7 +29,7 @@ class Voter:
     member: int = 0
     owner: int = 0
     count: int = 1
-    group: int = GROUP
+    group: int = 0
 
     def args(self):
         return [SERVER, "--dir", self.path, "--port", str(self.port), "--voter",

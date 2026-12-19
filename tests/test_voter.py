@@ -9,15 +9,15 @@ import unittest
 
 from test_journal import FRONTIER, boundary, fail_sync
 from test_recovery import encode
-from test_release import fail_rename
-from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, wal
+from votes import APPEND, FETCH, HEAD, INSPECT, INSTALL, OK, PREPARE, REFUSED, Voter, wal, bootstrap
 from wire import port_number
 
 
 class StorageProtocol(unittest.TestCase):
     def setUp(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.v = Voter(path, port_number())
+        paths = [Path(self.enterContext(tempfile.TemporaryDirectory())) for _ in range(3)]
+        path = paths[0]
+        self.v = Voter(path, port_number(), group=bootstrap(paths))
         self.replica = path / "ratdis.replica"
         self.promise = path / "ratdis.promise"
         self.base = (1, 0, 16)
@@ -34,7 +34,7 @@ class StorageProtocol(unittest.TestCase):
         self.assertGreaterEqual(result.returncode, 0, result)
 
     def test_promises_survive_and_fence_reads_and_writes(self):
-        with self.v.running("--init"):
+        with self.v.running():
             self.install()
             self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[:3], (OK, 1, self.full))
             self.assertEqual(self.v.ask(APPEND, 1, self.base)[0], REFUSED)
@@ -58,7 +58,7 @@ class StorageProtocol(unittest.TestCase):
     def test_wrong_group_shard_member_and_corruption_fail_closed(self):
         others = [replace(self.v, group=7), replace(self.v, member=1),
                   replace(self.v, owner=1, count=2)]
-        with self.v.running("--init"):
+        with self.v.running():
             for other in others:
                 with self.assertRaises((EOFError, ConnectionError)):
                     other.ask(PREPARE, 2)
@@ -77,8 +77,16 @@ class StorageProtocol(unittest.TestCase):
             path.write_bytes(old)
         self.check(True)
 
+    def test_extreme_term_does_not_fence_future_elections(self):
+        with self.v.running():
+            for jump in [2**64-1, 1048577]:
+                self.assertEqual(self.v.ask(PREPARE, jump)[:2], (REFUSED, 0))
+            self.install()
+        with self.v.running():
+            self.assertEqual(self.v.ask(PREPARE, 1048577)[:2], (OK, 1048577))
+
     def test_bad_or_interrupted_upload_preserves_generation(self):
-        with self.v.running("--init"):
+        with self.v.running():
             self.install()
             for data in (b"\0" * 28, self.value[1:], self.value[:-1], self.value + self.value):
                 self.assertEqual(self.v.ask(APPEND, 1, self.base, data)[0], REFUSED)
@@ -94,7 +102,7 @@ class StorageProtocol(unittest.TestCase):
         self.check(False)
 
     def test_cut_after_installed_generation(self):
-        with self.v.running("--init"):
+        with self.v.running():
             self.install()
             self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
         for cut in (1, 27, 28, len(self.value)-1, len(self.value)):
@@ -109,7 +117,7 @@ class StorageProtocol(unittest.TestCase):
                 self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
 
     def test_acknowledged_append_cannot_be_truncated(self):
-        with self.v.running("--init"):
+        with self.v.running():
             self.install()
             self.assertEqual(self.v.ask(APPEND, 1, self.base, self.value)[0], OK)
         original = self.replica.read_bytes()
@@ -125,7 +133,9 @@ class StorageProtocol(unittest.TestCase):
             ctypes.CDLL("libseccomp.so.2")
         except OSError:
             self.skipTest("requires libseccomp.so.2")
-        with self.v.running("--init", preexec_fn=fail_rename) as proc:
+        with self.v.running() as proc:
+            # Block exclusive creation of the staged promise after startup.
+            self.promise.with_suffix(".promise.next").touch(mode=0o600)
             with self.assertRaises((EOFError, ConnectionError)):
                 self.v.ask(PREPARE, 1)
             self.assertGreater(proc.wait(timeout=4), 0)

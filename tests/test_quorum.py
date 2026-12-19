@@ -11,7 +11,7 @@ import unittest
 
 from test_cluster import free_range
 from test_release import BLOCK, churn, cli
-from votes import GROUP, INSPECT, Voter
+from votes import INSPECT, Voter, bootstrap
 from wire import Client, SERVER, frame, server
 
 
@@ -22,12 +22,14 @@ class Group(unittest.TestCase):
     def setUp(self):
         self.stack = self.enterContext(ExitStack())
         self.port = free_range(6)
-        self.voters = [Voter(self.directory(), self.port+1+i, i) for i in range(3)]
+        paths = [self.directory() for _ in range(3)]
+        self.group = bootstrap(paths)
+        self.voters = [Voter(path, self.port+1+i, i, group=self.group) for i, path in enumerate(paths)]
         self.running = {}
         for i in range(3):
-            self.start(i, "--init")
+            self.start(i)
         self.owner = self.directory()
-        self.config = ["--quorum", str(GROUP), *(v.address() for v in self.voters)]
+        self.config = ["--quorum", str(self.group), *(v.address() for v in self.voters)]
 
     def start(self, i, *flags):
         self.running[i] = self.stack.enter_context(self.voters[i].running(*flags))
@@ -170,14 +172,54 @@ class Group(unittest.TestCase):
 
     def test_election_refuses_wrong_or_repeated_identities(self):
         a, b, c = [v.address() for v in self.voters]
-        for flags in (["--quorum", str(GROUP), a, a, c],
-                      ["--quorum", str(GROUP), b, a, c],
-                      ["--quorum", str(GROUP+1), a, b, c],
-                      ["--quorum", str(GROUP), a, b, c, "--init"],
+        for flags in (["--quorum", str(self.group), a, a, c],
+                      ["--quorum", str(self.group), b, a, c],
+                      ["--quorum", str(self.group+1), a, b, c],
+                      ["--quorum", str(self.group), a, b, c, "--init"],
                       ["--standby"]):
             result = cli(*flags, "--dir", self.owner, "--port", str(self.port))
             self.assertGreater(result.returncode, 0, result)
         self.assertFalse((self.owner / "ratdis.mirror").exists())
+
+    def test_erased_voter_cannot_vote_and_rebuild_fences_old_majority(self):
+        self.kill(2)
+        with self.leader() as (port, _), Client(port) as c:
+            self.assertEqual(c.command("SET", "key", "must survive"), b"OK")
+        self.kill(0)
+        self.kill(1)
+        self.start(2)
+        # Reuse B's address and member number with a freshly created disk.
+        fresh = [self.directory() for _ in range(3)]
+        new = bootstrap(fresh)
+        self.assertNotEqual(new, self.group)
+        impostor = Voter(fresh[1], self.voters[1].port, 1, group=self.group)
+        for flag in ("--init", "--init-only", "--check"):
+            self.assertGreater(cli(*impostor.args()[1:], flag).returncode, 0)
+        with Voter(fresh[1], self.voters[1].port, 1, group=new).running():
+            failed = cli(*self.config, "--dir", self.owner, "--port", str(self.port))
+            self.assertGreater(failed.returncode, 0)
+            self.assertIn(b"majority", failed.stderr)
+        self.kill(2)
+        # Recover from A and C. A is the only survivor with this write.
+        dest = [self.directory() for _ in range(3)]
+        rebuild = ["--rebuild-group", str(self.group), "0", "1"]
+        one, two = self.voters[0].path, self.voters[2].path
+        for invalid in (["0", one, "0", one], ["0", one, "1", two], ["0", one, "2", fresh[2]]):
+            self.assertGreater(cli(*rebuild, *invalid, *dest).returncode, 0)
+            self.assertFalse((one / "ratdis.retired").exists())
+        ok = cli(*rebuild, "2", two, "0", one, *dest)
+        self.assertEqual(ok.returncode, 0, ok)
+        restored = int(ok.stdout)
+        self.assertNotIn(restored, (self.group, new))
+        for i in (0, 2):
+            self.assertGreater(cli(*self.voters[i].args()[1:], "--check").returncode, 0)
+            self.assertTrue((self.voters[i].path / "ratdis.retired").exists())
+        voters = [Voter(d, self.port+1+i, i, group=restored) for i, d in enumerate(dest)]
+        for a, b in ((1, 2), (0, 1), (0, 2)):
+            with voters[a].running(), voters[b].running():
+                config = ["--quorum", str(restored), *(v.address() for v in voters)]
+                with server(*config, "--dir", self.directory(), port=self.port) as (port, _), Client(port) as c:
+                    self.assertEqual(c.command("GET", "key"), b"must survive")
 
     def test_resets_do_not_promote_owner_mirror(self):
         with self.leader() as (port, _), Client(port) as c:

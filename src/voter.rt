@@ -42,14 +42,28 @@ fn read_metadata(file: &mut File, id: Identity, kind: u8) -> io::Result<Message>
     Ok(header)
 }
 
-fn create(dir: &Directory, id: Identity) -> io::Result<()> {
-    for name in [META, META_NEXT, DATA, DATA_NEXT] {
-        if dir.exists(name)? { return Err(ErrorKind::AlreadyExists.into()); }
-    }
+const RETIRED: &str = "ratdis.retired";
+
+// Only offline group creation can make a fresh promise. No CLI parameter can
+// select its incarnation. Thus a wiped voter cannot vote for a live group.
+fn create(dir: &Directory, id: Identity, source: Option<&mut Voter>) -> io::Result<()> {
     let mut file = dir.open(DATA, true)?;
-    file.write_all(&Message::new(rpc::SNAPSHOT, 0, rpc::empty()).encode(id))?;
-    file.write_all(&journal::signature(id.count, id.owner))?;
-    frontier::stamp(&file, journal::HEADER)?;
+    let mut start = rpc::empty();
+    if let Some(v) = &source { start.bytes = v.point.bytes; }
+    file.write_all(&Message::new(rpc::SNAPSHOT, 0, start).encode(id))?;
+    if let Some(v) = source {
+        v.file.seek(SeekFrom::Start(rpc::HEADER as u64))?;
+        let mut left = start.bytes;
+        while left > 0 {
+            let n = left.min(rpc::CHUNK);
+            v.file.read_exact(&mut v.buffer[..n])?;
+            file.write_all(&v.buffer[..n])?;
+            left -= n;
+        }
+    } else {
+        file.write_all(&journal::signature(id.count, id.owner))?;
+    }
+    frontier::stamp(&file, start.bytes)?;
     file.sync_all()?;
     dir.sync()?;
     let mut meta = dir.open(META, true)?;
@@ -59,12 +73,11 @@ fn create(dir: &Directory, id: Identity) -> io::Result<()> {
 }
 
 impl Voter {
-    fn open(dir: Directory, id: Identity, init: bool, offline: bool, recover: bool, clock: Clock) -> io::Result<Self> {
+    fn open(dir: Directory, id: Identity, offline: bool, recover: bool, clock: Clock) -> io::Result<Self> {
         if dir.exists("ratdis.wal")? || dir.exists("ratdis.mirror")? {
             return Err(rpc::invalid());
         }
         dir.check_failure(recover)?;
-        if init { create(&dir, id)?; }
         let mut meta = dir.open(META, false)?;
         if meta.metadata()?.len() != rpc::HEADER as u64 { return Err(rpc::invalid()); }
         let saved = read_metadata(&mut meta, id, rpc::PROMISE)?;
@@ -85,7 +98,7 @@ impl Voter {
             return Err(rpc::invalid());
         }
         point.bytes = end;
-        if !init && (!offline || recover) {
+        if !offline || recover {
             dir.discard(META_NEXT, &id.tag(rpc::PROMISE))?;
             dir.discard(DATA_NEXT, &id.tag(rpc::SNAPSHOT))?;
             file = frontier::renew(&dir, &mut file, rpc::HEADER, end, DATA_NEXT, DATA)?;
@@ -191,9 +204,12 @@ impl Voter {
     }
 }
 
-pub fn run(dir: Directory, id: Identity, init: bool, offline: bool, recover: bool, clock: Clock,
+pub fn run(dir: Directory, id: Identity, offline: bool, recover: bool, clock: Clock,
     address: (std::net::Ipv4Addr, u16)) -> io::Result<()> {
-    let mut voter = Voter::open(dir, id, init, offline, recover, clock)?;
+    if dir.exists(RETIRED)? {
+        return Err(io::Error::new(ErrorKind::InvalidData, "retired voter cannot rejoin"));
+    }
+    let mut voter = Voter::open(dir, id, offline, recover, clock)?;
     if offline {
         let term = voter.promise;
         let bytes = voter.point.bytes;
@@ -241,4 +257,66 @@ pub fn run(dir: Directory, id: Identity, init: bool, offline: bool, recover: boo
             }
         }
     }
+}
+
+fn small(text: &str) -> io::Result<u8> {
+    if !text.as_bytes().iter().all(|b| b.is_ascii_digit()) { return Err(rpc::invalid()); }
+    text.parse::<u8>().map_err(|_| rpc::invalid())
+}
+
+fn retire(dir: &Directory) -> io::Result<()> {
+    let f = dir.open(RETIRED, !dir.exists(RETIRED)?)?;
+    if f.metadata()?.len() != 0 { return Err(rpc::invalid()); }
+    f.sync_all()?;
+    dir.sync()
+}
+
+// A rebuild is an offline election from two *distinct*, intact survivors.
+// Fence the old majority durably before the first new member is writable.
+// A failure midway can be retried with the same sources and fresh targets.
+pub fn bootstrap(rebuild: bool, args: &[String]) -> io::Result<u64> {
+    if args.len() != (if rebuild { 10 } else { 5 }) { return Err(rpc::invalid()); }
+    let base = if rebuild { 1 } else { 0 };
+    let owner = small(&args[base])?;
+    let count = small(&args[base+1])?;
+    let mut number = [0u8; 8];
+    if linux::getrandom(&mut number, 0) != 8 { return Err(rpc::invalid()); }
+    let group = u64::from_le_bytes(number);
+    let mut id = Identity::new(group, count, owner, 0).ok_or_else(rpc::invalid)?;
+    let mut dest = Vec::new();
+    for path in &args[args.len()-3..] {
+        let dir = Directory::lock(path.as_str())?;
+        for name in [META, DATA, META_NEXT, DATA_NEXT, RETIRED, "ratdis.wal",
+            "ratdis.mirror", "ratdis.failed"] {
+            if dir.exists(name)? { return Err(ErrorKind::AlreadyExists.into()); }
+        }
+        dest.push(dir);
+    }
+    let mut source = None;
+    let mut other = None;
+    if rebuild {
+        let old = args[0].parse::<u64>().map_err(|_| rpc::invalid())?;
+        let i = small(&args[3])?;
+        let j = small(&args[5])?;
+        if old == group || i == j { return Err(rpc::invalid()); }
+        let a = Voter::open(Directory::lock(&args[4])?,
+            Identity::new(old, count, owner, i).ok_or_else(rpc::invalid)?, true, false, Clock::start()?)?;
+        let b = Voter::open(Directory::lock(&args[6])?,
+            Identity::new(old, count, owner, j).ok_or_else(rpc::invalid)?, true, false, Clock::start()?)?;
+        retire(&a.dir)?;
+        retire(&b.dir)?;
+        if consensus::newer(a.point, b.point) {
+            source = Some(a);
+            other = Some(b);
+        } else {
+            source = Some(b);
+            other = Some(a);
+        }
+    }
+    for i in 0..3 {
+        id.member = i as u8;
+        create(&dest[i], id, source.as_mut())?;
+    }
+    drop(other); // Hold both locks until the last new promise is durable.
+    Ok(group)
 }

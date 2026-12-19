@@ -23,6 +23,7 @@ BUGS = [
     ("journal-crc", "^ 0x82f63b78;", "^ 0x82f63b79;"),
     ("consensus-majority", "(b && c)", "(b || c)"),
     ("consensus-grant", "next > promised", "next >= promised"),
+    ("consensus-grant", "next - promised <= 1048576", "next - promised <= 1048577"),
     ("consensus-newer", "x.bytes > y.bytes", "x.bytes >= y.bytes"),
     ("consensus-follows", "promised == start.term", "promised >= start.term"),
     ("consensus-replace", "newer(next, old)", "true"),

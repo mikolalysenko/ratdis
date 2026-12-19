@@ -4,13 +4,13 @@ The optional three-voter profile is for **crash faults on authenticated, trusted
 
 ## Member identity and storage
 
-Give each shard incarnation a unique positive 64-bit group number. Voters 0, 1 and 2 for that group agree on the shard index and total owner count. The assigned member number forms part of the file signatures and every message. Never point two membership positions at one volume. Use a separate private directory for every role.
+Create all three voters together with `--new-group`. Ratdis obtains a new positive 64-bit incarnation from the operating system. No initialization command accepts a caller-selected group ID. As with any random identifier, uniqueness is an assumption. Voters 0, 1 and 2 for that group agree on the shard index and total owner count. The assigned member number forms part of the file signatures and every message. Never point two membership positions at one volume. Use a separate private directory for every role.
 
 * `ratdis.promise` holds the highest promised term. A higher promise is written to a separate file and synced, renamed into place and followed by a directory sync. A new promise leaves the previously accepted data available for transfer.
-* `ratdis.replica` contains a fixed 60-byte snapshot header followed by the [owner WAL](design.md#journal-v1-layout). The header names the accepted term, generation and original snapshot length. Only complete data outside that length may advance the offset. Recovery refuses an incomplete base or an invalid record. A short final append may be trimmed.
+* `ratdis.replica` contains a fixed 60-byte snapshot header followed by the [owner WAL](design.md#journal-v1-layout). The header names the accepted term, generation and original snapshot length. A mandatory [committed length attribute](storage.md) protects the whole accepted prefix. Recovery refuses any cut before the boundary and discards uncommitted bytes beyond it.
 * `.next` files hold interrupted replacements. The current name is authoritative. A failed storage barrier stops that process. Inspect the original media before resuming it. These files contain plaintext.
 
-The initial position is term 0, generation 0, offset 16. At that position the voter stores an empty WAL and accepts no appends. Compare positions lexicographically by term, generation and complete byte length. A new generation can be shorter because it contains a compacted state.
+New voters start at term 0, generation 0, offset 16. A rebuilt group starts at the same term and generation with a shared recovered prefix. No voter accepts appends at term 0. Compare positions lexicographically by term, generation and complete byte length. A new generation can be shorter because it contains a compacted state.
 
 ## Internal messages
 
@@ -32,10 +32,10 @@ One request at a time per TCP connection. All integer fields are little-endian. 
 | Operation | Required behavior |
 |---|---|
 | INSPECT (1) | Report current promise and position. The busy flag can defer an election. |
-| PREPARE (2) | Grant a strictly higher term only if eligible. Persist the promise before replying with the accepted position. |
+| PREPARE (2) | Grant a strictly higher term only if eligible, advancing by at most 1,048,576 per request. Persist the promise before replying with the accepted position. |
 | FETCH (3) | Return the named WAL bytes only for an exact match of the promise and position. |
 | INSTALL (4) | Read a complete WAL of the specified length. Validate and durably switch to the newer position in the promised term. |
-| APPEND (5) | Require exactly the installed term, generation and predecessor length. Bound the payload to 1 MiB, check its integrity, append and data-sync. Zero bytes requests a read barrier. |
+| APPEND (5) | Require exactly the installed term, generation and predecessor length. Bound the payload to 1 MiB, check its integrity, append, sync data and publish the durable boundary. Zero bytes requests a read barrier. |
 | OK (6) / REFUSED (7) | Report the durable state. Drop a refused or malformed connection. |
 | PROMISE (8) / SNAPSHOT (9) | Disk headers only. |
 
@@ -49,16 +49,18 @@ Use one terminal per process. This example puts all three voters on the same mac
 
 ```sh
 mkdir -m 700 v0 v1 v2 owner standby
-ratdis --voter 721 0 0 1 --dir v0 --port 7400 --init
-ratdis --voter 721 1 0 1 --dir v1 --port 7401 --init
-ratdis --voter 721 2 0 1 --dir v2 --port 7402 --init
+group=$(ratdis --new-group 0 1 v0 v1 v2)
+printf '%s\n' "$group"
+ratdis --voter "$group" 0 0 1 --dir v0 --port 7400
+ratdis --voter "$group" 1 0 1 --dir v1 --port 7401
+ratdis --voter "$group" 2 0 1 --dir v2 --port 7402
 ```
 
-The voter arguments give the group, voter index, shard index and number of shards. Omit `--init` on every subsequent start. The owner connects to these endpoints in index order.
+The voter arguments give the group, voter index, shard index and number of shards. Record the printed ID and set `group` in each terminal. Voters always require existing, matching files. Move each directory with attributes intact to its host once before starting it. Do not leave usable copies of initial or old images. The owner connects to these endpoints in index order.
 
 ```sh
-ratdis --dir owner --port 6380 --quorum 721 127.0.0.1:7400 127.0.0.1:7401 127.0.0.1:7402
-ratdis --dir standby --port 6380 --quorum 721 127.0.0.1:7400 127.0.0.1:7401 127.0.0.1:7402 --standby
+ratdis --dir owner --port 6380 --quorum "$group" 127.0.0.1:7400 127.0.0.1:7401 127.0.0.1:7402
+ratdis --dir standby --port 6380 --quorum "$group" 127.0.0.1:7400 127.0.0.1:7401 127.0.0.1:7402 --standby
 ```
 
 Use the second command only for a waiting contender. It retries an election if fewer than two voters are eligible. A recent confirmation can suppress an election for three seconds. An active owner contacts voters on each group and at least attempts a heartbeat on an idle 400 ms timeout. Losing a majority terminates the owner. A supervisor should restart a stopped contender. If a paused owner still holds the same port, a new process cannot bind it until it is released. For different hosts use a stable client endpoint with external health routing. Ratdis never moves an IP address.
@@ -66,3 +68,17 @@ Use the second command only for a waiting contender. It retries an election if f
 The owner has a disposable `ratdis.mirror` file. Every election recovers from an actual majority. Only their persistent storage provides durability. After a voter returns, the serving owner periodically attempts to bring it up to date. A stalled disk, initial recovery, replacement or repair can delay a whole shard. There is no real-time availability guarantee.
 
 For a cluster, start one separate group per range, using the same shard index and count on all its voters. Pass the usual `--cluster BASE COUNT` to each owner. Use `--advertise IP,IP,...` in the same slot order everywhere. If one group is fenced, the other groups still serve their own ranges.
+
+## Permanent voter loss
+
+A blank disk cannot grant under the original group. A voter more than 1,048,576 terms behind cannot catch up in one ballot. In either case use an offline group replacement. Keep the two intact members serving while planning downtime. Stop every owner and standby and fence the old network endpoints. Stop both surviving voters. Record the group ID and member numbers. If a survivor needs suffix repair or has a failure marker, follow the [storage procedure](storage.md) on the original host first.
+
+Move the two surviving directories to the same maintenance host with exclusive custody, file modes and extended attributes intact. In the following example members 0 and 2 of a single-shard deployment survived. Allocate room for three new replicas in empty private directories.
+
+```sh
+mkdir -m 700 replacement0 replacement1 replacement2
+replacement=$(ratdis --rebuild-group "$group" 0 1 0 v0 2 v2 replacement0 replacement1 replacement2)
+printf '%s\n' "$replacement"
+```
+
+The command locks both original directories, validates both identities and both committed prefixes, and durably retires both voters before creating any new voter. It uses the greatest accepted term, generation and length. A later unacknowledged operation may survive. Every new member gets that prefix and a common fresh group ID. The original directories become ineligible to vote. If interrupted, keep all clients fenced, retain the two originals and retry with the same pair and unused replacement directories. Only activate one successful result. Never remove a retirement marker. Update all endpoints and owner configurations together. Verify each new voter offline, then start voters and owners. Do not let a former group receive traffic. Losing two durable members removes the quorum recovery guarantee.

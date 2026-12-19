@@ -20,10 +20,11 @@ pub fn majority(a: bool, b: bool, c: bool) -> bool
 // promises and the read/write quorum are the safety conditions.
 #[total]
 pub fn grant(promised: u64, next: u64, busy: bool) -> bool
-    ensures { result ≡ (ltb promised next && not busy) }
-    ensures strict { result ≡ true → promised < next }
+    ensures { result ≡ (ltb promised next && leb next (promised + 1048576) && not busy) }
+    ensures strict { result ≡ true → (promised < next) × (next ≤ promised + 1048576) }
 {
-    next > promised && !busy
+    // A corrupted proposal must not consume an arbitrary number of terms.
+    next > promised && next - promised <= 1048576 && !busy
 }
 
 #[total]
