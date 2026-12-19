@@ -147,8 +147,12 @@ to the affected owner. It commits a change with `KEEPTTL` while the
 volume is locked. The driver checks refusal of competing opens, the
 missing old path and a wrong owner identity. Each restart must recover
 the exact prefix, marker, value and deadline. A fresh write must extend
-that prefix and preserve the deadline. The final pass checks all 16,384
-slots and every advertised range. Automatic compaction is disabled.
+that prefix and preserve the deadline. After all moves the driver
+kills owner zero again and appends six bytes past the committed boundary
+in its stopped temporary journal. The offline check must reject that
+tail and leave every byte intact. Ordinary startup must recover exactly
+the committed prefix. The final pass checks all 16,384 slots and every
+advertised range. Automatic compaction is disabled.
 
 `stop_to_ready_ms` includes lock acquisition, negative probes, a survivor
 write round, an offline check and startup. `slots_by_cpu` counts slots

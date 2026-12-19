@@ -133,13 +133,19 @@ The header does not grant exclusive ownership.
    [offline recovery](storage.md#restart-and-operator-actions). Never
    fall back to an earlier image after writes may have resumed.
 
-[Relocate.antt](../specs/Relocate.antt) separates three claims. `pause`
+[Relocate.antt](../specs/Relocate.antt) separates four claims. `pause`
 drops the stopped owner's queue. For any state left there, every
 surviving queue can keep its exact order and replies with its given
 inputs. `restored` gives the same table including deadlines, clock floor,
 synchronized length and signature across a successful replay. `resumed`
 connects new publications to that same committed prefix under the
-new descriptor until the next journal replacement.
+new descriptor until the next journal replacement. Finally, `again`
+covers another stop after any number of commands and commits ending
+at a clean boundary. With a valid, replayable starting image, the
+whole published prefix remains replayable. On a bounded, healthy
+device with that prefix, matching header and frontier, the next startup
+reader must succeed and return the final table and clock floor. Bytes
+after that frontier may be arbitrary, including part of a later write.
 
 The replay premises include a sound source table, clean standalone
 journals, unchanged topology, a matching commit marker and header,
