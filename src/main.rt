@@ -4,6 +4,7 @@
 mod cache;
 mod cluster;
 mod command;
+mod consensus;
 mod journal;
 mod net;
 mod policy;

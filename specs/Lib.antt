@@ -1,4 +1,6 @@
 pub mod Recovery
+pub mod Consensus
+pub from Consensus use two, newer
 pub from Recovery use width, Mutation, fields, sealed, encoded, Word
 pub mod Map
 pub from Map use Unique, OnlyAt

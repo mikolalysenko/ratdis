@@ -1,0 +1,68 @@
+// Pure decisions shared by the owner and voters. A position names a prefix in
+// one immutable snapshot generation. Only a new generation can shrink it.
+#![dialect(Rattle)]
+
+#[derive(Clone, Copy)]
+pub struct Position {
+    pub term: u64,
+    pub generation: u64,
+    pub bytes: usize,
+}
+
+#[total]
+pub fn majority(a: bool, b: bool, c: bool) -> bool
+    ensures { result ≡ specs.two a b c }
+{
+    (a && b) || (a && c) || (b && c)
+}
+
+// A local timeout suppresses unnecessary elections. Strict persistent
+// promises and the read/write quorum are the safety conditions.
+#[total]
+pub fn grant(promised: u64, next: u64, busy: bool) -> bool
+    ensures { result ≡ (ltb promised next && not busy) }
+    ensures strict { result ≡ true → promised < next }
+{
+    next > promised && !busy
+}
+
+#[total]
+pub fn newer(x: Position, y: Position) -> bool
+    ensures {
+        result ≡ specs.newer x.term x.generation x.bytes y.term y.generation y.bytes
+    }
+{
+    if x.term != y.term { return x.term > y.term; }
+    if x.generation != y.generation { return x.generation > y.generation; }
+    x.bytes > y.bytes
+}
+
+#[total]
+pub fn replace(promised: u64, old: Position, next: Position) -> bool
+    ensures {
+        result ≡ (ltb 0 promised && eqb promised next.term && leb 16 next.bytes
+            && leb next.bytes 1073741824 &&
+            specs.newer next.term next.generation next.bytes old.term old.generation old.bytes)
+    }
+    ensures fenced { result ≡ true → next.term ≡ promised }
+{
+    promised != 0 && promised == next.term && next.bytes >= 16 &&
+        next.bytes <= crate::journal::LIMIT && newer(next, old)
+}
+
+// A zero-byte append is a read barrier. Even a read must carry the latest
+// promised term and the currently installed predecessor.
+#[total]
+pub fn follows(promised: u64, old: Position, start: Position, size: usize) -> bool
+    ensures {
+        result ≡ (ltb 0 promised && eqb promised start.term && eqb start.term old.term
+            && eqb start.generation old.generation && eqb start.bytes old.bytes
+            && leb 16 old.bytes && leb size 1048576 && leb (old.bytes + size) 1073741824)
+    }
+    ensures fenced { result ≡ true → (start.term ≡ promised) × (old.term ≡ promised) }
+    ensures safe { result ≡ true → (start.bytes ≡ old.bytes) × (old.bytes + size ≤ 1073741824) }
+{
+    promised != 0 && promised == start.term && start.term == old.term &&
+        start.generation == old.generation && start.bytes == old.bytes &&
+        old.bytes >= 16 && size <= 1048576 && old.bytes <= crate::journal::LIMIT - size
+}

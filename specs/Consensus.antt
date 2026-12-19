@@ -1,0 +1,253 @@
+-- A bit for each of three fixed, separately identified voters. A repeated
+-- response cannot add a second vote to the same position.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Logic use ◌⊎◌, ◌↔◌
+from std.Path use ◌≡◌
+
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Logic use inl, inr
+from RattleGenerated.Prelude use ⊤
+from std.Path use refl, sym, ap, ◌∙◌
+from Rattle.ratdis.specs.Recovery use Mutation
+
+abbrev pub two : Bool → Bool → Bool → Bool
+two a b c = (a && b) || (a && c) || (b && c)
+
+abbrev pub newer : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+newer t g n u h m = ltb u t || (eqb u t && (ltb h g || (eqb h g && ltb m n)))
+
+pub data Voter : Type 0 where
+  first second third : Voter
+
+pub record Votes : Type 0 where
+  pub a : Bool
+  pub b : Bool
+  pub c : Bool
+
+abbrev pub quorum : Votes → Type 0
+quorum q = two q.a q.b q.c ≡ true
+
+abbrev pub has : Votes → Voter → Type 0
+has q first = q.a ≡ true
+has q second = q.b ≡ true
+has q third = q.c ≡ true
+
+pub intersection : (p q : Votes) → quorum p → quorum q →
+    (v : Voter) × has p v × has q v
+intersection p q left right =
+    let v = cond (p.a && q.a) first (cond (p.b && q.b) second third) in
+    (v, grind, grind)
+
+-- One failed voter leaves a quorum. Two failures never do.
+pub budget : (a b c : Bool) →
+    (two a b c ≡ true) ↔ ((a ≡ true × b ≡ true) ⊎ (a ≡ true × c ≡ true) ⊎ (b ≡ true × c ≡ true))
+budget a b c = grind
+
+-- A stable voter trace. A prepare changes the promise and holds the accepted
+-- prefix fixed. An accept can only advance within the promise. A read barrier,
+-- an intact restart and loss of an unanswered request can all stutter.
+pub record Point : Type 0 where
+  pub term : ℕ
+  pub generation : ℕ
+  pub bytes : ℕ
+
+abbrev pub at_most : Point → Point → Type 0
+at_most x y = newer x.term x.generation x.bytes y.term y.generation y.bytes ≡ false
+
+pub transitive : (x y z : Point) → at_most x y → at_most y z → at_most x z
+transitive x y z p q = grind
+
+pub term_le : (x y : Point) → at_most x y → x.term ≤ y.term
+term_le x y p = grind
+
+pub record Cell : Type 0 where
+  pub promise : ℕ
+  pub candidate : ℕ
+  pub latest : Point
+
+abbrev pub step : Cell → Cell → Type 0
+step x y =
+    ((x.promise < y.promise) × (x.latest ≡ y.latest)) ⊎
+    ((x.promise ≡ y.promise) × (x.candidate ≡ y.candidate) ×
+        (y.latest.term ≡ y.promise) × at_most x.latest y.latest) ⊎ (x ≡ y)
+
+abbrev pub stable : Cell → Cell → Type 0
+stable x y = (x.promise ≤ y.promise)
+    × (x.promise ≡ y.promise → x.candidate ≡ y.candidate)
+    × at_most x.latest y.latest
+
+pub advances : (x y : Cell) → step x y → stable x y
+advances x y event = grind
+
+pub compose : (x y z : Cell) → stable x y → stable y z → stable x z
+compose x y z p q = (omega, grind, transitive x.latest y.latest z.latest p.2 q.2)
+
+abbrev pub initial : Cell
+initial = record { promise = 0; candidate = 0; latest = record { term = 0; generation = 0; bytes = 16 } }
+
+abbrev pub legal : Cell → List Cell → Type 0
+legal _ [] = ⊤
+legal x (y ∷ ys) = step x y × legal y ys
+
+abbrev pub seen : Cell → List Cell → Type 0
+seen _ [] = ⊥
+seen z (y ∷ ys) = (z ≡ y) ⊎ seen z ys
+
+pub progress : (x : Cell) (xs : List Cell) (z : Cell) → legal x xs → seen z xs → stable x z
+progress x [] z _ never = absurd never
+progress x (y ∷ ys) z path (inl eq) = grind only (eq, advances x y path.0)
+progress x (y ∷ ys) z path (inr there) =
+    compose x y z (advances x y path.0) (progress y ys z path.1 there)
+
+pub ordered : (x : Cell) (xs : List Cell) (y z : Cell) →
+    legal x xs → seen y xs → seen z xs → stable y z ⊎ stable z y
+ordered x [] y z _ never _ = absurd never
+ordered x (w ∷ ws) y z path (inl here) second_seen =
+    inl (grind only (here, second_seen, progress w ws z path.1))
+ordered x (w ∷ ws) y z path (inr there) (inl here) =
+    inr (grind only (here, progress w ws y path.1 there))
+ordered x (w ∷ ws) y z path (inr left) (inr right) =
+    ordered w ws y z path.1 left right
+
+pub record Trace : Type 0 where
+  pub history : Voter → List Cell
+  pub valid : (v : Voter) → legal initial (history v)
+
+-- Reports can arrive arbitrarily late. They refer to durable states in a
+-- voter's trace. No simultaneous sample of the three voters is assumed.
+pub record Reports (tr : Trace) (term : ℕ) : Type 0 where
+  pub set : Votes
+  pub enough : quorum set
+  pub cells : Voter → Cell
+  pub occurred : (v : Voter) → has set v → seen (cells v) (tr.history v)
+  pub promised : (v : Voter) → has set v → (cells v).promise ≡ term
+
+pub record Election (tr : Trace) (term : ℕ) (parent : Point) : Type 0 where
+  pub reports : Reports tr term
+  pub source : Voter
+  pub granted : has reports.set source
+  pub selected : (reports.cells source).latest ≡ parent
+  pub earlier : parent.term < term
+  pub maximum : (v : Voter) → has reports.set v → at_most (reports.cells v).latest parent
+
+pub record Published (tr : Trace) (p : Point) : Type 0 where
+  pub reports : Reports tr p.term
+  pub accepted : (v : Voter) → has reports.set v → (reports.cells v).latest ≡ p
+
+-- A persistent promise binds the identity of the first successful contender
+-- for this term at that voter. Contenders are distinct election attempts.
+pub single_leader : (tr : Trace) (term i j : ℕ) (p q : Reports tr term) →
+    ((v : Voter) → has p.set v → (p.cells v).candidate ≡ i) →
+    ((v : Voter) → has q.set v → (q.cells v).candidate ≡ j) → i ≡ j
+single_leader tr term i j p q mine yours =
+    let hit = intersection p.set q.set p.enough q.enough in
+    let v = hit.0 in
+    let cmp = ordered initial (tr.history v) (p.cells v) (q.cells v) (tr.valid v)
+                (p.occurred v hit.1) (q.occurred v hit.2) in
+    grind only (cmp, mine v hit.1, yours v hit.2, p.promised v hit.1, q.promised v hit.2)
+
+-- At the intersecting voter a lower-term acknowledgement must precede a
+-- higher-term promise, even if its network response arrives afterwards.
+pub selected_prefix : (tr : Trace) (p parent : Point) (term : ℕ) →
+    Published tr p → p.term < term → Election tr term parent → at_most p parent
+selected_prefix tr p parent term done lt election =
+    let a = done.reports in
+    let b = election.reports in
+    let hit = intersection a.set b.set a.enough b.enough in
+    let v = hit.0 in
+    let cmp = ordered initial (tr.history v) (a.cells v) (b.cells v) (tr.valid v)
+                (a.occurred v hit.1) (b.occurred v hit.2) in
+    let earlier : at_most p (b.cells v).latest =
+        grind only (lt, cmp, a.promised v hit.1, b.promised v hit.2, done.accepted v hit.1) in
+    transitive p (b.cells v).latest parent earlier (election.maximum v hit.2)
+
+-- Stamp each successful mutation with its first visible generation/offset
+-- in this leader's execution. A snapshot carries prior edits forward. These
+-- are logical histories. Compaction can discard their physical encodings.
+pub record Edit : Type 0 where
+  pub generation : ℕ
+  pub bytes : ℕ
+  pub mutation : Mutation
+
+abbrev pub visible : Point → List Edit → List Mutation
+visible _ [] = []
+visible p (e ∷ es) = cond (newer 0 e.generation e.bytes 0 p.generation p.bytes)
+    [] (e.mutation ∷ visible p es)
+
+abbrev pub prefix : List Mutation → List Mutation → Type 0
+prefix xs ys = (zs : List Mutation) × (ys ≡ xs ++ zs)
+
+pub joined : (xs ys zs : List Mutation) → prefix xs ys → prefix ys zs → prefix xs zs
+joined xs ys zs (p, e) (q, f) =
+    (p ++ q, f ∙ ap (λ (l : List Mutation). l ++ q) e ∙ append_assoc xs p q)
+
+pub one_chain : (x y : Point) (es : List Edit) → x.term ≡ y.term → at_most x y →
+    prefix (visible x es) (visible y es)
+one_chain x y [] eq le = ([], refl)
+one_chain x y (e ∷ es) eq le =
+    let tail = one_chain x y es eq le in
+    let matched : prefix (e.mutation ∷ visible x es) (e.mutation ∷ visible y es) =
+        (tail.0, ap (λ (l : List Mutation). e.mutation ∷ l) tail.1) in
+    let skipped = newer 0 e.generation e.bytes 0 x.generation x.bytes in
+    (cond skipped (visible y (e ∷ es)) tail.0, grind only (eq, le, matched.1))
+
+abbrev pub Streams : Type 0
+Streams = ℕ → List Edit
+
+abbrev pub view : Streams → Point → List Mutation
+view lines p = visible p (lines p.term)
+
+-- A new owner must copy the selected state before appending any edits.
+-- Each link is one actual election and transfer, ending at the initial term.
+abbrev pub descends : Trace → Streams → Point → List Point → Type 0
+descends tr lines p [] = p.term ≡ 0
+descends tr lines p (parent ∷ rest) =
+    Election tr p.term parent × prefix (view lines parent) (view lines p)
+        × descends tr lines parent rest
+
+-- Every acknowledged history is preserved, even through arbitrarily many
+-- changes of leader and snapshot generation. A newer, unacknowledged suffix
+-- can survive. No bound on message delays or relation between clocks is used.
+pub preservation : (tr : Trace) (lines : Streams) (p y : Point) (ancestors : List Point) →
+    Published tr p → at_most p y → descends tr lines y ancestors →
+    prefix (view lines p) (view lines y)
+preservation tr lines p y [] accepted le start =
+    let same : p.term ≡ y.term = omega only (start, term_le p y le) in
+    let same_line = one_chain p y (lines y.term) same le in
+    (same_line.0, grind only (same, same_line.1))
+preservation tr lines p y (x ∷ xs) accepted le path =
+    let cases : (p.term ≡ y.term) ⊎ (p.term < y.term) = grind only (term_le p y le) in
+    elim cases [
+        inl same ↦ let match = one_chain p y (lines y.term) same le in (match.0, grind only (same, match.1))
+      | inr older ↦
+          let prev = selected_prefix tr p x y.term accepted older path.0 in
+          let before = preservation tr lines p x xs accepted prev path.2 in
+          joined (view lines p) (view lines x) (view lines y) before path.1
+    ]
+
+-- Once a new quorum has promised, no operation begun afterwards can obtain
+-- a quorum in the old term, even a read with no mutations. A delayed reply
+-- to a previously started operation is covered separately by preservation.
+pub fenced : (tr : Trace) (old next : ℕ) (grants : Reports tr next)
+    (votes : Votes) (reply : Voter → Cell) (future : Voter → List Cell) →
+    old < next → quorum votes →
+    ((v : Voter) → has grants.set v → legal (grants.cells v) (future v)) →
+    ((v : Voter) → has votes v → seen (reply v) (future v) × ((reply v).promise ≡ old)) → ⊥
+fenced tr old next grants votes reply future greater enough legal_tail ack =
+    let hit = intersection grants.set votes grants.enough enough in
+    let v = hit.0 in
+    let later = progress (grants.cells v) (future v) (reply v)
+                    (legal_tail v hit.1) (ack v hit.2).0 in
+    omega only (greater, later.0, grants.promised v hit.1, (ack v hit.2).1)
+
+pub agreement : (tr : Trace) (lines : Streams) (x y : Point) (xs ys : List Point) →
+    Published tr x → Published tr y → descends tr lines x xs → descends tr lines y ys →
+    prefix (view lines x) (view lines y) ⊎ prefix (view lines y) (view lines x)
+agreement tr lines x y xs ys left right px py =
+    let cmp : at_most x y ⊎ at_most y x = grind in
+    elim cmp [
+        inl l ↦ inl (preservation tr lines x y ys left l py)
+      | inr r ↦ inr (preservation tr lines y x xs right r px)
+    ]
