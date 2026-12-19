@@ -47,10 +47,16 @@ def legal(history, first, last):
                 continue
             if command[0] == "GET":
                 expected, after = value, value
-            elif command[0] == "DEL":
+            elif command[0] == "GETDEL":
+                expected, after = value, None
+            elif command[0] in ("DEL", "UNLINK"):
                 expected, after = int(value is not None), None
             elif command[0] == "SET":
-                expected, after = b"OK", command[2]
+                options = command[3:]
+                applies = not (("NX" in options and value is not None) or
+                               ("XX" in options and value is None))
+                expected = value if "GET" in options else (b"OK" if applies else None)
+                after = command[2] if applies else value
             else:
                 raise AssertionError(command)
             rest = left - {i}
@@ -218,10 +224,25 @@ class Drill:
                 commands = []
                 for j in range(8):
                     k = rng.choice(KEYS)
-                    op = rng.choice(["SET", "GET", "DEL", "GET"])
-                    if j == 2:
-                        op = "SET"
-                    commands.append((op, k, rng.randbytes(20)) if op == "SET" else (op, k))
+                    # Alternate complete cycles of the original workload
+                    # with conditional changes, empty strings and swaps.
+                    # The first call after the barrier always writes so
+                    # even a torn-append drill must encounter a record.
+                    if iteration // len(MODES) % 2:
+                        op = rng.choice(["SET", "SET", "GET", "GETDEL", "UNLINK"])
+                        if j == 2:
+                            commands.append(("SET", k, rng.randbytes(20), "GET"))
+                        elif op == "SET":
+                            flags = rng.choice([("NX",), ("XX",), ("GET",), ("NX", "GET"),
+                                                ("XX", "GET", "KEEPTTL")])
+                            commands.append((op, k, rng.randbytes(rng.choice([0, 20, 20])), *flags))
+                        else:
+                            commands.append((op, k))
+                    else:
+                        op = rng.choice(["SET", "GET", "DEL", "GET"])
+                        if j == 2:
+                            op = "SET"
+                        commands.append((op, k, rng.randbytes(20)) if op == "SET" else (op, k))
                 planned.append(commands)
             ready = threading.Barrier(len(clients) + 1)
             go = threading.Event()
@@ -276,6 +297,8 @@ class Drill:
                 assert new.command("SET", "checkpoint", self.canary) == b"OK"
                 counts["histories"] += len(KEYS)
                 counts["calls"] += len(history)
+                counts["set_options"] += sum(op[0] == "SET" and len(op) > 3 for _, _, op, _ in history)
+                counts["getdel"] += sum(op[0] == "GETDEL" for _, _, op, _ in history)
                 counts["uncertain"] += sum(e[3] is UNKNOWN for e in history)
                 counts[mode] += 1
                 counts["rounds"] += 1

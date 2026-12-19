@@ -1,44 +1,18 @@
 """Look for a legal sequential history of a contended string register."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from functools import cache
 import random
 import tempfile
 from threading import Barrier
 from time import monotonic_ns
 import unittest
 
+from faults import legal
 from wire import Client, server
 
 
 def linearizable(history, final):
-    """Backtrack over overlapping calls, starting with a missing key."""
-    @cache
-    def search(todo, value):
-        if not todo:
-            return value == final
-        earliest = min(history[i][1] for i in todo)
-        for i in todo:
-            start, _, command, answer = history[i]
-            if start > earliest:
-                continue  # an unplaced call finished before this one began
-            if command[0] == "SET":
-                options = command[3:]
-                applies = not (("NX" in options and value is not None) or
-                               ("XX" in options and value is None))
-                result = value if "GET" in options else (b"OK" if applies else None)
-                after = command[2] if applies else value
-            elif command[0] == "GETDEL":
-                result, after = value, None
-            elif command[0] == "DEL":
-                result, after = int(value is not None), None
-            else:
-                result, after = value, value
-            if result == answer and search(todo - {i}, after):
-                return True
-        return False
-
-    return search(frozenset(range(len(history))), None)
+    return legal(history, None, final)
 
 
 def exercise(client, barrier, commands):
