@@ -116,6 +116,8 @@ pub from Promise use Saving, SavedTerm, Granting, Granted
 pub mod Vote
 pub from Vote use receipt, Storing, Stamped, Recording, StoredVote, Accepting, Accepted, Permitted, destination
 pub mod Observation
+pub mod Handles
+pub from Handles use handles, Rearmed
 pub mod Pool
 pub from Pool use Built, Fresh, Admission
 pub mod Sweep

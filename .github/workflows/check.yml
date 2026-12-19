@@ -83,13 +83,13 @@ jobs:
             ratdis/ratdis-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7
-      - name: Boot the checked package on ext4 and cut its power
+      - name: Exercise standalone and three-voter ext4 failure recovery
         if: inputs.disk || inputs.soak || inputs.source_run != ''
         working-directory: ratdis
         shell: bash
         timeout-minutes: 20
         run: |
-          tests/disk/guest.sh ratdis-linux-x86_64.tar.gz | tee "$RUNNER_TEMP/disk.log"
+          tests/disk/guest.sh ratdis-linux-x86_64.tar.gz both | tee "$RUNNER_TEMP/disk.log"
       - name: Save device and recovery results
         if: always() && (inputs.disk || inputs.soak || inputs.source_run != '')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -66,7 +66,20 @@ else
     qemu-system-x86_64 --version
 fi
 # Keep the AF_UNIX path short even on a runner with a long workspace name.
-TMPDIR="$work" python3 -B "$here/check.py" --server "$work/ratdis" \
-    --kernel "$work/guest/boot/vmlinuz-$kernel" --busybox "$work/guest/usr/bin/busybox" \
-    --module "$work/guest/usr/lib/modules/$kernel/kernel/drivers/block/virtio_blk.ko.xz" \
-    --mkfs /usr/sbin/mkfs.ext4 "${qemu[@]}" --cuts
+module="$work/guest/usr/lib/modules/$kernel/kernel"
+common=(--server "$work/ratdis" --kernel "$work/guest/boot/vmlinuz-$kernel"
+    --busybox "$work/guest/usr/bin/busybox" --module "$module/drivers/block/virtio_blk.ko.xz"
+    --mkfs /usr/sbin/mkfs.ext4 "${qemu[@]}")
+mode=${2:-standalone}
+case $mode in
+    standalone|quorum|both) ;;
+    *) echo "expected standalone, quorum or both" >&2; exit 2 ;;
+esac
+if [[ $mode != quorum ]]; then
+    TMPDIR="$work" python3 -B "$here/check.py" "${common[@]}" --cuts
+fi
+if [[ $mode != standalone ]]; then
+    TMPDIR="$work" python3 -B "$here/quorum.py" "${common[@]}" \
+        --module "$module/net/core/failover.ko.xz" --module "$module/drivers/net/net_failover.ko.xz" \
+        --module "$module/drivers/net/virtio_net.ko.xz"
+fi
