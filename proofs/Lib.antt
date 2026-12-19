@@ -8,7 +8,7 @@ from Rattle.ratdis.crate.needs use net-visit-io-returns-else-peers-goal, net-tur
 from Rattle.ratdis.specs.Group use state
 from native.List use set-get_or
 from Rattle.ratdis.crate.needs use net-queue-loop-i-preserved-goal
-from Rattle.ratdis.specs.Emit use Ticket, Queued
+from Rattle.ratdis.specs.Emit use Ticket, Queued, Flushing
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Prim.Native.Nat use ◌*◌
 from RattleGenerated.Prelude use None, Some
@@ -1201,7 +1201,10 @@ net-turn-io-flush-ok-always _ known =
     let done = known.gather-size in
     let s = state known.borrow-gather-2.new done.result known.borrow-gather-3.new
         known.borrow-gather-4.new known.borrow-gather.new done.io in
-    own_steps λ _ flushing. inr (s, done.ensures.io, flushing)
+    let slots : known.deref.result.now ≡ s.store.topology.slots = grind (default_tactic) in
+    own_steps λ log flushing. inr (s, done.ensures.io,
+        subst (λ data. Flushing s.store.journal s.peers data s.events s.actions s.n s.log log)
+            slots flushing)
 
 pub net-gather-io-extend-n-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-gather-io-extend-n-always-goal {𝓁}
