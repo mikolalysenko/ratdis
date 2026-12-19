@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       measure_shards:
-        description: Measure one owner and two fixed owners with reply checks
+        description: Measure balanced and skewed two- and three-owner placements with reply and capacity checks
         type: boolean
         default: false
 permissions:
@@ -106,7 +106,9 @@ jobs:
       - name: Compare shard placements with independent client CPUs
         if: inputs.measure_shards || inputs.source_run != ''
         working-directory: ratdis
-        run: python3 -B bench/scale.py bazel-bin/ratdis --trials 6
+        run: |
+          python3 -B bench/scale.py bazel-bin/ratdis --trials 6 --traffic both --capacity
+          python3 -B bench/scale.py bazel-bin/ratdis --trials 3 --owners 3 --share-clients --traffic both --capacity
       - name: Check that deliberately broken contracts are rejected
         working-directory: ratdis
         run: RATDIS_BAZEL_CACHE="$RUNNER_TEMP/rattle-cache" python3 tests/challenge.py --focused
