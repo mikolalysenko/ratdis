@@ -30,10 +30,10 @@ def bulk(value):
 
 
 def generate(workload, depth, clients, seed, *, keys=None, value_size=64, trace=TRACE,
-             hot_percent=0):
+             hot_percent=0, write_percent=10):
     """Each connection owns disjoint keys so response bytes never depend on timing."""
     rng = random.Random(seed)
-    writes = {"get": 0, "miss": 0, "mixed": trace // 10, "set": trace}[workload]
+    writes = {"get": 0, "miss": 0, "mixed": trace * write_percent // 100, "set": trace}[workload]
     is_set = bytearray([1]) * writes + bytearray(trace - writes)
     rng.shuffle(is_set)
     if keys is None:
