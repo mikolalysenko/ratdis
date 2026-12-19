@@ -1,7 +1,8 @@
 -- Relate the records staged by serving a request to the physical
 -- transition system used by the streaming recovery procedure.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use cache-Entry, journal-Journal, kv-Action, command-Store, client-Session, resp-Frame
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.types use cache-Entry, journal-Journal, kv-Action, client-Session, resp-Frame
 from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult
 from Rattle.ratdis.specs.Hash use bucket
 from Rattle.ratdis.specs.Read use Loaded, Consistent

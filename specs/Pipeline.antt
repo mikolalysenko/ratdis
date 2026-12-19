@@ -1,7 +1,8 @@
 -- A pipeline is an ordered composition of complete frame transitions.
 -- Straddling frames remain in the connection buffer for the next turn.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.types use resp-Frame, command-Store, client-Session, kv-Action, journal-Journal
+from Rattle.ratdis.specs.Filter use command-Store
+from Rattle.ratdis.types use resp-Frame, client-Session, kv-Action, journal-Journal
 from Rattle.ratdis.specs.Client use Protocol, Control
 from Rattle.ratdis.specs.Dispatch use Command, Handled
 from Rattle.ratdis.specs.Request use Header, Prefix, Frame, Layout

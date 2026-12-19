@@ -35,7 +35,7 @@ pub mod Codec
 pub from Codec use passes, extract, declared, word, Admits, checksum, Legal, admissible
 pub mod Load
 pub mod Partition
-pub from Partition use span, valid, covers
+pub from Partition use edge, valid, covers
 pub mod Replica
 pub from Replica use Verified, Assigned, Protects
 pub mod Transfer
@@ -61,7 +61,13 @@ pub mod Transition
 pub from Transition use put, clear, apply, start, Enabled, Run
 pub mod Map
 pub from Map use Unique, OnlyAt
+pub mod Mask
+pub from Mask use First
+pub mod Filter
+pub from Filter use Indexed, control_tag, fingerprint
 pub mod Hash
+pub mod Checksum
+pub from Checksum use word as four_crc, word16, wide16, wide32, SplitWord
 pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, crc32c
 
 pub from Rattle.core.specs.Numbers.Decimal use of_natural

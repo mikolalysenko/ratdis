@@ -35,7 +35,7 @@ Expect `east` after successful replay. The [automated failure tests](../tests/te
 
 ## Availability contract
 
-With S equal owners and a fixed, consistent map, A reachable owners cover exactly A × 16,384 / S slots. This is a count of slots. The fraction of useful requests served depends on traffic skew and resource limits. There is no quorum dependency across ranges. The single-copy examples here have no replica. The [replicated profile](replication.md) requires two of three independent voters per range and a reachable owner. Each reachable owner orders its operations serially. No operation spans two owners.
+With S owners and a fixed, consistent map, let Q be the integer quotient of 16,384 divided by S and R the remainder. Each owner serves Q or Q + 1 slots. Any A reachable owners cover at least A × Q and at most A × Q + min(A, R) slots. To get the exact total, add the lengths of the reachable rows reported by `CLUSTER SLOTS`. The fraction of useful requests served depends on traffic skew and resource limits. There is no quorum dependency across ranges. The single-copy examples here have no replica. The [replicated profile](replication.md) requires two of three independent voters per range and a reachable owner. Each reachable owner orders its operations serially. No operation spans two owners.
 
 | Event | Client action | Operator action |
 | --- | --- | --- |

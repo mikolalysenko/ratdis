@@ -1,0 +1,55 @@
+-- A packed lane mask need not contain only real entries. Clamp the least
+-- set bit to the actual row length. Removing that bit cannot skip a match.
+from Prim.Native.Nat use ℕ, suc, zero, bit_and, ◌≤◌, ◌<◌, ◌-◌, ◌/◌, ◌%◌, min
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from native.Bits use test_bit, test_bit_def, test_bit-zero, test_bit-suc, test_bit-bit_and,
+    test_bit-mod-two-pow, zero-test_bit, test_bit-two-pow-sub-one
+from std.Bool use true, false
+from std.Path use ◌≡◌
+
+abbrev pub First : (bits limit i : ℕ) → Type 0
+First bits limit i =
+    (i ≤ limit)
+    × ((j : ℕ) → j < i → test_bit bits j ≡ false)
+    × (i < limit → (0 < bits) × (test_bit bits i ≡ true))
+
+pub first : (bits limit n : ℕ) → limit ≤ 16 → TrailingZeros 64 bits n → First bits limit (min n limit)
+first bits limit n bound zeros =
+    (omega,
+     λ j earlier. grind only (earlier, zeros.zeros, test_bit-mod-two-pow n bits j, zero-test_bit j),
+     λ inside. let positive : 0 < bits = grind only (bound, inside, zeros.of_zero) in
+        (positive, grind only (inside, (zeros.below_one positive).1, test_bit_def bits n)))
+
+-- Subtract one from a word whose low one is at i. The digits strictly
+-- above i are unaffected. The digit at i is cleared.
+pub borrow : (bits i j : ℕ) → test_bit bits i ≡ true →
+    ((k : ℕ) → k < i → test_bit bits k ≡ false) →
+    ((i ≡ j) → test_bit (bits - 1) j ≡ false)
+    × (i < j → test_bit (bits - 1) j ≡ test_bit bits j)
+borrow bits zero zero set _ = grind only (set, test_bit-zero bits, test_bit-zero (bits - 1))
+borrow bits zero (suc j) set _ =
+    grind only (set, test_bit-zero bits, test_bit-suc bits j, test_bit-suc (bits - 1) j)
+borrow _ (suc _) zero _ _ = grind
+borrow bits (suc i) (suc j) set none =
+    let low : bits % 2 ≡ 0 = grind only (none 0 (omega), test_bit-zero bits) in
+    let half : (bits - 1) / 2 ≡ bits / 2 - 1 = omega only low in
+    let step = borrow (bits / 2) i j (grind only (set, test_bit-suc bits i))
+        (λ k before. grind only (none (suc k) (omega only before), test_bit-suc bits k)) in
+    grind only (step, half, test_bit-suc (bits - 1) j, test_bit-suc bits j)
+
+pub popped : (bits limit i j : ℕ) → First bits limit i → i < limit →
+    (j ≤ i → test_bit (bit_and bits (bits - 1)) j ≡ false)
+    × (i < j → test_bit (bit_and bits (bits - 1)) j ≡ test_bit bits j)
+popped bits limit i j old inside =
+    let change = borrow bits i j (old.2 inside).1 old.1 in
+    grind only (change, old.1 j, test_bit-bit_and bits (bits - 1) j)
+
+pub advanced : (bits limit i rest next : ℕ) → First bits limit i → i < limit →
+    rest ≡ bit_and bits (bits - 1) → First rest limit next →
+    (i < next) × ((j : ℕ) → i < j → test_bit rest j ≡ test_bit bits j)
+advanced bits limit i rest next old inside cleared new =
+    (grind only (cleared, popped bits limit i next old inside, new.2, inside),
+        λ j after. grind only (cleared, (popped bits limit i j old inside).1 after))
+
+pub every : (i : ℕ) → i < 16 → test_bit 65535 i ≡ true
+every i small = grind only (small, test_bit-two-pow-sub-one 16 i)

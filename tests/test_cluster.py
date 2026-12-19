@@ -9,9 +9,10 @@ import subprocess
 import tempfile
 import unittest
 
-from wire import Client, Error, SERVER, server
+from wire import Client, Error, SERVER, redis, running, server
 
 CLI = os.environ.get("REDIS_CLI") or shutil.which("redis-cli")
+REDIS = os.environ.get("REDIS_SERVER") or shutil.which("redis-server")
 
 
 def free_range(n):
@@ -53,25 +54,94 @@ def slot_keys():
 class Cluster(unittest.TestCase):
     def test_every_slot_and_topology(self):
         keys = slot_keys()
-        for count in (2, 4, 8, 16, 32, 64):
-            base = free_range(count)
-            width = 16384 // count
+        for count in (2, 3, 4, 7, 8, 16, 32, 64, 65, 128, 255):
+            base = free_range(1)
             with server("--cluster", str(base), str(count), port=base), Client(base) as c:
                 rows = c.command("CLUSTER", "SLOTS")
                 self.assertEqual(len(rows), count)
+                next_slot = 0
+                widths = []
                 for i, (lo, hi, node) in enumerate(rows):
-                    self.assertEqual((lo, hi), (i * width, (i + 1) * width - 1))
+                    self.assertEqual(lo, next_slot)
+                    self.assertLessEqual(lo, hi)
+                    self.assertEqual(lo * count // 16384, i)
+                    self.assertEqual(hi * count // 16384, i)
+                    next_slot = hi + 1
+                    widths.append(next_slot - lo)
                     self.assertEqual(node[:2], [b"127.0.0.1", base + i])
                     self.assertEqual(node[2], f"{base + i:040x}".encode())
+                self.assertEqual(next_slot, 16384)
+                self.assertLessEqual(max(widths) - min(widths), 1)
+                if 16384 % count == 0:
+                    self.assertEqual(widths, [16384 // count] * count)
                 for start in range(0, 16384, 256):
                     queries = [("GET", keys[s]) for s in range(start, start + 256)]
                     results = c.pipeline(queries)
                     for s, r in enumerate(results, start):
-                        if s < width:
+                        owner = s * count // 16384
+                        if owner == 0:
                             self.assertIsNone(r)
                         else:
                             self.assertIsInstance(r, Error)
-                            self.assertEqual(r, moved(s, base + s // width))
+                            self.assertEqual(r, moved(s, base + owner))
+
+    @unittest.skipUnless(REDIS, "redis-server not found")
+    def test_keyslot_matches_redis(self):
+        # A Redis cluster node can calculate KEYSLOT before joining a cluster.
+        # Assign the bus port too, so no unrelated server is contacted.
+        ref = free_range(3)
+        argv = [str(Path(REDIS).resolve()), "--bind", "127.0.0.1", "--port", str(ref),
+                "--cluster-enabled", "yes", "--cluster-port", str(ref + 1),
+                "--save", "", "--appendonly", "no"]
+        # Newer releases require an explicit acknowledgement for a
+        # plaintext test bus. Keep both sockets private to loopback.
+        with redis(REDIS) as port, Client(port) as probe:
+            if probe.command("CONFIG", "GET", "cluster-bus-port-protected-mode"):
+                argv += ["--cluster-bus-port-protected-mode", "no"]
+        keys = slot_keys() + [b"", b"{}", b"{}a{foo}", b"{part", b"{foo}{bar}", b"{{a}}",
+                              b"prefix{\x00\xff}suffix", b"x" * 512, b"{" + b"x" * 510 + b"}"]
+        with tempfile.TemporaryDirectory() as d, running(argv, ref, cwd=d), Client(ref) as reference, \
+                server("--cluster", str(ref + 2), "255", port=ref + 2), Client(ref + 2) as c:
+            for start in range(0, len(keys), 256):
+                bank = keys[start:start + 256]
+                commands = [("CLUSTER", "KEYSLOT", k) for k in bank]
+                expected = reference.pipeline(commands)
+                self.assertEqual(expected, [slot(k) for k in bank])
+                self.assertEqual(c.pipeline(commands), expected)
+
+    def test_large_map_pipeline_and_durable_last_owner(self):
+        # Four copies exceed a 64 KiB output group. The trailing commands
+        # must still run, in order, after the buffered map replies drain.
+        port = free_range(1)
+        count = 255
+        base = port + 1 - count
+        opts = ["--cluster", str(base), str(count)]
+        keys = slot_keys()
+        with tempfile.TemporaryDirectory() as d:
+            with server(*opts, "--dir", d, "--init", port=port), Client(port) as c:
+                rows = c.command("CLUSTER", "SLOTS")
+                self.assertEqual(rows[-1][:2], [16320, 16383])
+                self.assertEqual(rows[-1][2][1], port)
+                self.assertIn(b"cluster_size:255\r\n", c.command("CLUSTER", "INFO"))
+                result = c.pipeline([("CLUSTER", "SLOTS")] * 4 + [
+                    ("SET", keys[16320], "first"), ("SET", keys[16383], "last"),
+                    ("GET", keys[16319]), ("GET", keys[16320])])
+                self.assertEqual(result, [rows] * 4 + [b"OK", b"OK", moved(16319, port - 1), b"first"])
+            path = Path(d) / "ratdis.wal"
+            original = path.read_bytes()
+            self.assertEqual(original[:12], b"RATDIS01" + bytes((255, 254, 16, 12)))
+            wrong = [SERVER, "--dir", d, "--port", str(port), "--cluster", str(base + 1), "254", "--check"]
+            self.assertGreater(subprocess.run(wrong, capture_output=True, timeout=5).returncode, 0)
+            self.assertEqual(path.read_bytes(), original)
+            with server(*opts, "--dir", d, port=port), Client(port) as c:
+                self.assertEqual(c.command("GET", keys[16320]), b"first")
+                self.assertEqual(c.command("GET", keys[16383]), b"last")
+
+    def test_maximum_port(self):
+        with tempfile.TemporaryDirectory() as d:
+            argv = [SERVER, "--dir", d, "--port", "65535", "--cluster", "65281", "255"]
+            subprocess.run([*argv, "--init-only"], check=True, timeout=5)
+            subprocess.run([*argv, "--check"], check=True, timeout=5)
 
     def test_all_owners_and_partial_loss(self):
         count, width = 16, 1024
@@ -180,7 +250,8 @@ class Cluster(unittest.TestCase):
     def test_invalid_configurations(self):
         invalid = [("--port", "0"), ("--port", "65536"), ("--dir",), ("--init",), ("--init", "--init"),
                    ("--port", "7777", "--port", "7777"),
-                   ("--cluster", "6380", "3"), ("--cluster", "6380", "1"),
+                   ("--cluster", "6380", "0"), ("--cluster", "6380", "1"),
+                   ("--cluster", "6380", "256"), ("--port", "65535", "--cluster", "65282", "255"),
                    ("--cluster", "6381", "4"), ("--port", "65535", "--cluster", "65535", "2")]
         for args in invalid:
             result = subprocess.run([SERVER, *args], capture_output=True, timeout=2)

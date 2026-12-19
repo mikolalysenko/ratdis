@@ -2,6 +2,7 @@
 #![targets("x86_64-linux")]
 
 mod cache;
+mod checksum;
 mod client;
 mod cluster;
 mod command;
@@ -9,6 +10,7 @@ mod consensus;
 mod delivery;
 mod election;
 mod discovery;
+mod filter;
 mod frontier;
 mod journal;
 mod kv;
@@ -35,6 +37,7 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
+Use --cluster BASE COUNT for 2 through 255 owners on consecutive ports.
 Use a private directory (0700). Initialize once. --check validates without repair.
 After resolving a storage error, --recover rewrites the validated prefix offline.
 Compact after 512 MiB by default. Set either limit to zero to disable it.";

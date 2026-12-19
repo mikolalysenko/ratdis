@@ -45,8 +45,7 @@ impl Identity {
             ]
         }
     {
-        if group == 0 || owner >= count || member >= 3 ||
-            !matches!(count, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+        if group == 0 || owner >= count || member >= 3 {
             return None;
         }
         Some(Self { group, count, owner, member })

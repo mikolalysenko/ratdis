@@ -20,6 +20,7 @@ pub fn same(left: &[u8], right: &[u8]) -> bool
 // Index of the primary for this Redis slot. A singleton owns all slots.
 #[total]
 pub fn owner(slot: u16, count: u8) -> u8
+    ensures exact { result ≡ slot % 16384 * count / 16384 }
     ensures pair { count ≡ 2 → result ≡ slot % 16384 / 8192 }
     ensures four { count ≡ 4 → result ≡ slot % 16384 / 4096 }
     ensures eight { count ≡ 8 → result ≡ slot % 16384 / 2048 }
@@ -31,24 +32,23 @@ pub fn owner(slot: u16, count: u8) -> u8
         specs.valid count ≡ true → slot < 16384 → specs.covers count result slot
     }
 {
-    let s = slot % 16384;
-    if count == 2 { return (s / 8192) as u8; }
-    if count == 4 { return (s / 4096) as u8; }
-    if count == 8 { return (s / 2048) as u8; }
-    if count == 16 { return (s / 1024) as u8; }
-    if count == 32 { return (s / 512) as u8; }
-    if count == 64 { return (s / 256) as u8; }
-    0
+    ((slot % 16384) as u32 * count as u32 / 16384) as u8
 }
 
+use crate::filter::{self, Bucket};
 use crate::cache::{Entry, MAX_KEY, MAX_VALUE, WAYS};
 use crate::journal::{HEADER, RECORD, LIMIT};
 ghost { from native.List use get_elem? };
+ghost { from native.Bits use test_bit };
 
 // Remember an expired position but keep looking for a live match. Mark the
 // physical bound here even if a caller supplied a longer slice.
 #[total]
-pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool)
+pub fn probe(entries: &[Entry], key: &[u8], now: u64, mask: u64) -> (usize, bool)
+    requires skipped {
+        (j : ℕ) (e : types.cache-Entry) → j < 16 → get_elem? entries.now j ≡ Some e →
+            test_bit mask j ≡ false → (now < e.deadline) × (e.key ≢ key.now)
+    }
     ensures bound { result.0 ≤ 16 }
     ensures length_bound { result.0 ≤ length entries.now }
     ensures full {
@@ -89,8 +89,10 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool)
 {
     let mut free = WAYS;
     let mut expired = false;
-    let mut i = 0;
-    while i < entries.len() && i < WAYS {
+    let limit = entries.len().min(WAYS);
+    let mut bits = mask;
+    let mut i = filter::first(bits, limit);
+    while i < limit {
         let e = &entries[i];
         if !live(e.deadline, now) {
             if !expired {
@@ -101,7 +103,9 @@ pub fn probe(entries: &[Entry], key: &[u8], now: u64) -> (usize, bool)
         } else if e.key.as_slice() == key {
             return (i, true);
         }
-        i += 1;
+        let next = filter::advance(bits, i, limit);
+        i = next.0;
+        bits = next.1;
     }
     if free == WAYS { (i, false) } else { (free, false) }
 }
@@ -118,7 +122,8 @@ pub fn valid_bucket(entries: &[Entry], now: u64) -> bool
     while i < entries.len() {
         let entry = &entries[i];
         if live(entry.deadline, now) {
-            let (index, hit) = probe(entries, &entry.key, now);
+            // Revalidate every lane independently of the lookup filter.
+            let (index, hit) = probe(entries, &entry.key, now, 65535);
             if !hit || index != i { return false; }
         }
         i += 1;
@@ -153,7 +158,12 @@ pub fn deadline(now: u64, amount: u64, seconds: bool) -> Option<u64>
 // Probe and replay must *both* establish these preconditions. A replacement
 // reuses the old allocation but must forget its previous bytes and TTL.
 #[total]
-pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], deadline: u64)
+pub fn install(entries: &mut Bucket, i: usize, key: &[u8], value: &[u8], deadline: u64,
+    tag: u8, hit: bool)
+    requires fingerprint { tag ≡ specs.fingerprint key.now }
+    requires reuse {
+        hit ≡ true → (e : types.cache-Entry) → get_elem? entries.old i ≡ Some e → e.key ≡ key.now
+    }
     requires position { i ≤ length entries.old }
     requires capacity { i < 16 }
     ensures exact { entries.new ≡ specs.put entries.old i key.now value.now deadline }
@@ -176,20 +186,27 @@ pub fn install(entries: &mut Vec<Entry>, i: usize, key: &[u8], value: &[u8], dea
         get_elem? entries.new j ≡ get_elem? entries.old j
     }
 {
-    if i == entries.len() {
-        entries.push(Entry { key: key.to_vec(), value: value.to_vec(), deadline });
+    entries.tags[i] = filter::control(tag, deadline);
+    if i == entries.cells.len() {
+        entries.cells.push(Entry { key: key.to_vec(), value: value.to_vec(), deadline });
     } else {
-        let e = &mut entries[i];
-        e.key.clear();
-        e.key.extend_from_slice(key);
-        e.value.clear();
-        e.value.extend_from_slice(value);
+        let e = &mut entries.cells[i];
+        if !hit {
+            e.key.clear();
+            e.key.extend_from_slice(key);
+        }
+        if e.value.len() == value.len() {
+            e.value.copy_from_slice(value);
+        } else {
+            e.value.clear();
+            e.value.extend_from_slice(value);
+        }
         e.deadline = deadline;
     }
 }
 
 #[total]
-pub fn erase(entries: &mut [Entry], i: usize)
+pub fn erase(entries: &mut Bucket, i: usize)
     requires { i < length entries.old }
     ensures exact { entries.new ≡ specs.clear entries.old i }
     ensures placement { (b : ℕ) → specs.Placed entries.old b → specs.Placed entries.new b }
@@ -204,7 +221,8 @@ pub fn erase(entries: &mut [Entry], i: usize)
         (j : ℕ) → j ≢ i → get_elem? entries.new j ≡ get_elem? entries.old j
     }
 {
-    entries[i] = Entry { key: Vec::new(), value: Vec::new(), deadline: 0 };
+    entries.tags[i] = 0;
+    entries.cells[i] = Entry { key: Vec::new(), value: Vec::new(), deadline: 0 };
 }
 
 // This is the only persistence barrier for mutation batches. Stop on every

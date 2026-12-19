@@ -3,6 +3,8 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 rattle_binary(
     name = "ratdis",
     deps = ["@rattle//library/std"],
+    # Compile-time CRC slices evaluate core array operations.
+    const_eval = True,
     o3 = True,
     whole_program = True,
 )

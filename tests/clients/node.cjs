@@ -12,8 +12,8 @@ async function exercise(client, io) {
   client.on('error', err => errors.push(err.message));
   try {
     await client.connect();
-    // foo and bar are on opposite halves of the hash slot map.
-    const names = ['{foo}a', '{bar}b', '{foo}c', '{bar}d'];
+    // bar, c and foo reach all three ranges in the largest client test.
+    const names = ['{foo}a', '{bar}b', '{c}c', '{bar}d'];
     const writes = await Promise.all(names.map((key, i) => io
       ? client.set(key, 'value\r\n\0' + i, 'PX', 60000)
       : client.set(key, 'value\r\n\0' + i, { expiration: { type: 'PX', value: 60000 } })));

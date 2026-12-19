@@ -1,0 +1,110 @@
+-- An eight-bit filter admits collisions. A nonzero unequal tag proves
+-- both that the entry is persistent and that its key differs.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌≤◌, ◌<◌, ◌+◌, ◌-◌
+from Rattle.ratdis.types use cache-Entry, command-Store as Store
+from Rattle.ratdis.specs.Hash use fnv
+from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, test_bit-bitmask
+from Rattle.core.specs.Numbers.Simd use bitmask, either, zip_with
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_take, at_back, at_drop, at_bound
+from RattleGenerated.Prelude use Some, ◌≡◌
+from native.Bits use test_bit
+from native.Bool use eqb
+from native.List use get_or, replicate, get_or-replicate, length-replicate, length-zip_with, get_elem?, length,
+    take, drop, length-take, length-drop, length-append, drop-drop, take_of_length-le
+from std.Bool use Bool, false, cond
+from std.List use List, ◌++◌, append_assoc
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+
+-- The generated Store takes the model of its bucket as an argument.
+abbrev pub command-Store : Type 0
+command-Store = Store (List cache-Entry)
+
+abbrev pub fingerprint : List ℕ → ℕ
+fingerprint key =
+    let h = fnv key (length key) in
+    (h / 65536) % 256
+
+abbrev pub control_tag : ℕ → ℕ → ℕ
+control_tag tag deadline = cond (eqb deadline 18446744073709551615) tag 0
+
+abbrev pub Indexed : List cache-Entry → List ℕ → Type 0
+Indexed cells tags =
+    (length cells ≤ 16)
+    × ((i : ℕ) (e : cache-Entry) → get_elem? cells i ≡ Some e →
+        get_elem? tags i ≡ Some (control_tag (fingerprint e.key) e.deadline))
+
+abbrev pub matches : List ℕ → ℕ → List Bool
+matches tags tag = zip_with eqb tags (replicate 16 tag)
+
+abbrev pub probes : List ℕ → ℕ → List Bool
+probes tags tag = zip_with either (matches tags tag) (matches tags 0)
+
+pub matches_at : (tags : List ℕ) (tag i : ℕ) → length tags ≡ 16 → i < 16 →
+    get_or (matches tags tag) i false ≡ eqb (get_or tags i 0) tag
+matches_at tags tag i size inside =
+    grind only (get_or-zip_with eqb tags (replicate 16 tag) i 0 0 false
+        (omega only (size, inside)) (omega only (inside, length-replicate 16 tag)),
+        get_or-replicate tag 0 16 inside)
+
+pub skipped : (tags : List ℕ) (tag i : ℕ) → length tags ≡ 16 → i < 16 →
+    test_bit (bitmask (probes tags tag)) i ≡ false →
+    (get_or tags i 0 ≢ 0) × (get_or tags i 0 ≢ tag)
+skipped tags tag i size inside prior =
+    let row = probes tags tag in
+    let miss : get_or row i false ≡ false =
+        grind only (prior, test_bit-bitmask row i) in
+    let left : i < length (matches tags tag) =
+        grind only (size, inside, length-zip_with eqb tags (replicate 16 tag), length-replicate 16 tag) in
+    let right : i < length (matches tags 0) =
+        grind only (size, inside, length-zip_with eqb tags (replicate 16 0), length-replicate {A = ℕ} 16 0) in
+    grind only (miss, get_or-zip_with either (matches tags tag) (matches tags 0) i false false false left right,
+        matches_at tags tag i size inside, matches_at tags 0 i size inside)
+
+-- Removal shifts both the row and its control vector. Only allocated
+-- entries have a corresponding control, so the final byte can stay stale.
+
+abbrev removed : {A : Type 0} → List A → ℕ → List A
+removed xs i = take i xs ++ drop (i + 1) xs
+
+removed_length : {A : Type 0} → (xs : List A) (i : ℕ) → i < length xs →
+    length (removed xs i) ≡ length xs - 1
+removed_length xs i inside =
+    omega only (inside, length-append (take i xs) (drop (i + 1) xs),
+        length-take i xs, length-drop (i + 1) xs)
+
+remove_before : {A : Type 0} → (xs : List A) (i j : ℕ) → i < length xs → j < i →
+    get_elem? (removed xs i) j ≡ get_elem? xs j
+remove_before xs i j inside before =
+    grind only (at_front (take i xs) (drop (i + 1) xs) j
+        (omega only (length-take i xs, inside, before)), at_take xs i j before)
+
+remove_after : {A : Type 0} → (xs : List A) (i j : ℕ) → i < length xs → i ≤ j →
+    get_elem? (removed xs i) j ≡ get_elem? xs (j + 1)
+remove_after xs i j inside after =
+    let start : i + 1 + (j - i) ≡ j + 1 = omega only after in
+    grind only (start, at_back (take i xs) (drop (i + 1) xs) j (j - i)
+        (omega only (length-take i xs, inside, after)), at_drop (drop (i + 1) xs) (j - i),
+        drop-drop (j - i) (i + 1) xs, at_drop xs (j + 1))
+
+pub remove_indexed : (cells : List cache-Entry) (tags : List ℕ) (i : ℕ) →
+    Indexed cells tags → length tags ≡ 16 → i < length cells →
+    Indexed (removed cells i)
+        (take i tags ++ (take (16 - (i + 1)) (drop (i + 1) tags)
+            ++ drop (i + (16 - (i + 1))) tags))
+remove_indexed cells tags i indexed size inside =
+    let tail = drop (i + (16 - (i + 1))) tags in
+    let bound : i < length tags = omega only (indexed.0, size, inside) in
+    let moved : take i tags ++ (take (16 - (i + 1)) (drop (i + 1) tags) ++ tail) ≡ removed tags i ++ tail =
+        grind only (take_of_length-le (drop (i + 1) tags) {i = 16 - (i + 1)}
+            (omega only (length-drop (i + 1) tags, size)), append_assoc (take i tags) (drop (i + 1) tags) tail) in
+    (omega only (indexed.0, removed_length cells i inside),
+     λ j e at.
+        let same : get_elem? (removed tags i) j ≡ Some (control_tag (fingerprint e.key) e.deadline) =
+            let split : j < i ⊎ i ≤ j = grind in
+            elim split [
+                inl before ↦ grind only (remove_before tags i j bound before,
+                    indexed.1 j e (grind only (at, remove_before cells i j inside before)))
+              | inr after ↦ grind only (remove_after tags i j bound after,
+                    indexed.1 (j + 1) e (grind only (at, remove_after cells i j inside after)))
+            ] in
+        grind only (moved, same, at_front (removed tags i) tail j (at_bound (removed tags i) j same)))

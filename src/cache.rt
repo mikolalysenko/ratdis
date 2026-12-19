@@ -10,15 +10,18 @@ pub struct Entry {
     pub deadline: u64,
 }
 
+use crate::filter::Bucket;
+
 pub struct Cache {
-    pub buckets: Vec<Vec<Entry>>,
+    pub buckets: Vec<Bucket>,
 }
 
 // The local table hashes every byte, including bytes outside cluster hash tags.
 #[total]
-pub fn bucket(key: &[u8]) -> usize
-    ensures { result ≡ specs.bucket key.now }
-    ensures bound { result < 4096 }
+pub fn locate(key: &[u8]) -> (usize, u8)
+    ensures { result.0 ≡ specs.bucket key.now }
+    ensures bound { result.0 < 4096 }
+    ensures fingerprint { result.1 ≡ specs.fingerprint key.now }
 {
     let mut h = 14695981039346656037u64;
     let mut i = 0;
@@ -26,7 +29,15 @@ pub fn bucket(key: &[u8]) -> usize
         h = (h ^ key[i] as u64).wrapping_mul(1099511628211);
         i += 1;
     }
-    ((h ^ (h >> 32)) as usize) & (BUCKETS - 1)
+    (((h ^ (h >> 32)) as usize) & (BUCKETS - 1), (h >> 16) as u8)
+}
+
+#[total]
+pub fn bucket(key: &[u8]) -> usize
+    ensures { result ≡ specs.bucket key.now }
+    ensures bound { result < 4096 }
+{
+    locate(key).0
 }
 
 ghost { from native.List use get_elem? };
@@ -62,7 +73,7 @@ impl Cache {
         let mut buckets = Vec::with_capacity(BUCKETS);
         let mut i = 0usize;
         while i < BUCKETS {
-            buckets.push(Vec::new());
+            buckets.push(Bucket::new());
             i += 1;
         }
         Self { buckets }
@@ -75,8 +86,8 @@ impl Cache {
                 × (length es ≤ 16) × specs.Unique es 0 × specs.Placed es b
         }
     {
-        b < self.buckets.len() && crate::policy::valid_bucket(&self.buckets[b], 0)
-            && placed(&self.buckets[b], b)
+        b < self.buckets.len() && crate::policy::valid_bucket(self.buckets[b].rows(), 0)
+            && placed(self.buckets[b].rows(), b)
     }
 
     // Check every allocated key irrespective of the current clock.
@@ -88,7 +99,7 @@ impl Cache {
         if self.buckets.len() != BUCKETS { return false; }
         let mut i = 0;
         while i < BUCKETS {
-            if !crate::policy::valid_bucket(&self.buckets[i], 0) || !placed(&self.buckets[i], i) { return false; }
+            if !crate::policy::valid_bucket(self.buckets[i].rows(), 0) || !placed(self.buckets[i].rows(), i) { return false; }
             i += 1;
         }
         true

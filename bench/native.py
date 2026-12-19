@@ -3,10 +3,12 @@
 import argparse
 from contextlib import ExitStack
 from hashlib import sha256
+from itertools import chain, count
 import json
 import os
 from pathlib import Path
 import platform
+import random
 import socket
 from statistics import median
 import struct
@@ -14,6 +16,21 @@ import subprocess
 import tempfile
 
 from compare import KEYS, TRACE, check, cpu_seconds, generate, port_number, running
+from test_cache import bucket
+
+
+def balanced_keys(ways):
+    """Fill every bucket to the requested occupancy without an OOM preload."""
+    groups = [[] for _ in range(4096)]
+    remaining = len(groups) * ways
+    for i in count():
+        key = b"key:%08x" % i
+        group = groups[bucket(key)]
+        if len(group) < ways:
+            group.append(key)
+            remaining -= 1
+            if not remaining:
+                return list(chain.from_iterable(groups))
 
 
 def compile_driver(directory):
@@ -28,6 +45,13 @@ def stats(pid):
     io = Path("/proc", str(pid), "io")
     return dict((k, int(v)) for k, v in
                 (line.split(": ") for line in io.read_text().splitlines()))
+
+
+def main_thread_time(pid):
+    try:
+        return int(Path("/proc", str(pid), "schedstat").read_text().split()[0])
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 def trial(driver, name, config, cpus, opts, preload, trace, batches):
@@ -59,9 +83,11 @@ def trial(driver, name, config, cpus, opts, preload, trace, batches):
                     raise RuntimeError("warmup failed")
                 initial = stats(proc.pid)
                 cpu_before = cpu_seconds(proc.pid)
+                thread_before = main_thread_time(proc.pid)
                 load.stdin.write(b"!")
                 load.stdin.flush()
                 elapsed, cpu = map(int, load.stdout.readline().split())
+                thread_after = main_thread_time(proc.pid)
                 server = cpu_seconds(proc.pid) - cpu_before
                 final = stats(proc.pid)
                 load.stdin.write(b"!")
@@ -77,7 +103,12 @@ def trial(driver, name, config, cpus, opts, preload, trace, batches):
             raise RuntimeError(f"{name} stopped during measurement")
         seconds = elapsed / 1e9
         times = dict(zip(["p50", "p95", "p99", "p999", "max"], latency))
-        return dict(ops_s=round(opts.commands * opts.repeats / seconds), seconds=round(seconds, 6),
+        commands = opts.commands * opts.repeats
+        thread_ns = None
+        if thread_before is not None and thread_after is not None and thread_after > thread_before:
+            thread_ns = round((thread_after - thread_before) / commands, 2)
+        return dict(ops_s=round(commands / seconds), seconds=round(seconds, 6),
+                    main_thread_ns_per_op=thread_ns,
                     server_cpu=round(server / seconds, 3), client_cpu=round(cpu / elapsed, 3),
                     pipeline_us=times, samples=batches * opts.repeats,
                     process_io={k: final[k] - initial[k] for k in ("syscw", "wchar", "write_bytes")})
@@ -86,7 +117,12 @@ def trial(driver, name, config, cpus, opts, preload, trace, batches):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ratdis", type=Path)
-    parser.add_argument("redis", type=Path)
+    parser.add_argument("reference", type=Path, help="redis-server, or a second Ratdis with --baseline")
+    parser.add_argument("--baseline", action="store_true", help="compare two Ratdis builds")
+    parser.add_argument("--ways", type=int, choices=range(1, 17), metavar="1..16",
+                        help="preload exactly this many keys per bucket")
+    parser.add_argument("--write-percent", type=int, default=10,
+                        help="SET percentage for the mixed workload")
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--repeats", type=int, default=20)
     parser.add_argument("--clients", type=int, default=16)
@@ -102,10 +138,11 @@ def main():
     parser.add_argument("--cpus", nargs=2, type=int, metavar=("SERVER", "CLIENT"))
     opts = parser.parse_args()
     cpus = opts.cpus or sorted(os.sched_getaffinity(0))[:2]
+    key_count = 4096 * opts.ways if opts.ways else KEYS
     if (len(set(cpus)) != 2 or opts.trials < 1 or not 1 <= opts.repeats <= 8192
-            or not 1 <= opts.clients <= 128 or KEYS % opts.clients != 0
+            or not 1 <= opts.clients <= 128 or key_count % opts.clients != 0
             or not 1 <= opts.depth <= 4096 or not 0 <= opts.size <= 4096
-            or not 0 <= opts.hot_percent <= 100 or opts.commands < 1
+            or not 0 <= opts.write_percent <= 100 or not 0 <= opts.hot_percent <= 100 or opts.commands < 1
             or opts.commands % (opts.clients * opts.depth) != 0):
         parser.error("require two CPUs, positive counts and a balanced assignment to clients")
     batches = opts.commands // opts.depth
@@ -114,8 +151,11 @@ def main():
             or (opts.size + 128) * opts.commands > 2**29):
         parser.error("reduce the depth, commands, repeats or value size to fit the native bounds")
     os.sched_setaffinity(0, {cpus[1]})
-    bins = {"ratdis": opts.ratdis.resolve(), "redis": opts.redis.resolve()}
-    settings = {key: value for key, value in vars(opts).items() if key not in bins}
+    reference = "baseline" if opts.baseline else "redis"
+    bins = {"ratdis": opts.ratdis.resolve(), reference: opts.reference.resolve()}
+    keys = balanced_keys(opts.ways) if opts.ways else None
+    settings = {key: value for key, value in vars(opts).items() if key not in ("ratdis", "reference")}
+    settings["keys"] = key_count
     settings["cpus"] = cpus
     with tempfile.TemporaryDirectory() as directory:
         driver = compile_driver(directory)
@@ -125,13 +165,16 @@ def main():
                               python=platform.python_version())), flush=True)
         results = {name: [] for name in bins}
         for i in range(opts.trials):
+            # A client's key range must not always have the same probe length.
+            shuffled = None if keys is None else random.Random(opts.seed + i).sample(keys, key_count)
             preload, requests = generate(opts.workload, opts.depth, opts.clients, opts.seed + i,
                                          value_size=opts.size, trace=opts.commands,
-                                         hot_percent=opts.hot_percent)
+                                         hot_percent=opts.hot_percent, keys=shuffled,
+                                         write_percent=opts.write_percent)
             trace = b"".join(struct.pack("!II", len(a), len(b)) + a + b for a, b in requests)
             del requests
             result = {}
-            order = ["redis", "ratdis"] if i % 2 == 0 else ["ratdis", "redis"]
+            order = [reference, "ratdis"] if i % 2 == 0 else ["ratdis", reference]
             for name in order:
                 entry = trial(driver, name, bins[name], cpus, opts, preload, trace, batches)
                 results[name].append(entry["ops_s"])
@@ -140,7 +183,10 @@ def main():
                   flush=True)
             del trace, preload
         rates = {k: median(v) for k, v in results.items()}
-        print(json.dumps(dict(median=rates, ratio=round(rates["ratdis"] / rates["redis"], 4))))
+        ratios = [x / y for x, y in zip(results["ratdis"], results[reference])]
+        print(json.dumps(dict(median=rates, ratio=round(rates["ratdis"] / rates[reference], 4),
+                              paired={name: round(fn(ratios), 4)
+                                      for name, fn in [("min", min), ("median", median), ("max", max)]})))
 
 
 if __name__ == "__main__":
