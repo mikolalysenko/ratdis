@@ -44,6 +44,8 @@ from native.List use drop, get_elem?, take, get_or
 from Rattle.ratdis.crate.given use split-lock-given
 from Rattle.ratdis.crate.given use split-row_ids-given, split-assign-given, split-select-given,
     split-project-given, split-same_row-given, split-same-given
+from Rattle.ratdis.crate.given use auth-verify_tag-given, auth-compress-given,
+    auth-impl-Hasher-update-given, auth-impl-Hasher-finalize-given
 from Rattle.ratdis.specs.Split use Routes, Planned, pick, Projected, EqualRows, EqualTables
 from Rattle.ratdis.crate.given use reshape-join_row-given, reshape-combine-given, reshape-measure-given
 
@@ -603,4 +605,39 @@ reshape-measure = record {
     × (now.overflows ≡ 0 → now.peak ≤ 16)
     × (0 < now.overflows → (16 < now.peak) × (now.first < 4096));
   loop-b-measure = λ now. 4096 - now.b;
+}
+
+abbrev pub auth-verify_tag {𝓁} : auth-verify_tag-given {𝓁, _}
+auth-verify_tag = record {
+  loop-i = λ now.
+    (now.i ≤ 32)
+    × ((now.diff ≡ 0) → take now.i now.expected.now ≡ take now.i now.actual.now)
+    × (take now.i now.expected.now ≡ take now.i now.actual.now → now.diff ≡ 0);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub auth-compress {𝓁} : auth-compress-given {𝓁, _}
+auth-compress = record {
+  loop-i = λ now. (now.i ≤ 16) × (length now.m ≡ 16);
+  loop-i-measure = λ now. 16 - now.i;
+  loop-j = λ now. (now.j ≤ 8) × (length now.v ≡ 16);
+  loop-j-measure = λ now. 8 - now.j;
+  loop-r = λ now. (now.r ≤ 10) × (length now.v ≡ 16);
+  loop-r-measure = λ now. 10 - now.r;
+  loop-k = λ now. (now.k ≤ 8) × (length now.h.old ≡ 8);
+  loop-k-measure = λ now. 8 - now.k;
+}
+
+abbrev pub auth-impl-Hasher-update {𝓁} : auth-impl-Hasher-update-given {𝓁, _}
+auth-impl-Hasher-update = record {
+  loop-pos = λ now. (now.pos ≤ length now.data.now) × (now.self.old.buflen ≤ 64);
+  loop-pos-measure = λ now. length now.data - now.pos;
+}
+
+abbrev pub auth-impl-Hasher-finalize {𝓁} : auth-impl-Hasher-finalize-given {𝓁, _}
+auth-impl-Hasher-finalize = record {
+  loop-i = λ now. (now.i ≤ 64) × (length now.self.buf ≡ 64);
+  loop-i-measure = λ now. 64 - now.i;
+  loop-j = λ now. (now.j ≤ 8) × (length now.out ≡ 32);
+  loop-j-measure = λ now. 8 - now.j;
 }

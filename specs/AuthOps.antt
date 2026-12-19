@@ -1,0 +1,126 @@
+-- Authenticated voter-side operation specs (separate from Auth.antt to
+-- avoid import cycles with Release.antt).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.ratdis.types use replication-Identity, replication-Message, consensus-Position,
+    auth-Session
+from Rattle.ratdis.specs.Filter use voter-Voter
+from Rattle.ratdis.specs.Transfer use Pull, Pulled
+from Rattle.ratdis.specs.Promise use Saving, SavedTerm
+from Rattle.ratdis.specs.Vote use receipt, Storing, Stamped, OnDisk, Permitted, destination, Payload
+from Rattle.ratdis.specs.VoteInstall use PublishingVote, PublishedVote
+from Rattle.ratdis.specs.Promote use replica_stage, replica_name, Cloning, Cloned
+from Rattle.ratdis.specs.Release use Marking, Marked
+from Rattle.ratdis.specs.Rename use Replacing, Replaced
+from Rattle.ratdis.specs.Replica use Verified
+from Rattle.ratdis.specs.Transition use start
+from Rattle.ratdis.specs.Hash use crc32c
+from Rattle.ratdis.specs.Auth use SendHeader, SentHeader, AuthReplied, ValidTag
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use None, Some, Option
+from native.List use length
+from std.Bool use true, false
+from std.List use List
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+-- Authenticated PREPARE (reduces identically to Promise.Granting/Granted when session is None).
+abbrev pub AuthGranting : Option auth-Session → ℕ → ℕ → ℕ → voter-Voter → ℕ →
+    List Exchange → List Exchange → Type 0
+AuthGranting session peer dir file v term before log =
+    Saving dir file v.id term before log
+    ⊎ ((ready : List Exchange) × SavedTerm dir file v.id term before ready true
+        × SendHeader session peer (receipt v.id term v.point) ready log)
+
+abbrev pub AuthGranted : Option auth-Session → ℕ → ℕ → ℕ → voter-Voter → ℕ →
+    List Exchange → List Exchange → ℕ → Type 0
+AuthGranted session peer dir file v term before after status =
+    ((status ≡ 2) × SavedTerm dir file v.id term before after false)
+    ⊎ ((ready : List Exchange) × SavedTerm dir file v.id term before ready true
+        × AuthReplied session peer (receipt v.id term v.point) ready after status)
+
+-- Authenticated APPEND payload pull: when session is Some and body is non-empty,
+-- a 32-byte body MAC tag must be pulled and verified in constant time before
+-- CRC, replay or storage writes.
+abbrev pub AuthPayload : Option auth-Session → ℕ → replication-Message → List ℕ →
+    List Exchange → List Exchange → Type 0
+AuthPayload None peer m body before ready = Payload peer m body before ready
+AuthPayload (Some _) peer m body before ready =
+    (length body ≡ m.size) × (crc32c body ≡ m.checksum)
+    × (((m.size ≡ 0) × (before ≡ ready))
+        ⊎ ((mid : List Exchange) × (tag : List ℕ) × ValidTag tag
+            × Pulled peer m.size body before mid true
+            × Pulled peer 32 tag mid ready true))
+
+abbrev pub AuthRecording : Option auth-Session → ℕ → ℕ → replication-Identity →
+    consensus-Position → List ℕ → List Exchange → List Exchange → Type 0
+AuthRecording session peer file id p body before log =
+    Storing file p.bytes body before log
+    ⊎ ((ready : List Exchange) × OnDisk file p.bytes body before ready
+        × SendHeader session peer (receipt id p.term p) ready log)
+
+abbrev pub AuthStoredVote : Option auth-Session → ℕ → ℕ → replication-Identity →
+    consensus-Position → List ℕ → List Exchange → List Exchange → ℕ → Type 0
+AuthStoredVote session peer file id p body before after status =
+    ((status ≡ 2) × (0 < length body) × Stamped file p.bytes body before after false)
+    ⊎ ((ready : List Exchange) × OnDisk file p.bytes body before ready
+        × AuthReplied session peer (receipt id p.term p) ready after status)
+
+abbrev pub AuthAccepting : Option auth-Session → ℕ → ℕ → voter-Voter → replication-Message →
+    List Exchange → List Exchange → Type 0
+AuthAccepting None peer file v m before log =
+    Pull peer m.size before log
+    ⊎ (Permitted v m × (body : List ℕ) × (ready : List Exchange)
+        × AuthPayload None peer m body before ready
+        × AuthRecording None peer file v.id (destination v m) body ready log)
+AuthAccepting (Some s) peer file v m before log =
+    Pull peer m.size before log
+    ⊎ ((mid : List Exchange) × Pull peer 32 mid log)
+    ⊎ (Permitted v m × (body : List ℕ) × (ready : List Exchange)
+        × AuthPayload (Some s) peer m body before ready
+        × AuthRecording (Some s) peer file v.id (destination v m) body ready log)
+
+abbrev pub AuthAccepted : Option auth-Session → ℕ → ℕ → voter-Voter → voter-Voter →
+    replication-Message → List Exchange → List Exchange → ℕ → Type 0
+AuthAccepted session peer file v w m before after status =
+    (((status ≡ 0) ⊎ (status ≡ 1))
+        × ((before ≡ after)
+            ⊎ Pull peer m.size before after
+            ⊎ ((mid : List Exchange) × Pull peer m.size before mid × Pull peer 32 mid after)))
+    ⊎ (Permitted v m × (body : List ℕ) × (ready : List Exchange)
+        × AuthPayload session peer m body before ready
+        × Verified v.id.count v.id.owner v.point.bytes (start v.cache.buckets v.floor)
+            body (start w.cache.buckets w.floor)
+        × AuthStoredVote session peer file v.id (destination v m) body ready after status)
+
+-- Authenticated INSTALL publication (mirrors VoteInstall.antt).
+abbrev pub AuthPublishingVote : Option auth-Session → ℕ → ℕ → ℕ → replication-Identity →
+    consensus-Position → List Exchange → List Exchange → Type 0
+AuthPublishingVote session peer dir fd id next before log =
+    Marking fd next.bytes before log
+    ⊎ ((mark : List Exchange) × Marked fd next.bytes before mark true
+        × (Replacing dir fd replica_stage replica_name mark log
+          ⊎ ((ready : List Exchange) × Replaced dir fd replica_stage replica_name mark ready true
+             × SendHeader session peer (receipt id next.term next) ready log)))
+
+abbrev pub AuthPublishedVote : Option auth-Session → ℕ → ℕ → ℕ → replication-Identity →
+    consensus-Position → List Exchange → List Exchange → ℕ → Type 0
+AuthPublishedVote session peer dir fd id next before after status =
+    ((status ≡ 2) × Marked fd next.bytes before after false)
+    ⊎ ((mark : List Exchange) × Marked fd next.bytes before mark true
+        × (((status ≡ 2) × Replaced dir fd replica_stage replica_name mark after false)
+          ⊎ ((ready : List Exchange) × Replaced dir fd replica_stage replica_name mark ready true
+             × AuthReplied session peer (receipt id next.term next) ready after status)))
+
+-- Authenticated PROMOTE commit (mirrors Promote.antt).
+abbrev pub AuthAdopting : Option auth-Session → ℕ → ℕ → ℕ → ℕ → replication-Identity →
+    consensus-Position → List Exchange → List Exchange → Type 0
+AuthAdopting session peer dir src dst id next before log =
+    Cloning dir src dst id next before log
+    ⊎ ((ready : List Exchange) × Cloned dir src dst id next before ready
+        × SendHeader session peer (receipt id next.term next) ready log)
+
+abbrev pub AuthAdopted : Option auth-Session → ℕ → ℕ → ℕ → ℕ → replication-Identity →
+    consensus-Position → List Exchange → List Exchange → ℕ → Type 0
+AuthAdopted session peer dir src dst id next before after status =
+    (status ≡ 2) ⊎ ((ready : List Exchange) × Cloned dir src dst id next before ready
+        × AuthReplied session peer (receipt id next.term next) ready after status)

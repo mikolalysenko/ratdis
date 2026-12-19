@@ -15,6 +15,7 @@ from Rattle.ratdis.specs.Replica use Verified
 from Rattle.ratdis.specs.Transition use start
 from Rattle.ratdis.specs.Confirm use Offered, Confirmed, Exchanged, Attested, publish, tally,
     proposal, advanced, accepted_at
+from Rattle.ratdis.specs.Auth use TurnExchanged
 from Rattle.ratdis.specs.Phase use PublishedAt
 from Rattle.ratdis.specs.Consensus use Voter, first, second, third, Cell, initial, seen, has, Published
 from Rattle.std.specs.System.Io use Exchange
@@ -193,9 +194,15 @@ attest h s p batch before after votes x links =
 
 -- Use the same publication boundary that precedes the client's first send.
 pub committed : (h : Voter → History) (j : journal-Journal) (owner : quorum-Owner)
+    (unauth : owner.auth ≡ None)
     (before ready : List Exchange) (issued : PublishedAt j (Some owner) before ready) →
-    Links h owner.peers owner.point j.pending issued.0 ready issued.4 issued.5 →
+    Links h owner.peers owner.point j.pending issued.0 ready issued.4
+        (subst (λ auth. TurnExchanged auth owner.peers owner.point j.pending issued.0 ready issued.4)
+            unauth issued.5) →
     Published (recorded h) (position (advanced owner.point j.pending))
-committed h j owner before ready issued links =
+committed h j owner unauth before ready issued links =
+    let plain : Exchanged owner.peers owner.point j.pending issued.0 ready issued.4 =
+        subst (λ auth. TurnExchanged auth owner.peers owner.point j.pending issued.0 ready issued.4)
+            unauth issued.5 in
     publish (recorded h) (advanced owner.point j.pending) issued.4 issued.6
-        (attest h owner.peers owner.point j.pending issued.0 ready issued.4 issued.5 links)
+        (attest h owner.peers owner.point j.pending issued.0 ready issued.4 plain links)

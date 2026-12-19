@@ -51,7 +51,7 @@ pub struct Ticket {
 }
 
 #[total]
-fn eligible(id: Identity, ticket: Ticket, next: Position) -> bool
+pub(crate) fn eligible(id: Identity, ticket: Ticket, next: Position) -> bool
     ensures permitted { result ≡ true → specs.Eligible id ticket next }
 {
     id.member == ticket.member && next.generation == 0 && next.bytes == ticket.parent.bytes
@@ -59,7 +59,7 @@ fn eligible(id: Identity, ticket: Ticket, next: Position) -> bool
 }
 
 #[total]
-fn command(term: u64, parent: Position) -> Message
+pub(crate) fn command(term: u64, parent: Position) -> Message
     ensures { result ≡ specs.promotion term parent }
 {
     Message::new(rpc::PROMOTE, term, parent)

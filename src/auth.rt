@@ -1,0 +1,737 @@
+#![dialect(Rattle)]
+// Shared-secret voter RPC authentication: RFC 7693 BLAKE2s-256 keyed MAC,
+// per-connection mutual nonce handshake, direction separation, strict u64
+// sequence counters, header+body tags and constant-time tag verification.
+use crate::consensus::Position;
+use crate::election::{self, Choice, Outcome, Votes};
+use crate::journal;
+use crate::promote::{self, Ticket};
+use crate::replicate::{self, Acks, Sockets};
+use crate::replication::{self as rpc, Identity, Message};
+use crate::transport;
+use std::fs::OpenOptions;
+use std::io::{self, ErrorKind, Read};
+use std::net::TcpStream;
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::os::unix::fs::OpenOptionsExt;
+
+pub const KEY: usize = 32;
+pub const NONCE: usize = 32;
+pub const TAG: usize = 32;
+pub const FRAME: usize = rpc::HEADER + TAG;
+
+const NOFOLLOW: i32 = 0o400000;
+const NONBLOCK: i32 = 0o4000;
+
+pub const DIR_C2S: u8 = 1;
+pub const DIR_S2C: u8 = 2;
+const KIND_SESSION: u8 = 0x01;
+const KIND_S_HELLO: u8 = 0x02;
+const KIND_HDR: u8 = 0x10;
+const KIND_BODY: u8 = 0x20;
+
+// RFC 7693 BLAKE2s IV and message schedule sigma.
+static IV: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+static SIGMA: [u8; 160] = [
+     0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
+    14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3,
+    11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4,
+     7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8,
+     9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13,
+     2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9,
+    12,  5,  1, 15, 14, 13,  4, 10,  0,  7,  6,  3,  9,  2,  8, 11,
+    13, 11,  7, 14, 12,  1,  3,  9,  5,  0, 15,  4,  8,  6,  2, 10,
+     6, 15, 14,  9, 11,  3,  0,  8, 12,  2, 13,  7,  1,  4, 10,  5,
+    10,  2,  8,  4,  7,  6,  1,  5, 15, 11,  9, 14,  3, 12, 13,  0,
+];
+
+#[derive(Clone, Copy)]
+pub struct Hasher {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buflen: usize,
+    t: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Session {
+    pub key: [u8; KEY],
+    pub tx: u64,
+    pub rx: u64,
+    pub client: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Channels {
+    pub a: Option<Session>,
+    pub b: Option<Session>,
+    pub c: Option<Session>,
+}
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+#[total]
+fn rotr32(x: u32, n: u32) -> u32
+    requires { (0 < n) × (n < 32) }
+{
+    (x >> n) | (x << (32 - n))
+}
+
+#[inline(always)]
+#[total]
+fn mix(v: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32)
+    requires { (a < 16) × (b < 16) × (c < 16) × (d < 16) }
+{
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(x);
+    v[d] = rotr32(v[d] ^ v[a], 16);
+    v[c] = v[c].wrapping_add(v[d]);
+    v[b] = rotr32(v[b] ^ v[c], 12);
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(y);
+    v[d] = rotr32(v[d] ^ v[a], 8);
+    v[c] = v[c].wrapping_add(v[d]);
+    v[b] = rotr32(v[b] ^ v[c], 7);
+}
+
+#[inline(always)]
+#[total]
+fn schedule(r: usize, i: usize) -> usize
+    requires { (r < 10) × (i < 16) }
+    ensures bound { result < 16 }
+{
+    (SIGMA[r * 16 + i] & 15) as usize
+}
+
+#[total]
+fn blake_round(v: &mut [u32; 16], m: &[u32; 16], r: usize)
+    requires { r < 10 }
+{
+    mix(v, 0, 4,  8, 12, m[schedule(r,  0)], m[schedule(r,  1)]);
+    mix(v, 1, 5,  9, 13, m[schedule(r,  2)], m[schedule(r,  3)]);
+    mix(v, 2, 6, 10, 14, m[schedule(r,  4)], m[schedule(r,  5)]);
+    mix(v, 3, 7, 11, 15, m[schedule(r,  6)], m[schedule(r,  7)]);
+    mix(v, 0, 5, 10, 15, m[schedule(r,  8)], m[schedule(r,  9)]);
+    mix(v, 1, 6, 11, 12, m[schedule(r, 10)], m[schedule(r, 11)]);
+    mix(v, 2, 7,  8, 13, m[schedule(r, 12)], m[schedule(r, 13)]);
+    mix(v, 3, 4,  9, 14, m[schedule(r, 14)], m[schedule(r, 15)]);
+}
+
+#[total]
+fn compress(h: &mut [u32; 8], block: &[u8; 64], t: u64, last: bool) {
+    let mut m = [0u32; 16];
+    let mut i = 0usize;
+    while i < 16 {
+        m[i] = journal::read_u32(block, i * 4);
+        i += 1;
+    }
+    let mut v = [0u32; 16];
+    let mut j = 0usize;
+    while j < 8 {
+        v[j] = h[j];
+        v[j + 8] = IV[j];
+        j += 1;
+    }
+    v[12] ^= (t & 0xffffffff) as u32;
+    v[13] ^= (t >> 32) as u32;
+    if last {
+        v[14] ^= u32::MAX;
+    }
+    let mut r = 0usize;
+    while r < 10 {
+        blake_round(&mut v, &m, r);
+        r += 1;
+    }
+    let mut k = 0usize;
+    while k < 8 {
+        h[k] ^= v[k] ^ v[k + 8];
+        k += 1;
+    }
+}
+
+impl Hasher {
+    // Keyed BLAKE2s-256 parameter block: digest_len=32, key_len=32, fanout=1, depth=1.
+    #[total]
+    pub fn new_keyed(key: &[u8; KEY]) -> Self {
+        let mut h = IV;
+        h[0] ^= 0x01012020;
+        let mut buf = [0u8; 64];
+        buf[..KEY].copy_from_slice(key);
+        Self { h, buf, buflen: 64, t: 0 }
+    }
+
+    #[total]
+    pub fn update(&mut self, data: &[u8]) {
+        if self.buflen > 64 || data.is_empty() { return; }
+        let mut pos = 0usize;
+        while pos < data.len() {
+            if self.buflen == 64 {
+                self.t = self.t.wrapping_add(64);
+                compress(&mut self.h, &self.buf, self.t, false);
+                self.buflen = 0;
+            }
+            let room = 64 - self.buflen;
+            let rem = data.len() - pos;
+            let n = if room < rem { room } else { rem };
+            self.buf[self.buflen..self.buflen + n].copy_from_slice(&data[pos..pos + n]);
+            self.buflen += n;
+            pos += n;
+        }
+    }
+
+    #[total]
+    pub fn finalize(mut self) -> [u8; TAG] {
+        let used = if self.buflen <= 64 { self.buflen } else { 64 };
+        let total = self.t.wrapping_add(used as u64);
+        let mut i = used;
+        while i < 64 {
+            self.buf[i] = 0;
+            i += 1;
+        }
+        compress(&mut self.h, &self.buf, total, true);
+        let mut out = [0u8; TAG];
+        let mut j = 0usize;
+        while j < 8 {
+            out[j * 4..j * 4 + 4].copy_from_slice(&self.h[j].to_le_bytes());
+            j += 1;
+        }
+        out
+    }
+}
+
+#[total]
+pub fn mac(key: &[u8; KEY], data: &[u8]) -> [u8; TAG] {
+    let mut h = Hasher::new_keyed(key);
+    h.update(data);
+    h.finalize()
+}
+
+// Constant-time comparison across all 32 bytes (no early return).
+#[total]
+pub fn verify_tag(expected: &[u8; TAG], actual: &[u8; TAG]) -> bool
+    ensures exact {
+        (result ≡ true → expected.now ≡ actual.now)
+        × (expected.now ≡ actual.now → result ≡ true)
+    }
+{
+    let mut diff = 0u8;
+    let mut i = 0usize;
+    while i < TAG {
+        diff |= expected[i] ^ actual[i];
+        i += 1;
+    }
+    diff == 0
+}
+
+#[total]
+pub fn tx_dir(client: bool) -> u8
+    ensures { result ≡ specs.tx_dir client }
+{
+    if client { DIR_C2S } else { DIR_S2C }
+}
+
+#[total]
+pub fn rx_dir(client: bool) -> u8
+    ensures { result ≡ specs.rx_dir client }
+{
+    if client { DIR_S2C } else { DIR_C2S }
+}
+
+// Bind master key, shard/group/owner/member identity and both random nonces.
+#[total]
+pub fn derive_session(key: &[u8; KEY], id: Identity, c_nonce: &[u8; NONCE],
+    s_nonce: &[u8; NONCE]) -> [u8; KEY]
+{
+    let mut h = Hasher::new_keyed(key);
+    let mut prefix = [0u8; 20];
+    prefix[0] = KIND_SESSION;
+    let tag = id.tag(0);
+    prefix[1..20].copy_from_slice(&tag[..19]);
+    h.update(&prefix);
+    h.update(c_nonce);
+    h.update(s_nonce);
+    h.finalize()
+}
+
+#[total]
+pub fn server_proof(skey: &[u8; KEY], c_nonce: &[u8; NONCE], s_nonce: &[u8; NONCE]) -> [u8; TAG] {
+    let mut h = Hasher::new_keyed(skey);
+    let prefix = [DIR_S2C, KIND_S_HELLO];
+    h.update(&prefix);
+    h.update(c_nonce);
+    h.update(s_nonce);
+    h.finalize()
+}
+
+#[total]
+pub fn header_tag(skey: &[u8; KEY], dir: u8, seq: u64, header: &[u8; rpc::HEADER]) -> [u8; TAG] {
+    let mut h = Hasher::new_keyed(skey);
+    let mut prefix = [0u8; 10];
+    prefix[0] = dir;
+    prefix[1] = KIND_HDR;
+    prefix[2..10].copy_from_slice(&seq.to_le_bytes());
+    h.update(&prefix);
+    h.update(header);
+    h.finalize()
+}
+
+#[total]
+pub fn body_hasher(skey: &[u8; KEY], dir: u8, seq: u64, header: &[u8; rpc::HEADER]) -> Hasher {
+    let mut h = Hasher::new_keyed(skey);
+    let mut prefix = [0u8; 10];
+    prefix[0] = dir;
+    prefix[1] = KIND_BODY;
+    prefix[2..10].copy_from_slice(&seq.to_le_bytes());
+    h.update(&prefix);
+    h.update(header);
+    h
+}
+
+#[total]
+fn pack_frame(header: &[u8; rpc::HEADER], tag: &[u8; TAG]) -> [u8; FRAME]
+    ensures shape { specs.TaggedFrame header.now tag.now result }
+{
+    let mut wire = [0u8; FRAME];
+    wire[..rpc::HEADER].copy_from_slice(header);
+    wire[rpc::HEADER..FRAME].copy_from_slice(tag);
+    wire
+}
+
+// Strict shared-secret loader: regular single-link 0600 (mode & 0o7077 == 0)
+// file owned by geteuid(), exact 32 raw bytes, no symlink or FIFO.
+#[unconfined]
+pub fn load(path: &str) -> io::Result<[u8; KEY]> {
+    let mut file = OpenOptions::new().read(true)
+        .custom_flags(NOFOLLOW | NONBLOCK).open(path)?;
+    let meta = file.metadata()?;
+    if !crate::storage::regular(&meta) {
+        return Err(io::Error::new(ErrorKind::PermissionDenied,
+            "auth file must be a private single-link regular file owned by this user"));
+    }
+    if meta.len() != KEY as u64 {
+        return Err(io::Error::new(ErrorKind::InvalidData,
+            "auth file must contain exactly 32 raw bytes"));
+    }
+    let mut key = [0u8; KEY];
+    file.read_exact(&mut key)?;
+    let mut extra = [0u8; 1];
+    if file.read(&mut extra)? != 0 {
+        return Err(io::Error::new(ErrorKind::InvalidData,
+            "auth file must contain exactly 32 raw bytes"));
+    }
+    Ok(key)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn client_handshake(fd: u32, id: Identity, key: &[u8; KEY]) -> Option<Session> {
+    let mut c_nonce = [0u8; NONCE];
+    if linux::getrandom(&mut c_nonce, 0) != NONCE as isize { return None; }
+    if !rpc::push(fd, &c_nonce) { return None; }
+    let mut reply = [0u8; NONCE + TAG];
+    if !rpc::pull(fd, &mut reply) { return None; }
+    let mut s_nonce = [0u8; NONCE];
+    let mut s_proof = [0u8; TAG];
+    s_nonce.copy_from_slice(&reply[..NONCE]);
+    s_proof.copy_from_slice(&reply[NONCE..NONCE + TAG]);
+    let skey = derive_session(key, id, &c_nonce, &s_nonce);
+    let expected = server_proof(&skey, &c_nonce, &s_nonce);
+    if !verify_tag(&expected, &s_proof) { return None; }
+    Some(Session { key: skey, tx: 0, rx: 0, client: true })
+}
+
+#[never_panics]
+#[unconfined]
+pub fn server_handshake(fd: u32, id: Identity, key: &[u8; KEY]) -> Option<Session> {
+    let mut c_nonce = [0u8; NONCE];
+    if !rpc::pull(fd, &mut c_nonce) { return None; }
+    let mut s_nonce = [0u8; NONCE];
+    if linux::getrandom(&mut s_nonce, 0) != NONCE as isize { return None; }
+    let skey = derive_session(key, id, &c_nonce, &s_nonce);
+    let proof = server_proof(&skey, &c_nonce, &s_nonce);
+    let mut out = [0u8; NONCE + TAG];
+    out[..NONCE].copy_from_slice(&s_nonce);
+    out[NONCE..NONCE + TAG].copy_from_slice(&proof);
+    if !rpc::push(fd, &out) { return None; }
+    Some(Session { key: skey, tx: 0, rx: 0, client: false })
+}
+
+#[never_panics]
+#[unconfined]
+pub fn send_header(fd: u32, s: &mut Session, id: Identity, msg: Message) -> Option<[u8; rpc::HEADER]> {
+    if s.tx == u64::MAX { return None; }
+    let hdr = msg.encode(id);
+    let tag = header_tag(&s.key, tx_dir(s.client), s.tx, &hdr);
+    let wire = pack_frame(&hdr, &tag);
+    if !rpc::push(fd, &wire) { return None; }
+    s.tx += 1;
+    Some(hdr)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn recv_header(fd: u32, s: &mut Session, id: Identity) -> Option<(Message, [u8; rpc::HEADER])>
+    always io { specs.Own (specs.Pull fd 92 io.old) io.log }
+    ensures io {
+        specs.GotSomeHeader fd id io.old io.new (elim result [ Some p ↦ Some p.0 | None ↦ None ])
+    }
+{
+    if s.rx == u64::MAX { return None; }
+    let mut wire = [0u8; FRAME];
+    if !rpc::pull(fd, &mut wire) { return None; }
+    let mut hdr = [0u8; rpc::HEADER];
+    let mut tag = [0u8; TAG];
+    hdr.copy_from_slice(&wire[..rpc::HEADER]);
+    tag.copy_from_slice(&wire[rpc::HEADER..FRAME]);
+    let expected = header_tag(&s.key, rx_dir(s.client), s.rx, &hdr);
+    if !verify_tag(&expected, &tag) { return None; }
+    s.rx += 1;
+    let msg = Message::parse(&hdr, id)?;
+    Some((msg, hdr))
+}
+
+#[never_panics]
+#[unconfined]
+pub fn transmit(fd: u32, session: &mut Option<Session>, id: Identity, msg: Message) -> bool
+    always io { specs.Own (specs.SendHeader session.old fd (specs.packet id msg) io.old) io.log }
+    ensures io { specs.SentHeader session.old fd (specs.packet id msg) io.old io.new result }
+{
+    match session {
+        Some(s) => {
+            if s.tx == u64::MAX { return false; }
+            let hdr = msg.encode(id);
+            let tag = header_tag(&s.key, tx_dir(s.client), s.tx, &hdr);
+            let wire = pack_frame(&hdr, &tag);
+            if !rpc::push(fd, &wire) { return false; }
+            s.tx += 1;
+            true
+        }
+        None => msg.transmit(fd, id),
+    }
+}
+
+#[unconfined]
+pub fn send_stream(stream: &mut TcpStream, session: &mut Option<Session>, id: Identity,
+    msg: Message) -> io::Result<()>
+{
+    let raw = stream.as_raw_fd();
+    if raw < 0 { return Err(rpc::unavailable()); }
+    if !transmit(raw as u32, session, id, msg) {
+        return Err(rpc::unavailable());
+    }
+    Ok(())
+}
+
+#[never_panics]
+#[unconfined]
+pub fn receive(fd: u32, session: &mut Option<Session>, id: Identity)
+    -> Option<(Message, [u8; rpc::HEADER])>
+{
+    match session {
+        Some(s) => recv_header(fd, s, id),
+        None => {
+            let mut bytes = [0u8; rpc::HEADER];
+            if !rpc::pull(fd, &mut bytes) { return None; }
+            let msg = Message::parse(&bytes, id)?;
+            Some((msg, bytes))
+        }
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub fn reply(peer: u32, session: &mut Option<Session>, id: Identity, promise: u64,
+    point: Position) -> bool
+    always io { specs.Own (specs.SendHeader session.old peer (specs.receipt id promise point) io.old) io.log }
+    ensures io { specs.SentHeader session.old peer (specs.receipt id promise point) io.old io.new result }
+{
+    transmit(peer, session, id, Message::new(rpc::OK, promise, point))
+}
+
+#[never_panics]
+#[unconfined]
+pub fn check_body(peer: u32, session: &Option<Session>, header: &[u8; rpc::HEADER],
+    body: &[u8]) -> bool
+    always io { specs.Own (specs.CheckingBody session.now peer body.now io.old) io.log }
+    ensures io { specs.CheckedBody session.now peer body.now io.old io.new result }
+{
+    if body.is_empty() { return true; }
+    let Some(s) = session else { return true; };
+    if s.rx == 0 { return false; }
+    let mut tag = [0u8; TAG];
+    if !rpc::pull(peer, &mut tag) { return false; }
+    let mut h = body_hasher(&s.key, rx_dir(s.client), s.rx - 1, header);
+    h.update(body);
+    let expected = h.finalize();
+    verify_tag(&expected, &tag)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn record(peer: u32, file: u32, session: &mut Option<Session>, id: Identity,
+    point: Position, body: &[u8]) -> u8
+    requires end { (16 + length body.now ≤ point.bytes) × (point.bytes ≤ 1073741824) }
+    ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+    always io { specs.Own (specs.AuthRecording session.old peer file id point body.now io.old) io.log }
+    ensures io { specs.AuthStoredVote session.old peer file id point body.now io.old io.new result }
+{
+    if !body.is_empty() && !crate::frontier::record(file, point.bytes, body) {
+        return crate::vote::FAILED;
+    }
+    if reply(peer, session, id, point.term, point) { crate::vote::SENT } else { crate::vote::LOST }
+}
+
+#[never_panics]
+#[unconfined]
+pub fn install_vote(peer: u32, dir: u32, fd: u32, session: &mut Option<Session>, id: Identity,
+    next: Position) -> u8
+    requires range { (16 ≤ next.bytes) × (next.bytes ≤ 1073741824) }
+    ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+    always io { specs.Own (specs.AuthPublishingVote session.old peer dir fd id next io.old) io.log }
+    ensures io { specs.AuthPublishedVote session.old peer dir fd id next io.old io.new result }
+{
+    if !crate::frontier::mark(fd, next.bytes) { return crate::vote::FAILED; }
+    if !crate::storage::swap(dir, fd, b"ratdis.replica.next\0", b"ratdis.replica\0") {
+        return crate::vote::FAILED;
+    }
+    if reply(peer, session, id, next.term, next) { crate::vote::SENT } else { crate::vote::LOST }
+}
+
+#[never_panics]
+#[unconfined]
+pub fn commit_promote(peer: u32, dir: u32, src: u32, dst: u32, session: &mut Option<Session>,
+    id: Identity, next: Position, bytes: &mut [u8]) -> u8
+    requires range { (16 < next.bytes) × (next.bytes ≤ 1073741824) }
+    ensures status { (result ≡ 2) ⊎ (result ≡ 3) ⊎ (result ≡ 4) }
+    always io { specs.Own (specs.AuthAdopting session.old peer dir src dst id next io.old) io.log }
+    ensures io { specs.AuthAdopted session.old peer dir src dst id next io.old io.new result }
+{
+    if !promote::replace(dir, src, dst, id, next, bytes) { return crate::vote::FAILED; }
+    if reply(peer, session, id, next.term, next) { crate::vote::SENT } else { crate::vote::LOST }
+}
+
+// Stream a snapshot body with least-privilege syscalls per direction while
+// authenticating every byte with a keyed BLAKE2s-256 state bound to (dir, seq, header).
+#[never_panics]
+#[unconfined]
+pub fn copy_send(file: u32, peer: u32, base: usize, total: usize, buffer: &mut [u8],
+    session: &mut Session, header: &[u8; rpc::HEADER]) -> u8
+{
+    if base > rpc::HEADER || total > journal::LIMIT || buffer.len() < rpc::CHUNK {
+        return transport::STORAGE;
+    }
+    if session.tx == 0 { return transport::LINK; }
+    let mut hasher = body_hasher(&session.key, tx_dir(session.client), session.tx - 1, header);
+    let mut at = 0usize;
+    while at < total {
+        let n = (total - at).min(rpc::CHUNK);
+        let page = &mut buffer[..n];
+        if !crate::resume::full(file, base + at, page) { return transport::STORAGE; }
+        if !rpc::push(peer, page) { return transport::LINK; }
+        hasher.update(page);
+        at += n;
+    }
+    let expected = hasher.finalize();
+    if !rpc::push(peer, &expected) { return transport::LINK; }
+    transport::DONE
+}
+
+#[never_panics]
+#[unconfined]
+pub fn copy_recv(file: u32, peer: u32, base: usize, total: usize, buffer: &mut [u8],
+    session: &mut Session, header: &[u8; rpc::HEADER]) -> u8
+{
+    if base > rpc::HEADER || total > journal::LIMIT || buffer.len() < rpc::CHUNK {
+        return transport::STORAGE;
+    }
+    if session.rx == 0 { return transport::LINK; }
+    let mut hasher = body_hasher(&session.key, rx_dir(session.client), session.rx - 1, header);
+    let mut at = 0usize;
+    while at < total {
+        let n = (total - at).min(rpc::CHUNK);
+        let page = &mut buffer[..n];
+        if !rpc::pull(peer, page) { return transport::LINK; }
+        if linux::write(file, page) != n as isize { return transport::STORAGE; }
+        hasher.update(page);
+        at += n;
+    }
+    let expected = hasher.finalize();
+    let mut tag = [0u8; TAG];
+    if !rpc::pull(peer, &mut tag) { return transport::LINK; }
+    if !verify_tag(&expected, &tag) { return transport::LINK; }
+    transport::DONE
+}
+
+#[never_panics]
+#[unconfined]
+pub fn supply(file: u32, peer: u32, session: &mut Session, id: Identity, reply: Message,
+    bytes: usize, buffer: &mut [u8]) -> u8
+{
+    let Some(hdr) = send_header(peer, session, id, reply) else { return transport::LINK; };
+    copy_send(file, peer, rpc::HEADER, bytes, buffer, session, &hdr)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn install(file: u32, peer: u32, session: &mut Session, id: Identity, point: Position,
+    buffer: &mut [u8]) -> u8
+{
+    let header = Message::new(rpc::INSTALL, point.term, point);
+    let Some(hdr) = send_header(peer, session, id, header) else { return transport::LINK; };
+    let status = copy_send(file, peer, 0, point.bytes, buffer, session, &hdr);
+    if status != transport::DONE { return status; }
+    let mut opt = Some(*session);
+    let ok = confirm(Some(peer), &mut opt, true, id, point);
+    if let Some(updated) = opt { *session = updated; }
+    if !ok { return transport::LINK; }
+    transport::DONE
+}
+
+#[never_panics]
+#[unconfined]
+pub fn fetch(file: u32, peer: u32, session: &mut Session, id: Identity, term: u64,
+    parent: Position, buffer: &mut [u8]) -> (u8, Option<Message>)
+{
+    let request = Message::new(rpc::FETCH, term, parent);
+    if send_header(peer, session, id, request).is_none() { return (transport::LINK, None); }
+    let Some((reply, reply_hdr)) = recv_header(peer, session, id) else {
+        return (transport::LINK, None);
+    };
+    if !crate::acquire::acceptable(reply, term, parent) { return (transport::LINK, None); }
+    if !crate::acquire::extend(peer) { return (transport::LINK, None); }
+    let status = copy_recv(file, peer, 0, parent.bytes, buffer, session, &reply_hdr);
+    (status, Some(reply))
+}
+
+#[never_panics]
+#[unconfined]
+pub fn promote_request(socket: u32, session: &mut Session, id: Identity, ticket: Ticket,
+    next: Position) -> bool
+{
+    if !promote::eligible(id, ticket, next) { return false; }
+    let packet = promote::command(next.term, ticket.parent);
+    if send_header(socket, session, id, packet).is_none() { return false; }
+    let mut opt = Some(*session);
+    let ok = confirm(Some(socket), &mut opt, true, id, next);
+    if let Some(updated) = opt { *session = updated; }
+    ok
+}
+
+#[never_panics]
+#[unconfined]
+pub fn forward(file: u32, socket: u32, session: &mut Session, id: Identity, old: Position,
+    target: Position, bytes: &mut [u8]) -> bool
+    requires gap { specs.Suffix old target (length bytes.old) }
+{
+    if !crate::resume::full(file, old.bytes, bytes) { return false; }
+    let command = replicate::header(old, bytes);
+    let mut opt = Some(*session);
+    if !submit(Some(socket), &mut opt, id, command, bytes) { return false; }
+    let ok = confirm(Some(socket), &mut opt, true, id, target);
+    if let Some(updated) = opt { *session = updated; }
+    ok
+}
+
+#[never_panics]
+#[unconfined]
+fn solicit(socket: Option<u32>, session: &mut Option<Session>, id: Identity,
+    term: u64) -> Option<Position>
+    ensures earlier { specs.earlier term result }
+{
+    let fd = socket?;
+    let s = session.as_mut()?;
+    let request = Message::new(rpc::PREPARE, term, rpc::empty());
+    if send_header(fd, s, id, request).is_none() { return None; }
+    let reply = match recv_header(fd, s, id) {
+        Some((m, _)) => Some(m),
+        None => None,
+    };
+    election::report(reply, term)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn poll(a: Option<u32>, b: Option<u32>, c: Option<u32>, ch: &mut Channels,
+    id: Identity, term: u64) -> Outcome
+    ensures selected { specs.SelectedParent result.votes result.choice }
+    ensures earlier { specs.Prior term result.votes }
+{
+    let first = solicit(a, &mut ch.a, Identity { member: 0, ..id }, term);
+    let second = solicit(b, &mut ch.b, Identity { member: 1, ..id }, term);
+    let third = solicit(c, &mut ch.c, Identity { member: 2, ..id }, term);
+    let votes = Votes { a: first, b: second, c: third };
+    Outcome { votes, choice: election::select(votes) }
+}
+
+#[never_panics]
+#[unconfined]
+pub fn submit(socket: Option<u32>, session: &mut Option<Session>, id: Identity,
+    command: Message, batch: &[u8]) -> bool
+    requires space { length batch.now ≤ 1048576 }
+    ensures kept {
+        elim session.old [
+            Some _ ↦ (s : types.auth-Session) × (session.new ≡ Some s)
+          | None ↦ session.new ≡ None
+        ]
+    }
+    always io { specs.Own (specs.AuthOffering socket session.old id command batch.now io.old) io.log }
+    ensures io { specs.AuthOffered socket session.old id command batch.now io.old io.new result }
+{
+    let Some(fd) = socket else { return false; };
+    let Some(s) = session else { return false; };
+    if s.tx == u64::MAX { return false; }
+    let hdr = command.encode(id);
+    let htag = header_tag(&s.key, tx_dir(s.client), s.tx, &hdr);
+    let wire = pack_frame(&hdr, &htag);
+    if !rpc::push(fd, &wire) { return false; }
+    let seq = s.tx;
+    s.tx += 1;
+    if batch.is_empty() { return true; }
+    let mut h = body_hasher(&s.key, tx_dir(s.client), seq, &hdr);
+    h.update(batch);
+    let tag = h.finalize();
+    if !rpc::push(fd, batch) { return false; }
+    rpc::push(fd, &tag)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn confirm(socket: Option<u32>, session: &mut Option<Session>, issued: bool,
+    id: Identity, after: Position) -> bool
+    always io { specs.Own (specs.AuthWaiting socket session.old io.old) io.log }
+    ensures io { specs.AuthConfirmed socket session.old issued id after io.old io.new result }
+{
+    let Some(fd) = socket else { return false; };
+    let Some(s) = session else { return false; };
+    if !issued { return false; }
+    let reply = match recv_header(fd, s, id) {
+        Some((m, _)) => Some(m),
+        None => None,
+    };
+    replicate::matching(reply, after)
+}
+
+#[never_panics]
+#[unconfined]
+pub fn round(peers: Sockets, ch: &mut Channels, point: Position, batch: &[u8]) -> Acks
+    requires space { (length batch.now ≤ 1048576) × (point.bytes + length batch.now ≤ 1073741824) }
+    always io { specs.Own (specs.AuthReplicating peers ch.old point batch.now) io.log }
+    ensures io { specs.AuthExchanged peers ch.old point batch.now io.old io.new result }
+{
+    let first = Identity { member: 0, ..peers.id };
+    let second = Identity { member: 1, ..peers.id };
+    let third = Identity { member: 2, ..peers.id };
+    let command = replicate::header(point, batch);
+    let x = submit(peers.a, &mut ch.a, first, command, batch);
+    let y = submit(peers.b, &mut ch.b, second, command, batch);
+    let z = submit(peers.c, &mut ch.c, third, command, batch);
+    let after = Position { bytes: point.bytes + batch.len(), ..point };
+    let a = confirm(peers.a, &mut ch.a, x, first, after);
+    let b = confirm(peers.b, &mut ch.b, y, second, after);
+    let c = confirm(peers.c, &mut ch.c, z, third, after);
+    Acks { a, b, c }
+}

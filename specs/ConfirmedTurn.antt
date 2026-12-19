@@ -12,11 +12,12 @@ from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Finish use CompletedGroup
 from Rattle.ratdis.specs.Group use Log, Peers, State
 from Rattle.ratdis.specs.Observation use completed
+from Rattle.ratdis.specs.Auth use TurnExchanged
 from Rattle.ratdis.specs.Phase use Authorized, PublishedAt
 from Rattle.ratdis.specs.Receipt use Requested
 from Rattle.ratdis.specs.VoterStep use History, recorded
 from Rattle.std.specs.System.Io use Exchange
-from RattleGenerated.Prelude use Some, Option
+from RattleGenerated.Prelude use Some, None, Option
 from RattleIntegers.Integer use ℤ
 from native.List use length, get_elem?, get_or
 from std.Bool use true
@@ -36,11 +37,12 @@ pub released : (h : Voter → History) (ep now : ℕ) (initial : State)
     (peers : Peers) (positions : List ℕ) (results : List ℤ) (after : Log)
     (space : length initial.actions ≡ 64) (bound : n ≤ 64)
     (done : CompletedGroup ep now initial events n masks final peers positions results after true)
-    (j : journal-Journal) (owner : quorum-Owner)
+    (j : journal-Journal) (owner : quorum-Owner) (unauth : owner.auth ≡ None)
     (active : done.2.1.journal ≡ Some j) (replicated : j.leader ≡ Some owner) →
     let r = completed ep now initial events n masks final peers positions results after space bound done in
     let p = issued done.2.1.journal j owner done.2.0 r.0 active replicated r.2 in
-    Links h owner.peers owner.point j.pending p.0 r.0 p.4 p.5 →
+    let plain = subst (λ auth. TurnExchanged auth owner.peers owner.point j.pending p.0 r.0 p.4) unauth p.5 in
+    Links h owner.peers owner.point j.pending p.0 r.0 p.4 plain →
     Published (recorded h) (position (advanced owner.point j.pending))
     × (owner.point.bytes ≡ j.synced)
     × (length after ≡ length r.0 + length r.1)
@@ -49,7 +51,7 @@ pub released : (h : Voter → History) (ep now : ℕ) (initial : State)
         × Ticket done.0 final.topology.slots (get_or events i 0) (get_or done.1 i 0) (Some reply)
         × (call : Exchange) × (get_elem? after (length r.0 + k) ≡ Some call) × Requested reply call)
 released h ep now initial events n masks final peers positions results after space bound done
-        j owner active replicated links =
+        j owner unauth active replicated links =
     let r = completed ep now initial events n masks final peers positions results after space bound done in
     let p = issued done.2.1.journal j owner done.2.0 r.0 active replicated r.2 in
-    (committed h j owner done.2.0 r.0 p links, p.2, r.3, r.6)
+    (committed h j owner unauth done.2.0 r.0 p links, p.2, r.3, r.6)

@@ -6,7 +6,7 @@ from Rattle.ratdis.specs.Group use Log
 from Rattle.ratdis.specs.Commit use Plain, Mirrored, Applied
 from Rattle.ratdis.specs.Boundary use Marker
 from Rattle.ratdis.specs.Release use Published, Quorum
-from Rattle.ratdis.specs.Confirm use Exchanged
+from Rattle.ratdis.specs.Auth use TurnExchanged
 from Rattle.ratdis.specs.Emit use Issued
 from RattleIntegers.Integer use ℤ
 from RattleGenerated.Prelude use Option, Some, None
@@ -23,7 +23,7 @@ PublishedAt j leader before ready = elim leader [
             × Marker (j.synced + length j.pending) mark × Published j.fd j.pending mark before ready true)
   | Some owner ↦ (copied : Log) × Mirrored j.fd j.pending before copied true
         × (owner.point.bytes ≡ j.synced) × (0 < owner.point.term)
-        × (votes : replicate-Acks) × Exchanged owner.peers owner.point j.pending copied ready votes
+        × (votes : replicate-Acks) × TurnExchanged owner.auth owner.peers owner.point j.pending copied ready votes
         × Quorum votes
 ]
 

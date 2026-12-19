@@ -1,6 +1,6 @@
 # Replication contract
 
-The optional three-voter profile is for **crash faults on authenticated, trusted links**. The voter port has no user authentication or encryption. Isolate it from all Redis clients and from other deployments. Use separate hosts and persistent local storage for independent failure domains. Every member must have correct time. Treat a voter reset, a lost volume restored from a stale image or a second writable copy of an identity as loss of the assumptions.
+The optional three-voter profile is for **crash faults on trusted or shared-secret-authenticated links**. Without `--auth-file`, the voter port runs in unauthenticated lab mode with no encryption; isolate it from all Redis clients and other deployments. With `--auth-file PATH`, every voter RPC connection performs a mutual nonce handshake and authenticates every header and payload byte with RFC 7693 BLAKE2s-256 keyed MACs (see [Shared-secret authentication](#shared-secret-authentication)). Traffic remains **unencrypted** on the wire, so confidential deployments still require WireGuard, mTLS, or another encrypted tunnel. Use separate hosts and persistent local storage for independent failure domains. Every member must have correct time. Treat a voter reset, a lost volume restored from a stale image or a second writable copy of an identity as loss of the assumptions.
 
 ## Member identity and storage
 
@@ -45,6 +45,25 @@ One request at a time per TCP connection. Contiguous integer fields are little-e
 | PROMOTE (10) | After an explicit FETCH offer on this connection, install the exact same WAL under the promised term, generation zero. The request names the old position and has no body. |
 
 Each header uses a single 60-byte blocking receive with MSG_WAITALL. Each append body uses one receive for at most 1 MiB. A longer snapshot streams in blocks of up to 64 KiB. Partial sends or receives fail the exchange. The normal socket timeout is 600 ms per call. The transfer timeout is 120 s per call. These limits do not bound scheduling time, installation, disk access or total transfer time.
+
+### Shared-secret authentication
+
+Pass `--auth-file PATH` to both `--voter` and `--quorum` owners/standbys to enable RFC 7693 BLAKE2s-256 keyed MAC authentication on voter RPC links. The key never appears on the command line or in `/proc/<pid>/cmdline`.
+
+* **Key file requirements:** regular single-link file (`nlink == 1`), owned by `geteuid()`, no group/world/special mode bits (`mode & 0o7077 == 0`, e.g., `0600` or `0400`), opened with `O_NOFOLLOW | O_NONBLOCK`, exact **32 raw bytes** (checked by metadata and EOF read). Symlinks, hard links, FIFOs, directories, wrong permissions, and wrong sizes are refused.
+* **Mutual nonce handshake (per TCP connection, before any RPC header):**
+  1. Owner sends 32 random bytes `c_nonce` from `getrandom`.
+  2. Voter generates 32 random bytes `s_nonce` from `getrandom`.
+  3. Both derive `session_key = BLAKE2s-256(master_key, 0x01 || id_tag[0..19] || c_nonce || s_nonce)`, binding the master key, protocol magic, shard count, owner index, group incarnation, member index, and both nonces.
+  4. Voter sends `s_nonce || BLAKE2s-256(session_key, [0x02, 0x02] || c_nonce || s_nonce)` (64 bytes). Owner verifies the proof in constant time before sending any RPC.
+* **Per-frame MACs (strictly sequenced, direction-separated):**
+  * `dir` is `1` for owner→voter and `2` for voter→owner.
+  * Every 60-byte header is followed by a 32-byte tag (92 bytes on the wire): `BLAKE2s-256(session_key, [dir, 0x10] || seq_le64 || header[0..60])`, with `seq` starting at `0` and strictly incrementing per direction (refused at `u64::MAX`).
+  * Every non-empty body (`APPEND` with `size > 0`, `INSTALL`, `FETCH`) is followed by a 32-byte streaming tag: `BLAKE2s-256(session_key, [dir, 0x20] || seq_le64 || header[0..60] || body[0..N])`, using the same `seq` as its header.
+  * Tags are verified in constant time across all 32 bytes before parsing the header, checking CRC32C, advancing `promise`, or modifying `ratdis.replica` / `ratdis.mirror`. Any failure closes the connection immediately.
+* **Unauthenticated lab mode:** omitting `--auth-file` preserves the legacy 60-byte wire format for backward compatibility with existing tests and upgrade fixtures. Never omit `--auth-file` on untrusted or shared networks.
+* **On-disk format unchanged:** `ratdis.promise` and `ratdis.replica` stay plaintext 60-byte-header files compatible with `--new-group` and `--rebuild-group`.
+* **Residual limitations:** this mode does not encrypt payloads or metadata (use WireGuard/mTLS for confidentiality). A network attacker can still consume up to the 16-slot voter TCP connection limit with slow/idle unauthenticated sockets until their 600 ms read timeout expires. A compromised host with the key file can impersonate any member holding that key.
 
 Before sending APPEND, the owner can poll up to three more times with a
 zero timeout. It admits only new client tokens, up to 64 events in all.

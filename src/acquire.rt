@@ -7,7 +7,7 @@ use crate::transport;
 use std::os::linux;
 
 #[total]
-fn acceptable(reply: Message, term: u64, parent: Position) -> bool
+pub(crate) fn acceptable(reply: Message, term: u64, parent: Position) -> bool
     ensures valid { result ≡ true → specs.SourceReply term parent reply }
 {
     if crate::promote::offered(reply, parent, term) { return true; }
@@ -35,7 +35,7 @@ fn ask(peer: u32, id: Identity, term: u64, parent: Position) -> Option<Message>
 
 #[never_panics]
 #[unconfined]
-fn extend(peer: u32) -> bool
+pub(crate) fn extend(peer: u32) -> bool
     always io { specs.Own (specs.WaitingForBody peer io.old) io.log }
     ensures io {
         (change : specs.WaitingForBody peer io.old io.new) × (result ≡ true → change.call.result ≡ pos 0)

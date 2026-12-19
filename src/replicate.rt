@@ -31,7 +31,7 @@ pub(crate) fn header(point: Position, batch: &[u8]) -> Message
 }
 
 #[total]
-fn matching(answer: Option<Message>, after: Position) -> bool
+pub(crate) fn matching(answer: Option<Message>, after: Position) -> bool
     ensures { result ≡ specs.accepted_at after answer }
 {
     let Some(m) = answer else { return false; };
