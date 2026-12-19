@@ -83,7 +83,10 @@ install t floor at b i es e inside bucket cell index live legal =
     let pos : (r.cell / 16 ≡ b) × (r.cell % 16 ≡ i) × (r.cell < 65536) =
         (omega only cell, omega only cell, omega only (cell, bucket)) in
     let can : Enabled current r = inr (pos.2, grind only (pos.0, here),
-        grind only (pos, row, index), λ no_delete. absurd (omega only (no_delete, live))) in
+        grind only (pos, row, index), (λ no_delete. absurd (omega only (no_delete, live))),
+        λ old found _ _.
+            let prior : get_elem? es i ≡ Some old = grind only (found, pos, row) in
+            absurd (omega only (at_bound es i prior, index))) in
     let step = single at current r legal can in
     let done : apply current r ≡ start (set t b (es ++ [ e ])) floor =
         grind only (pos, row, live, index, set-set) in
