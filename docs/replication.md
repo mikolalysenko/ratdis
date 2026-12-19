@@ -46,6 +46,13 @@ One request at a time per TCP connection. Contiguous integer fields are little-e
 
 Each header uses a single 60-byte blocking receive with MSG_WAITALL. Each append body uses one receive for at most 1 MiB. A longer snapshot streams in blocks of up to 64 KiB. Partial sends or receives fail the exchange. The normal socket timeout is 600 ms per call. The transfer timeout is 120 s per call. These limits do not bound scheduling time, installation, disk access or total transfer time.
 
+Before sending APPEND, the owner can poll up to three more times with a
+zero timeout. It admits only new client tokens, up to 64 events in all.
+Even a group of read-only requests can share one confirmation round.
+A lone reader can incur one extra poll.
+Each group still waits for two fresh confirmations before publishing
+replies. No later group can reuse them.
+
 ### Installing at the selected source
 
 During an election the owner fetches the complete parent from the member

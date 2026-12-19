@@ -89,6 +89,7 @@ allowances = [
   ("net::collect", calls_named [ "epoll_wait" ]),
   ("net::extend", calls_named [ "epoll_wait" ]),
   ("net::staged", allocations),
+  ("net::coalesce", allocations),
   ("net::visit", calls_named [ "read" ]),
   ("net::gather", calls_named [ "read", "epoll_wait" ]),
   ("net::Peer::impl-Drop", calls_named [ "close" ]),

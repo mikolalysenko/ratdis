@@ -499,6 +499,24 @@ fn staged(journal: &Option<crate::journal::Journal>) -> bool
     false
 }
 
+// Every replicated group needs fresh confirmations, including a read-only
+// group. Let other ready peers share this barrier before publication.
+#[total]
+fn coalesce(journal: &Option<crate::journal::Journal>) -> bool
+    ensures {
+        elim journal.now [
+            Some j ↦ (result ≡ true → (0 < length j.pending) ⊎ (j.leader ≢ None))
+                × (result ≡ false → (length j.pending ≡ 0) × (j.leader ≡ None))
+          | None ↦ result ≡ false
+        ]
+    }
+{
+    if let Some(log) = journal {
+        if log.leader.is_some() { return true; }
+    }
+    staged(journal)
+}
+
 #[never_panics]
 #[unconfined]
 fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8; EVENTS],
@@ -528,7 +546,7 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
         actions[j] = visit(peers, token, store, now);
         j += 1;
         let scan = j == n && n < EVENTS && passes < 3 &&
-            staged(&store.journal);
+            coalesce(&store.journal);
         if scan { passes += 1; }
         n = extend(ep, events, n, scan);
     }
