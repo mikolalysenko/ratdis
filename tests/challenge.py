@@ -72,7 +72,7 @@ BUGS = [
     ("transport-install-io", "ship(file, peer, id, header, 0, point.bytes, buffer)",
      "ship(file, peer, id, header, rpc::HEADER, point.bytes, buffer)"),
     ("transport-install-io", "if !crate::replicate::confirm(Some(peer), true, id, point) { return LINK; }",
-     "let _ = crate::replicate::confirm(Some(peer), true, id, point);"),
+     "if !crate::replicate::confirm(Some(peer), true, id, point) { return DONE; }"),
     ("voter-impl-Voter-process", "return self.grant(peer, req.promise);", "return self.grant(peer, 1);"),
     ("voter-impl-Voter-handle", "return self.process(peer, req);",
      "let result = self.process(peer, req); self.promise = 0; return result;"),
