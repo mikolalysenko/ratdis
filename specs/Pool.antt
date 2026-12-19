@@ -4,9 +4,9 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.types use net-Peer
 from Rattle.ratdis.specs.Group use Peers
 from Rattle.ratdis.specs.Sweep use Inventory, insertion
-from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not, at_front, at_end, at_bound, at_set_same, at_set_other
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, same_or_not, at_front, at_end, at_bound, at_set_same, at_set_other
 from RattleGenerated.Prelude use None, Some
-from native.List use length, length-append, set, get_elem?
+from native.List use take, take-length, length, length-append, set, get_elem?
 from std.Bool use false
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
@@ -105,3 +105,13 @@ admitted now id next ps free qs stack used old =
             let valid = claim ps stack new.0 new.2 (grind only (old, new.4)) new.5 in
             grind only (new.6, valid)
     ]
+
+-- Vec::pop reports the final element and the prefix separately.
+pub popped : (free stack : List ℕ) (i : ℕ) →
+    get_elem? free (length free - 1) ≡ Some i → stack ≡ take (length free - 1) free →
+    free ≡ stack ++ [ i ]
+popped free stack i last rest =
+    let n = length free - 1 in
+    let positive = at_bound free n last in
+    let full : n + 1 ≡ length free = omega only positive in
+    grind only (full, rest, take_next free n last, take-length free)
