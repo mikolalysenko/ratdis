@@ -641,7 +641,7 @@ frontier-copy-io-loop-at-preserved known =
         grind only (known.checked_subslice.ensures.picks, length-take n cur.input, inv.1, fit.1) in
     let bound = inv.4 known.loop-at-test.is in
     let block = known.page.ensures.io.1 known.if-not-page.is in
-    let next = more a.src a.dst cur.at n known.io.old cur.io known.page.io inv.3
+    let next = more a.src a.dst a.base cur.at n known.io.old cur.io known.page.io inv.3
         (omega only (bound, inv.3.length_ok)) fit.0 fit.1 (grind only (size, block)) in
     (grind only (fit.2, known.at.is),
         grind only (known.borrow-checked_subslice.length, inv.1),
