@@ -494,5 +494,6 @@ impl Owner {
         self.links.iter().filter(|member| member.stream.is_some()).count()
     }
 
+    #[total]
     pub fn position(&self) -> Position { self.point }
 }

@@ -4,6 +4,7 @@ use crate::{policy, resp};
 use crate::cache::Key as Address;
 
 pub const MAX_OWNERS: u16 = 16384;
+const MAX_CLUSTER_REPLY: usize = 8 * 1024 * 1024;
 
 // Leave every byte of the original signatures intact for one-byte
 // identities. Wide signatures have a distinct version and store the two
@@ -56,6 +57,7 @@ pub struct Topology {
     destinations: Vec<Address>,
     pub count: u16,
     pub owner: u16,
+    pub base: u16,
     pub slots: Vec<u8>,
 }
 
@@ -101,7 +103,111 @@ impl Topology {
             destinations[i] = Address::new(&address);
             i += 1;
         }
-        Some(Self { destinations, count, owner, slots })
+        Some(Self { destinations, count, owner, base, slots })
+    }
+
+    #[total]
+    pub fn myid(&self, out: &mut Vec<u8>)
+        ensures exact { out.new ≡ out.old ++ specs.bulk (specs.node (self.now.base + self.now.owner)) }
+    {
+        out.extend_from_slice(b"$40\r\n");
+        append_id(out, self.base as usize + self.owner as usize);
+        out.extend_from_slice(b"\r\n");
+    }
+
+    // Format single-line-per-owner CLUSTER NODES output directly from the
+    // canonical destination table so no extra topology copy is kept resident.
+    #[total]
+    pub fn append_nodes(&self, out: &mut Vec<u8>)
+        requires configured { specs.Configured self.now }
+        ensures append { (suffix : List ℕ) × (out.new ≡ out.old ++ suffix) }
+    {
+        let mut body = Vec::new();
+        let mut i = 0;
+        while i < self.count as usize {
+            let ip = dest_ip(&self.destinations[i]);
+            if body.len().saturating_add(128).saturating_add(ip.len()) > MAX_CLUSTER_REPLY {
+                out.extend_from_slice(b"-ERR cluster reply too large\r\n");
+                return;
+            }
+            let port = self.base as usize + i;
+            let (lo, hi) = bounds(i, self.count);
+            append_id(&mut body, port);
+            body.push(b' ');
+            body.extend_from_slice(ip);
+            body.push(b':');
+            resp::decimal(&mut body, port);
+            body.push(b'@');
+            resp::decimal(&mut body, port + 10000);
+            if i == self.owner as usize {
+                body.extend_from_slice(b" myself,master - 0 0 1 connected ");
+            } else {
+                body.extend_from_slice(b" master - 0 0 1 connected ");
+            }
+            resp::decimal(&mut body, lo);
+            body.push(b'-');
+            resp::decimal(&mut body, hi);
+            body.push(b'\n');
+            i += 1;
+        }
+        resp::bulk(out, &body);
+    }
+
+    // Format RESP2/RESP3 CLUSTER SHARDS matching Redis 8.12.2 fields.
+    // Stage into a bounded buffer so an oversized table never emits a partial array.
+    #[total]
+    pub fn append_shards(&self, three: bool, offset: u64, out: &mut Vec<u8>)
+        requires configured { specs.Configured self.now }
+        ensures append { (suffix : List ℕ) × (out.new ≡ out.old ++ suffix) }
+    {
+        let mut body = Vec::new();
+        body.push(b'*');
+        resp::decimal(&mut body, self.count as usize);
+        body.extend_from_slice(b"\r\n");
+        let mut i = 0;
+        while i < self.count as usize {
+            let ip = dest_ip(&self.destinations[i]);
+            if body.len().saturating_add(256).saturating_add(ip.len().saturating_mul(2)) > MAX_CLUSTER_REPLY {
+                out.extend_from_slice(b"-ERR cluster reply too large\r\n");
+                return;
+            }
+            let port = self.base as usize + i;
+            let (lo, hi) = bounds(i, self.count);
+            if three { body.extend_from_slice(b"%2\r\n"); }
+            else { body.extend_from_slice(b"*4\r\n"); }
+            resp::bulk(&mut body, b"slots");
+            body.extend_from_slice(b"*2\r\n:");
+            resp::decimal(&mut body, lo);
+            body.extend_from_slice(b"\r\n:");
+            resp::decimal(&mut body, hi);
+            body.extend_from_slice(b"\r\n");
+            resp::bulk(&mut body, b"nodes");
+            body.extend_from_slice(b"*1\r\n");
+            if three { body.extend_from_slice(b"%7\r\n"); }
+            else { body.extend_from_slice(b"*14\r\n"); }
+            resp::bulk(&mut body, b"id");
+            body.extend_from_slice(b"$40\r\n");
+            append_id(&mut body, port);
+            body.extend_from_slice(b"\r\n");
+            resp::bulk(&mut body, b"port");
+            body.push(b':');
+            resp::decimal(&mut body, port);
+            body.extend_from_slice(b"\r\n");
+            resp::bulk(&mut body, b"ip");
+            resp::bulk(&mut body, ip);
+            resp::bulk(&mut body, b"endpoint");
+            resp::bulk(&mut body, ip);
+            resp::bulk(&mut body, b"role");
+            resp::bulk(&mut body, b"master");
+            resp::bulk(&mut body, b"replication-offset");
+            body.push(b':');
+            resp::decimal(&mut body, if i == self.owner as usize { offset as usize } else { 0 });
+            body.extend_from_slice(b"\r\n");
+            resp::bulk(&mut body, b"health");
+            resp::bulk(&mut body, b"online");
+            i += 1;
+        }
+        out.extend_from_slice(&body);
     }
 
     #[total]
@@ -120,6 +226,13 @@ impl Topology {
         out.extend_from_slice(&self.destinations[target as usize]);
         true
     }
+}
+
+#[total]
+fn dest_ip(dest: &[u8]) -> &[u8] {
+    if dest.len() <= 1 { return b""; }
+    let end = find(dest, 1, b':');
+    &dest[1..end]
 }
 
 // core's verified first-match search tests long runs in 32-byte SIMD

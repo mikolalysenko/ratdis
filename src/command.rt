@@ -512,10 +512,32 @@ pub struct Store {
     pub topology: Topology,
 }
 
+// Count entries live at `now` (now < deadline) across all 4096 buckets (at most 65,536 cells).
+#[total]
+fn live_count(cache: &Cache, now: u64) -> usize
+    requires shape { length cache.now.buckets ≡ 4096 }
+    ensures bound { result ≤ 65536 }
+{
+    let mut count = 0usize;
+    let mut b = 0usize;
+    while b < cache.buckets.len() {
+        let rows = cache.buckets[b].rows();
+        let mut j = 0usize;
+        while j < rows.len() {
+            if crate::policy::live(rows[j].deadline, now) {
+                count += 1;
+            }
+            j += 1;
+        }
+        b += 1;
+    }
+    count
+}
+
 impl Store {
     #[total]
     pub fn execute(&mut self, request: &Frame<'_>, session: &mut Session,
-        now: u64, out: &mut Vec<u8>)
+        now: u64, stats: &crate::discovery::Stats, out: &mut Vec<u8>)
         requires open { session.old.close ≡ false }
         ensures protocol { specs.Protocol request.now session.old session.new }
         requires time { now ≤ 9223372036854775807 }
@@ -545,7 +567,19 @@ impl Store {
         let action = match plan(request, now) {
             Plan::Reply(bytes) => { out.extend_from_slice(bytes); return; }
             Plan::Control => {
-                session.control(request, &self.topology, &self.journal, out);
+                if word(request.args[0], b"DBSIZE") {
+                    if request.count != 1 {
+                        out.extend_from_slice(b"-ERR wrong number of arguments for 'dbsize' command\r\n");
+                    } else {
+                        let n = live_count(&self.cache, now);
+                        let mut reply = b":".to_vec();
+                        crate::resp::decimal(&mut reply, n);
+                        reply.extend_from_slice(b"\r\n");
+                        out.extend_from_slice(&reply);
+                    }
+                    return;
+                }
+                session.control(request, &self.topology, &self.journal, now, stats, out);
                 return;
             }
             Plan::Data(q) => q,

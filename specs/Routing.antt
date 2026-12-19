@@ -150,6 +150,7 @@ RouteTable t port base hosts =
     × (base + t.owner ≡ port) × (length hosts ≡ t.count)
     × Destinations t.destinations hosts base t.count
     × (t.slots ≡ rows base t.count hosts t.count)
+    × (t.base ≡ base)
 
 abbrev pub Target : ℕ → List ℕ → ℕ → ℕ → Type 0
 Target count key slot i =

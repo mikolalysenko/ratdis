@@ -57,6 +57,7 @@ allowances = [
   ("storage::swap", calls_named [ "fsync", "renameat2" ]),
   ("storage::Directory::impl-Drop", calls_named [ "close" ]),
   ("quorum::enough", allocations),
+  ("quorum::impl-Owner::position", allocations),
   ("quorum::impl-Owner::barrier", calls_named [ "sendto", "recvfrom_no_address" ]),
   ("quorum::Owner::impl-Drop", calls_named [ "close" ]),
   ("quorum::Link::impl-Drop", calls_named [ "close" ]),

@@ -5,6 +5,7 @@ use crate::command::{Store, word};
 use crate::cluster::Topology;
 use crate::mux;
 use crate::client::Session;
+use crate::discovery::Stats;
 use crate::resp::{self, Frame, Fault, INPUT};
 use std::io::{self, ErrorKind};
 use crate::delivery::{self, Reply};
@@ -156,7 +157,7 @@ impl Peer {
 
     #[never_panics]
     #[unconfined]
-    fn prepare(&mut self, store: &mut Store, now: u64) -> u8
+    fn prepare(&mut self, store: &mut Store, now: u64, stats: &mut Stats) -> u8
         requires { now ≤ 9223372036854775807 }
         requires space { specs.charge store.old.journal now ≤ 772636 }
         requires shape { length store.old.cache.buckets ≡ 4096 }
@@ -194,12 +195,12 @@ impl Peer {
             if n <= 0 || n as usize > INPUT - self.used { return CLOSE; }
             self.used += n as usize;
         }
-        self.process(store, now)
+        self.process(store, now, stats)
     }
 
     // A batch runs without interleaving and shares a logical clock sample.
     #[total]
-    fn process(&mut self, store: &mut Store, now: u64) -> u8
+    fn process(&mut self, store: &mut Store, now: u64, stats: &mut Stats) -> u8
         requires time { now ≤ 9223372036854775807 }
         requires space { specs.charge store.old.journal now ≤ 772636 }
         requires shape { length store.old.cache.buckets ≡ 4096 }
@@ -225,7 +226,7 @@ impl Peer {
               ⊎ (result ≡ 2 × 0 < length (specs.queue self.new.output store.new.topology.slots self.new.shared)))
         }
     {
-        let (pos, close, shared, more) = consume(store, &mut self.session, &self.input[..self.used], now, &mut self.output);
+        let (pos, close, shared, more) = consume(store, &mut self.session, &self.input[..self.used], now, stats, &mut self.output);
         if pos != 0 { self.active = now; }
         self.shared = shared;
         self.more = more;
@@ -261,7 +262,7 @@ fn deferred(t: &Topology, f: &Frame<'_>, used: usize, remaining: usize) -> bool
 }
 
 #[total]
-fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
+fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, stats: &mut Stats, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
     requires time { now ≤ 9223372036854775807 }
     requires space { specs.charge store.old.journal now ≤ 772636 }
     requires open { session.old.close ≡ false }
@@ -306,6 +307,7 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
                 // Share a full group, a lone map or a large final map.
                 // Only a full group can leave a suffix for EPOLLOUT.
                 if deferred(&store.topology, &request, out.len(), bytes.len() - pos) {
+                    stats.total_commands_processed = stats.total_commands_processed.saturating_add(1);
                     return (pos + request.used, false, true, false);
                 }
                 let need = crate::command::cost(&request);
@@ -316,7 +318,11 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, out
                 if cur.saturating_sub(start) > 12072 - need {
                     return (pos, false, false, true);
                 }
-                store.execute(&request, session, now, out);
+                let mark = out.len();
+                store.execute(&request, session, now, stats, out);
+                if mark <= out.len() {
+                    stats.record(&request, &out[mark..]);
+                }
                 pos += request.used;
             }
             Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false, false, false),
@@ -483,7 +489,7 @@ fn flush(journal: &mut Option<crate::journal::Journal>, peers: &[Option<Peer>], 
 
 #[never_panics]
 #[unconfined]
-fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64) -> u8
+fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64, stats: &mut Stats) -> u8
     requires time { now ≤ 9223372036854775807 }
     requires space { specs.charge store.old.journal now ≤ 772636 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -498,7 +504,7 @@ fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64) 
 {
     if token >= peers.len() { return CLOSE; }
     let Some(peer) = &mut peers[token] else { return CLOSE; };
-    peer.prepare(store, now)
+    peer.prepare(store, now, stats)
 }
 
 // The collection condition is checked after the last client in a pass.
@@ -551,7 +557,7 @@ fn coalesce(journal: &Option<crate::journal::Journal>) -> bool
 #[never_panics]
 #[unconfined]
 fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8; EVENTS],
-    store: &mut Store, peers: &mut [Option<Peer>], now: u64) -> usize
+    store: &mut Store, peers: &mut [Option<Peer>], now: u64, stats: &mut Stats) -> usize
     requires bound { n ≤ 64 }
     requires time { now ≤ 9223372036854775807 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -575,7 +581,7 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
     let mut passes = 0usize;
     while j < n {
         let token = events[j];
-        actions[j] = visit(peers, token, store, now);
+        actions[j] = visit(peers, token, store, now, stats);
         j += 1;
         let scan = j == n && n < EVENTS && passes < 3 &&
             coalesce(&store.journal);
@@ -627,8 +633,8 @@ fn settle(events: &[usize; EVENTS], n: usize, actions: &mut [u8; EVENTS], peers:
 #[never_panics]
 #[unconfined]
 fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVENTS],
-    store: &mut Store, peers: &mut [Option<Peer>], now: u64, positions: &mut [u8; EVENTS],
-    results: &mut [isize; EVENTS]) -> (usize, bool)
+    store: &mut Store, peers: &mut [Option<Peer>], now: u64, stats: &mut Stats,
+    positions: &mut [u8; EVENTS], results: &mut [isize; EVENTS]) -> (usize, bool)
     requires bound { n ≤ 64 }
     requires time { now ≤ 9223372036854775807 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -648,7 +654,7 @@ fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVEN
             events.new result.0 actions.new store.new peers.new positions.new results.new io.new result.1
     }
 {
-    let size = gather(ep, events, n, actions, store, peers, now);
+    let size = gather(ep, events, n, actions, store, peers, now, stats);
     let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);
     if !ok { return (size, false); }
     settle(events, size, actions, peers, now, positions, results, &store.journal, &store.topology);
@@ -798,6 +804,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
     let mut clock = clock;
     let mut sweep = clock.epoch;
     let mut next_id = 1u64;
+    let mut stats = Stats::new();
     let mut retry = None;
     loop {
         if let Some(log) = &mut store.journal {
@@ -837,9 +844,10 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
         // An epoll result contains each registered socket at most once.
         // The whole group runs serially. Release no reply, including a read
         // dependent on another peer's write, until the joint barrier succeeds.
+        stats.connected_clients = peers.len().saturating_sub(free.len()) as u64;
         let mut results = [0isize; EVENTS];
         let mut positions = [EVENTS as u8; EVENTS];
-        let (n, ok) = turn(ep, &mut events, n, &mut actions, store, &mut peers, now, &mut positions, &mut results);
+        let (n, ok) = turn(ep, &mut events, n, &mut actions, store, &mut peers, now, &mut stats, &mut positions, &mut results);
         if !ok {
             if let Some(log) = &store.journal { return Err(log.failed()); }
             return Err(ErrorKind::Other.into());
