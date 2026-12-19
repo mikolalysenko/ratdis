@@ -135,6 +135,13 @@ pub from Filter use Indexed, Tracked, control_tag, fingerprint
 pub mod Hash
 pub mod SipHash
 pub from SipHash use add64, rotl64, sip_round, sip_init, absorb_word, absorb_blocks, word64, tail_word, sip_finalize, siphash24, sip_bucket, sip_fingerprint
+pub mod Collections
+pub from Collections use max_value, header_len, tag_hash, tag_list, tag_set, tag_zset, coll_version, sign_bias, i64_max, u64_limit,
+    valid_tag, u16_le, read_u16, u64_le, read_u64, value_tag, header, HeaderOk, check_header, blob,
+    score_key, score_from_key, valid_score, score_lt, bytes_cmp, BytesEqPrefix, BytesCmpSpec,
+    StrictSortedBytes, StrictSortedFields, zentry_lt, StrictSortedZ, member_absent, UniqueZMembers,
+    enc_list_body, enc_list, enc_set_body, enc_set, enc_hash_body, enc_hash, enc_zset_body, enc_zset,
+    dec_blob, coll_range_bounds, coll_index_pos, parse_score_spec
 pub mod Checksum
 pub from Checksum use word as four_crc, word16, wide16, wide32, SplitWord
 pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, crc32c

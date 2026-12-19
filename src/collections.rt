@@ -1,0 +1,1507 @@
+// Pure, total, zero-syscall, bounded (MAX_VALUE = 4096) binary codec and
+// operation engine for the four core Redis collection types (Hash, List, Set,
+// Sorted Set).
+//
+// Canonical tagged wire format:
+//   byte 0:    TAG_HASH (1) | TAG_LIST (2) | TAG_SET (3) | TAG_ZSET (4)
+//   byte 1:    VERSION (1)
+//   bytes 2..4: element count, u16 LE
+//   payload:
+//     Hash: sorted strictly ascending by unsigned field bytes;
+//           each entry is (field_len: u16 LE, field, val_len: u16 LE, val).
+//     List: ordered head-to-tail (duplicates allowed);
+//           each entry is (elem_len: u16 LE, elem).
+//     Set:  sorted strictly ascending by unsigned member bytes;
+//           each entry is (member_len: u16 LE, member).
+//     ZSet: sorted strictly ascending by (score_key, member_bytes) with unique
+//           members across all scores;
+//           each entry is (score_key: u64 LE, member_len: u16 LE, member).
+//
+// Limitation: ZSet scores are exact signed 64-bit integers (Score { neg, mag }
+// matching specs::View::valid_int), mapped bijectively and order-preservingly
+// onto u64 (sign_bias - mag for negative, sign_bias + mag for non-negative).
+// Non-integer floats, NaN, and Inf are rejected with Error::InvalidFloat.
+// This module is standalone and not yet wired into command::Store / WAL.
+#![dialect(Rust)]
+
+ghost { from native.List use get_elem? };
+
+pub const MAX_VALUE: usize = 4096;
+pub const HEADER_LEN: usize = 4;
+pub const TAG_HASH: u8 = 1;
+pub const TAG_LIST: u8 = 2;
+pub const TAG_SET: u8 = 3;
+pub const TAG_ZSET: u8 = 4;
+pub const VERSION: u8 = 1;
+
+const MIN_MAG: u64 = 9223372036854775808;
+const MAX_MAG: u64 = 9223372036854775807;
+
+#[derive(Clone, Copy)]
+pub enum Error {
+    WrongType,
+    Overflow,
+    InvalidInt,
+    InvalidFloat,
+    TooLarge,
+    Malformed,
+}
+
+#[derive(Clone, Copy)]
+pub struct Score {
+    pub neg: bool,
+    pub mag: u64,
+}
+
+pub struct Field {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+pub struct ZEntry {
+    pub score: Score,
+    pub member: Vec<u8>,
+}
+
+#[total]
+pub fn err_eq(a: Error, b: Error) -> bool {
+    match (a, b) {
+        (Error::WrongType, Error::WrongType) => true,
+        (Error::Overflow, Error::Overflow) => true,
+        (Error::InvalidInt, Error::InvalidInt) => true,
+        (Error::InvalidFloat, Error::InvalidFloat) => true,
+        (Error::TooLarge, Error::TooLarge) => true,
+        (Error::Malformed, Error::Malformed) => true,
+        _ => false,
+    }
+}
+
+#[total]
+pub fn score_eq(a: Score, b: Score) -> bool {
+    a.neg == b.neg && a.mag == b.mag
+}
+
+#[total]
+pub fn value_tag(bytes: &[u8]) -> Option<u8>
+    ensures { result ≡ specs.value_tag bytes.now }
+{
+    if bytes.len() >= 2 && bytes[0] >= TAG_HASH && bytes[0] <= TAG_ZSET && bytes[1] == VERSION {
+        Some(bytes[0])
+    } else {
+        None
+    }
+}
+
+#[total]
+fn read_u16(bytes: &[u8], at: usize) -> u16
+    requires { at + 2 ≤ length bytes.now }
+    ensures { result ≡ specs.read_u16 bytes.now at }
+{
+    (bytes[at] as u16) + (bytes[at + 1] as u16) * 256
+}
+
+#[total]
+fn write_u16(out: &mut Vec<u8>, n: u16)
+    ensures { out.new ≡ out.old ++ specs.u16_le n }
+{
+    out.push((n % 256) as u8);
+    out.push(((n / 256) % 256) as u8);
+}
+
+#[total]
+fn read_u64(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+    ensures { result ≡ specs.read_u64 bytes.now at }
+{
+    (bytes[at] as u64)
+        + (bytes[at + 1] as u64) * 256
+        + (bytes[at + 2] as u64) * 65536
+        + (bytes[at + 3] as u64) * 16777216
+        + (bytes[at + 4] as u64) * 4294967296
+        + (bytes[at + 5] as u64) * 1099511627776
+        + (bytes[at + 6] as u64) * 281474976710656
+        + (bytes[at + 7] as u64) * 72057594037927936
+}
+
+#[total]
+fn write_u64(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.u64_le n }
+{
+    out.push((n % 256) as u8);
+    out.push(((n / 256) % 256) as u8);
+    out.push(((n / 65536) % 256) as u8);
+    out.push(((n / 16777216) % 256) as u8);
+    out.push(((n / 4294967296) % 256) as u8);
+    out.push(((n / 1099511627776) % 256) as u8);
+    out.push(((n / 281474976710656) % 256) as u8);
+    out.push(((n / 72057594037927936) % 256) as u8);
+}
+
+#[total]
+fn write_header(out: &mut Vec<u8>, tag: u8, count: u16)
+    ensures { out.new ≡ out.old ++ specs.header tag count }
+{
+    out.push(tag);
+    out.push(VERSION);
+    write_u16(out, count);
+}
+
+#[total]
+fn check_header(bytes: &[u8], expected_tag: u8) -> Result<usize, Error>
+    requires { specs.valid_tag expected_tag ≡ true }
+    ensures {
+        elim result [
+            Ok count ↦ specs.HeaderOk bytes.now expected_tag count
+          | Err _ ↦ ⊤
+        ]
+    }
+    ensures exact { result ≡ specs.check_header bytes.now expected_tag }
+{
+    if bytes.len() > MAX_VALUE { return Err(Error::TooLarge); }
+    if bytes.len() < HEADER_LEN { return Err(Error::Malformed); }
+    let tag = bytes[0];
+    if tag < TAG_HASH || tag > TAG_ZSET { return Err(Error::Malformed); }
+    if bytes[1] != VERSION { return Err(Error::Malformed); }
+    if tag != expected_tag { return Err(Error::WrongType); }
+    let count = read_u16(bytes, 2) as usize;
+    if count > (bytes.len() - HEADER_LEN) / 2 { return Err(Error::Malformed); }
+    Ok(count)
+}
+
+#[total]
+fn write_blob(out: &mut Vec<u8>, data: &[u8]) -> Result<(), Error>
+    ensures {
+        elim result [
+            Ok _ ↦ (length out.new ≤ 4096) × (out.new ≡ out.old ++ specs.blob data.now)
+          | Err e ↦ (e ≡ types.collections-Error.TooLarge) × (out.new ≡ out.old)
+        ]
+    }
+{
+    if out.len() > MAX_VALUE || data.len() > MAX_VALUE {
+        return Err(Error::TooLarge);
+    }
+    if MAX_VALUE - out.len() < 2 || data.len() > MAX_VALUE - out.len() - 2 {
+        return Err(Error::TooLarge);
+    }
+    write_u16(out, data.len() as u16);
+    out.extend_from_slice(data);
+    Ok(())
+}
+
+#[total]
+fn read_blob<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<&'a [u8], Error>
+    ensures {
+        elim result [
+            Ok slice ↦
+                (pos.old + 2 + length slice.now ≡ pos.new)
+                × (pos.new ≤ length bytes.now)
+          | Err e ↦ (e ≡ types.collections-Error.Malformed) × (pos.new ≡ pos.old)
+        ]
+    }
+{
+    let at = *pos;
+    if at > bytes.len() || bytes.len() - at < 2 {
+        return Err(Error::Malformed);
+    }
+    let n = read_u16(bytes, at) as usize;
+    let body = at + 2;
+    if n > bytes.len() - body {
+        return Err(Error::Malformed);
+    }
+    *pos = body + n;
+    Ok(&bytes[body..body + n])
+}
+
+// Lexicographic unsigned byte comparison: 0 = lt, 1 = eq, 2 = gt.
+#[total]
+pub fn cmp_bytes(a: &[u8], b: &[u8]) -> u8
+    ensures { specs.BytesCmpSpec a.now b.now result }
+{
+    let limit = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut i = 0usize;
+    while i < limit {
+        if a[i] < b[i] { return 0; }
+        if a[i] > b[i] { return 2; }
+        i += 1;
+    }
+    if a.len() < b.len() { 0 }
+    else if a.len() > b.len() { 2 }
+    else { 1 }
+}
+
+// Order-preserving bijection between valid signed i64 Scores and u64.
+#[total]
+pub fn score_to_key(s: Score) -> u64
+    requires valid { specs.valid_score s }
+    ensures { result ≡ specs.score_key s.neg s.mag }
+{
+    if s.neg { MIN_MAG - s.mag } else { MIN_MAG + s.mag }
+}
+
+#[total]
+pub fn score_from_key(k: u64) -> Score
+    ensures {
+        (result.neg ≡ (specs.score_from_key k).0)
+        × (result.mag ≡ (specs.score_from_key k).1)
+        × specs.valid_score result
+    }
+{
+    if k < MIN_MAG {
+        Score { neg: true, mag: MIN_MAG - k }
+    } else {
+        Score { neg: false, mag: k - MIN_MAG }
+    }
+}
+
+#[total]
+fn score_pair_lt(as_: Score, am: &[u8], bs: Score, bm: &[u8]) -> bool
+    requires valid { specs.valid_score as_ × specs.valid_score bs }
+{
+    let ka = score_to_key(as_);
+    let kb = score_to_key(bs);
+    if ka < kb { true }
+    else if ka > kb { false }
+    else { cmp_bytes(am, bm) == 0 }
+}
+
+#[total]
+fn positive_dec(text: &[u8]) -> Option<u64>
+    ensures exact {
+        let n = specs.decimal text.now 0 (length text.now) in
+        elim result [
+            Some v ↦ (v ≡ n) × specs.Positive text.now
+          | None ↦ (specs.Positive text.now → ⊥)
+        ]
+    }
+{
+    if text.is_empty() || text.len() > 19 || text[0] == b'0' { return None; }
+    let mut val = 0u64;
+    let mut i = 0usize;
+    while i < text.len() {
+        let c = text[i];
+        if c < b'0' || c > b'9' { return None; }
+        val = val.checked_mul(10)?.checked_add((c - b'0') as u64)?;
+        i += 1;
+    }
+    if val > MIN_MAG { return None; }
+    Some(val)
+}
+
+// Strict Redis integer parsing matching command::parse_int (rejects +1, 01, -0).
+#[total]
+pub fn parse_int(text: &[u8]) -> Result<Score, Error>
+    ensures valid {
+        elim result [
+            Ok s ↦ specs.valid_score s
+          | Err e ↦ e ≡ types.collections-Error.InvalidInt
+        ]
+    }
+{
+    if text.len() == 1 && text[0] == b'0' {
+        return Ok(Score { neg: false, mag: 0 });
+    }
+    if !text.is_empty() && text[0] == b'-' {
+        let Some(mag) = positive_dec(&text[1..]) else { return Err(Error::InvalidInt); };
+        return Ok(Score { neg: true, mag });
+    }
+    let Some(mag) = positive_dec(text) else { return Err(Error::InvalidInt); };
+    if mag > MAX_MAG { return Err(Error::InvalidInt); }
+    Ok(Score { neg: false, mag })
+}
+
+// Exact signed i64 addition matching command::add_int / specs::View::add_int.
+#[total]
+pub fn add_int(a: Score, b: Score) -> Result<Score, Error>
+    requires valid { specs.valid_score a × specs.valid_score b }
+    ensures valid {
+        elim result [
+            Ok s ↦ specs.valid_score s
+          | Err e ↦ e ≡ types.collections-Error.Overflow
+        ]
+    }
+{
+    if a.neg == b.neg {
+        let limit = if a.neg { MIN_MAG } else { MAX_MAG };
+        if a.mag > limit - b.mag { return Err(Error::Overflow); }
+        Ok(Score { neg: a.neg, mag: a.mag + b.mag })
+    } else if a.mag == b.mag {
+        Ok(Score { neg: false, mag: 0 })
+    } else if a.mag > b.mag {
+        Ok(Score { neg: a.neg, mag: a.mag - b.mag })
+    } else {
+        Ok(Score { neg: b.neg, mag: b.mag - a.mag })
+    }
+}
+
+// Integer score parser for ZSet operations (accepts optional +/- and treats -0 as 0).
+// Rejects non-integer floats, NaN, Inf, leading zeros, and out-of-range integers.
+#[total]
+pub fn parse_score(text: &[u8]) -> Result<Score, Error>
+    ensures valid {
+        elim result [
+            Ok s ↦ specs.valid_score s
+          | Err e ↦ e ≡ types.collections-Error.InvalidFloat
+        ]
+    }
+{
+    if text.is_empty() { return Err(Error::InvalidFloat); }
+    if text[0] == b'-' {
+        let tail = &text[1..];
+        if tail.len() == 1 && tail[0] == b'0' {
+            return Ok(Score { neg: false, mag: 0 });
+        }
+        let Some(mag) = positive_dec(tail) else { return Err(Error::InvalidFloat); };
+        return Ok(Score { neg: true, mag });
+    }
+    if text[0] == b'+' {
+        let tail = &text[1..];
+        if tail.len() == 1 && tail[0] == b'0' {
+            return Ok(Score { neg: false, mag: 0 });
+        }
+        let Some(mag) = positive_dec(tail) else { return Err(Error::InvalidFloat); };
+        if mag > MAX_MAG { return Err(Error::InvalidFloat); }
+        return Ok(Score { neg: false, mag });
+    }
+    if text.len() == 1 && text[0] == b'0' {
+        return Ok(Score { neg: false, mag: 0 });
+    }
+    let Some(mag) = positive_dec(text) else { return Err(Error::InvalidFloat); };
+    if mag > MAX_MAG { return Err(Error::InvalidFloat); }
+    Ok(Score { neg: false, mag })
+}
+
+#[total]
+pub fn format_score(score: Score) -> Vec<u8>
+    ensures bound { length result ≤ 21 }
+{
+    let mut out = Vec::new();
+    if score.neg { out.push(b'-'); }
+    if score.mag == 0 {
+        out.push(b'0');
+        return out;
+    }
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    let mut v = score.mag;
+    while v > 0 && count < 20 {
+        digits[count] = b'0' + (v % 10) as u8;
+        v /= 10;
+        count += 1;
+    }
+    let mut j = count;
+    while j > 0 {
+        j -= 1;
+        out.push(digits[j]);
+    }
+    out
+}
+
+// Exact Redis 8.12.2 range clamping for LRANGE and ZRANGE.
+#[total]
+pub fn range_bounds(len: usize, start: Score, stop: Score) -> (usize, usize)
+    ensures { result ≡ specs.coll_range_bounds len start.neg start.mag stop.neg stop.mag }
+    ensures safe { (result.0 ≤ result.1) × (result.1 ≤ len) }
+{
+    if len == 0 { return (0, 0); }
+    let len_u = len as u64;
+    if stop.neg && stop.mag > len_u { return (0, 0); }
+    if !start.neg && start.mag >= len_u { return (0, 0); }
+    let lo = if start.neg {
+        if start.mag >= len_u { 0 } else { len - start.mag as usize }
+    } else {
+        start.mag as usize
+    };
+    let hi_incl = if stop.neg {
+        if stop.mag == 0 { len - 1 } else { len - stop.mag as usize }
+    } else if stop.mag >= len_u {
+        len - 1
+    } else {
+        stop.mag as usize
+    };
+    if hi_incl < lo { (0, 0) } else { (lo, hi_incl + 1) }
+}
+
+// Exact Redis LINDEX position resolution.
+#[total]
+pub fn index_pos(len: usize, index: Score) -> Option<usize>
+    ensures { result ≡ specs.coll_index_pos len index.neg index.mag }
+    ensures safe { elim result [ Some i ↦ i < len | None ↦ ⊤ ] }
+{
+    if index.neg {
+        if index.mag > 0 && index.mag <= len as u64 {
+            Some(len - index.mag as usize)
+        } else {
+            None
+        }
+    } else if index.mag < len as u64 {
+        Some(index.mag as usize)
+    } else {
+        None
+    }
+}
+
+// ---- Hash codec & operations ----
+
+#[total]
+pub fn encode_hash(entries: &[Field]) -> Result<Vec<u8>, Error>
+    ensures {
+        elim result [
+            Ok out ↦
+                (4 ≤ length out)
+                × (length out ≤ 4096)
+                × (get_elem? out 0 ≡ Some 1)
+                × (get_elem? out 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if entries.len() > (MAX_VALUE - HEADER_LEN) / 4 {
+        return Err(Error::TooLarge);
+    }
+    let mut out = Vec::new();
+    write_header(&mut out, TAG_HASH, entries.len() as u16);
+    let mut i = 0usize;
+    while i < entries.len() {
+        if i > 0 && cmp_bytes(entries[i - 1].key.as_slice(), entries[i].key.as_slice()) != 0 {
+            return Err(Error::Malformed);
+        }
+        write_blob(&mut out, entries[i].key.as_slice())?;
+        write_blob(&mut out, entries[i].value.as_slice())?;
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn decode_hash(bytes: &[u8]) -> Result<Vec<Field>, Error>
+    ensures {
+        elim result [
+            Ok _ ↦ (4 ≤ length bytes.now) × (length bytes.now ≤ 4096) × (get_elem? bytes.now 0 ≡ Some 1) × (get_elem? bytes.now 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let count = check_header(bytes, TAG_HASH)?;
+    let mut pos = HEADER_LEN;
+    let mut entries: Vec<Field> = Vec::new();
+    let mut i = 0usize;
+    while i < count {
+        let key = read_blob(bytes, &mut pos)?;
+        let val = read_blob(bytes, &mut pos)?;
+        if i > 0 && cmp_bytes(entries[i - 1].key.as_slice(), key) != 0 {
+            return Err(Error::Malformed);
+        }
+        entries.push(Field { key: key.to_vec(), value: val.to_vec() });
+        i += 1;
+    }
+    if pos != bytes.len() {
+        return Err(Error::Malformed);
+    }
+    Ok(entries)
+}
+
+#[total]
+fn decode_hash_opt(existing: Option<&[u8]>) -> Result<Vec<Field>, Error> {
+    match existing {
+        None => Ok(Vec::new()),
+        Some(bytes) => decode_hash(bytes),
+    }
+}
+
+#[total]
+fn find_field(entries: &[Field], target: &[u8]) -> (usize, bool)
+    ensures safe {
+        (result.0 ≤ length entries.now)
+        × (result.1 ≡ true → result.0 < length entries.now)
+    }
+{
+    let mut i = 0usize;
+    while i < entries.len() {
+        let c = cmp_bytes(entries[i].key.as_slice(), target);
+        if c == 1 { return (i, true); }
+        if c == 2 { return (i, false); }
+        i += 1;
+    }
+    (entries.len(), false)
+}
+
+#[total]
+pub fn hset(existing: Option<&[u8]>, pairs: &[(&[u8], &[u8])]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 1)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut entries = decode_hash_opt(existing)?;
+    let mut added = 0usize;
+    let mut i = 0usize;
+    while i < pairs.len() {
+        let (k, v) = pairs[i];
+        if k.len() > MAX_VALUE || v.len() > MAX_VALUE {
+            return Err(Error::TooLarge);
+        }
+        let (pos, found) = find_field(&entries, k);
+        if found {
+            entries[pos].value = v.to_vec();
+        } else {
+            if entries.len() >= MAX_VALUE / 4 {
+                return Err(Error::TooLarge);
+            }
+            entries.insert(pos, Field { key: k.to_vec(), value: v.to_vec() });
+            added += 1;
+        }
+        i += 1;
+    }
+    if entries.is_empty() {
+        return Ok((added, None));
+    }
+    let encoded = encode_hash(&entries)?;
+    Ok((added, Some(encoded)))
+}
+
+#[total]
+pub fn hget(existing: Option<&[u8]>, field: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    let entries = decode_hash_opt(existing)?;
+    let (pos, found) = find_field(&entries, field);
+    if found { Ok(Some(entries[pos].value.to_vec())) } else { Ok(None) }
+}
+
+#[total]
+pub fn hdel(existing: Option<&[u8]>, fields: &[&[u8]]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 1)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut entries = decode_hash_opt(existing)?;
+    let mut removed = 0usize;
+    let mut i = 0usize;
+    while i < fields.len() {
+        let (pos, found) = find_field(&entries, fields[i]);
+        if found {
+            entries.remove(pos);
+            removed += 1;
+        }
+        i += 1;
+    }
+    if entries.is_empty() {
+        return Ok((removed, None));
+    }
+    let encoded = encode_hash(&entries)?;
+    Ok((removed, Some(encoded)))
+}
+
+#[total]
+pub fn hexists(existing: Option<&[u8]>, field: &[u8]) -> Result<bool, Error> {
+    let entries = decode_hash_opt(existing)?;
+    Ok(find_field(&entries, field).1)
+}
+
+#[total]
+pub fn hlen(existing: Option<&[u8]>) -> Result<usize, Error> {
+    Ok(decode_hash_opt(existing)?.len())
+}
+
+#[total]
+pub fn hgetall(existing: Option<&[u8]>) -> Result<Vec<Field>, Error> {
+    decode_hash_opt(existing)
+}
+
+#[total]
+pub fn hmget(existing: Option<&[u8]>, fields: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+    let entries = decode_hash_opt(existing)?;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < fields.len() {
+        let (pos, found) = find_field(&entries, fields[i]);
+        if found {
+            out.push(Some(entries[pos].value.to_vec()));
+        } else {
+            out.push(None);
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn hincrby(existing: Option<&[u8]>, field: &[u8], delta: &[u8]) -> Result<(Score, Vec<u8>), Error>
+    ensures valid {
+        elim result [
+            Ok pair ↦
+                specs.valid_score pair.0
+                × (4 ≤ length pair.1)
+                × (length pair.1 ≤ 4096)
+                × (get_elem? pair.1 0 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut entries = decode_hash_opt(existing)?;
+    let step = parse_int(delta)?;
+    let (pos, found) = find_field(&entries, field);
+    let current = if found {
+        parse_int(entries[pos].value.as_slice())?
+    } else {
+        Score { neg: false, mag: 0 }
+    };
+    let next = add_int(current, step)?;
+    let text = format_score(next);
+    if found {
+        entries[pos].value = text;
+    } else {
+        if entries.len() >= MAX_VALUE / 4 {
+            return Err(Error::TooLarge);
+        }
+        entries.insert(pos, Field { key: field.to_vec(), value: text });
+    }
+    let encoded = encode_hash(&entries)?;
+    Ok((next, encoded))
+}
+
+// ---- List codec & operations ----
+
+#[total]
+pub fn encode_list(items: &[Vec<u8>]) -> Result<Vec<u8>, Error>
+    ensures {
+        elim result [
+            Ok out ↦
+                (4 ≤ length out)
+                × (length out ≤ 4096)
+                × (get_elem? out 0 ≡ Some 2)
+                × (get_elem? out 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if items.len() > (MAX_VALUE - HEADER_LEN) / 2 {
+        return Err(Error::TooLarge);
+    }
+    let mut out = Vec::new();
+    write_header(&mut out, TAG_LIST, items.len() as u16);
+    let mut i = 0usize;
+    while i < items.len() {
+        write_blob(&mut out, items[i].as_slice())?;
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn decode_list(bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error>
+    ensures {
+        elim result [
+            Ok _ ↦ (4 ≤ length bytes.now) × (length bytes.now ≤ 4096) × (get_elem? bytes.now 0 ≡ Some 2) × (get_elem? bytes.now 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let count = check_header(bytes, TAG_LIST)?;
+    let mut pos = HEADER_LEN;
+    let mut items: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0usize;
+    while i < count {
+        let elem = read_blob(bytes, &mut pos)?;
+        items.push(elem.to_vec());
+        i += 1;
+    }
+    if pos != bytes.len() {
+        return Err(Error::Malformed);
+    }
+    Ok(items)
+}
+
+#[total]
+fn decode_list_opt(existing: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
+    match existing {
+        None => Ok(Vec::new()),
+        Some(bytes) => decode_list(bytes),
+    }
+}
+
+// Multi-argument LPUSH pushes left-to-right at head (reversing arg order, matching Redis).
+#[total]
+pub fn lpush(existing: Option<&[u8]>, items: &[&[u8]]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut list = decode_list_opt(existing)?;
+    let mut i = 0usize;
+    while i < items.len() {
+        if list.len() >= (MAX_VALUE - HEADER_LEN) / 2 || items[i].len() > MAX_VALUE {
+            return Err(Error::TooLarge);
+        }
+        list.insert(0, items[i].to_vec());
+        i += 1;
+    }
+    let len = list.len();
+    if len == 0 { return Ok((0, None)); }
+    let encoded = encode_list(&list)?;
+    Ok((len, Some(encoded)))
+}
+
+#[total]
+pub fn rpush(existing: Option<&[u8]>, items: &[&[u8]]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut list = decode_list_opt(existing)?;
+    let mut i = 0usize;
+    while i < items.len() {
+        if list.len() >= (MAX_VALUE - HEADER_LEN) / 2 || items[i].len() > MAX_VALUE {
+            return Err(Error::TooLarge);
+        }
+        list.push(items[i].to_vec());
+        i += 1;
+    }
+    let len = list.len();
+    if len == 0 { return Ok((0, None)); }
+    let encoded = encode_list(&list)?;
+    Ok((len, Some(encoded)))
+}
+
+#[total]
+pub fn lpop(existing: Option<&[u8]>) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut list = decode_list_opt(existing)?;
+    if list.is_empty() { return Ok((None, None)); }
+    let head = list.remove(0);
+    if list.is_empty() { return Ok((Some(head), None)); }
+    let encoded = encode_list(&list)?;
+    Ok((Some(head), Some(encoded)))
+}
+
+#[total]
+pub fn rpop(existing: Option<&[u8]>) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut list = decode_list_opt(existing)?;
+    let Some(tail) = list.pop() else { return Ok((None, None)); };
+    if list.is_empty() { return Ok((Some(tail), None)); }
+    let encoded = encode_list(&list)?;
+    Ok((Some(tail), Some(encoded)))
+}
+
+#[total]
+pub fn llen(existing: Option<&[u8]>) -> Result<usize, Error> {
+    Ok(decode_list_opt(existing)?.len())
+}
+
+#[total]
+pub fn lrange(existing: Option<&[u8]>, start: Score, stop: Score) -> Result<Vec<Vec<u8>>, Error> {
+    let list = decode_list_opt(existing)?;
+    let (lo, hi) = range_bounds(list.len(), start, stop);
+    let mut out = Vec::new();
+    let mut i = lo;
+    while i < hi {
+        out.push(list[i].to_vec());
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn lindex(existing: Option<&[u8]>, index: Score) -> Result<Option<Vec<u8>>, Error> {
+    let list = decode_list_opt(existing)?;
+    match index_pos(list.len(), index) {
+        Some(i) => Ok(Some(list[i].to_vec())),
+        None => Ok(None),
+    }
+}
+
+// ---- Set codec & operations ----
+
+#[total]
+pub fn encode_set(members: &[Vec<u8>]) -> Result<Vec<u8>, Error>
+    ensures {
+        elim result [
+            Ok out ↦
+                (4 ≤ length out)
+                × (length out ≤ 4096)
+                × (get_elem? out 0 ≡ Some 3)
+                × (get_elem? out 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if members.len() > (MAX_VALUE - HEADER_LEN) / 2 {
+        return Err(Error::TooLarge);
+    }
+    let mut out = Vec::new();
+    write_header(&mut out, TAG_SET, members.len() as u16);
+    let mut i = 0usize;
+    while i < members.len() {
+        if i > 0 && cmp_bytes(members[i - 1].as_slice(), members[i].as_slice()) != 0 {
+            return Err(Error::Malformed);
+        }
+        write_blob(&mut out, members[i].as_slice())?;
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn decode_set(bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error>
+    ensures {
+        elim result [
+            Ok _ ↦ (4 ≤ length bytes.now) × (length bytes.now ≤ 4096) × (get_elem? bytes.now 0 ≡ Some 3) × (get_elem? bytes.now 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let count = check_header(bytes, TAG_SET)?;
+    let mut pos = HEADER_LEN;
+    let mut members: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0usize;
+    while i < count {
+        let member = read_blob(bytes, &mut pos)?;
+        if i > 0 && cmp_bytes(members[i - 1].as_slice(), member) != 0 {
+            return Err(Error::Malformed);
+        }
+        members.push(member.to_vec());
+        i += 1;
+    }
+    if pos != bytes.len() {
+        return Err(Error::Malformed);
+    }
+    Ok(members)
+}
+
+#[total]
+fn decode_set_opt(existing: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
+    match existing {
+        None => Ok(Vec::new()),
+        Some(bytes) => decode_set(bytes),
+    }
+}
+
+#[total]
+fn find_member(members: &[Vec<u8>], target: &[u8]) -> (usize, bool)
+    ensures safe {
+        (result.0 ≤ length members.now)
+        × (result.1 ≡ true → result.0 < length members.now)
+    }
+{
+    let mut i = 0usize;
+    while i < members.len() {
+        let c = cmp_bytes(members[i].as_slice(), target);
+        if c == 1 { return (i, true); }
+        if c == 2 { return (i, false); }
+        i += 1;
+    }
+    (members.len(), false)
+}
+
+#[total]
+pub fn sadd(existing: Option<&[u8]>, items: &[&[u8]]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 3)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut members = decode_set_opt(existing)?;
+    let mut added = 0usize;
+    let mut i = 0usize;
+    while i < items.len() {
+        if items[i].len() > MAX_VALUE {
+            return Err(Error::TooLarge);
+        }
+        let (pos, found) = find_member(&members, items[i]);
+        if !found {
+            if members.len() >= MAX_VALUE / 2 {
+                return Err(Error::TooLarge);
+            }
+            members.insert(pos, items[i].to_vec());
+            added += 1;
+        }
+        i += 1;
+    }
+    if members.is_empty() { return Ok((added, None)); }
+    let encoded = encode_set(&members)?;
+    Ok((added, Some(encoded)))
+}
+
+#[total]
+pub fn srem(existing: Option<&[u8]>, items: &[&[u8]]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 3)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut members = decode_set_opt(existing)?;
+    let mut removed = 0usize;
+    let mut i = 0usize;
+    while i < items.len() {
+        if items[i].len() > MAX_VALUE {
+            return Err(Error::TooLarge);
+        }
+        let (pos, found) = find_member(&members, items[i]);
+        if found {
+            members.remove(pos);
+            removed += 1;
+        }
+        i += 1;
+    }
+    if members.is_empty() { return Ok((removed, None)); }
+    let encoded = encode_set(&members)?;
+    Ok((removed, Some(encoded)))
+}
+
+#[total]
+pub fn sismember(existing: Option<&[u8]>, member: &[u8]) -> Result<bool, Error> {
+    let members = decode_set_opt(existing)?;
+    Ok(find_member(&members, member).1)
+}
+
+#[total]
+pub fn smembers(existing: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
+    decode_set_opt(existing)
+}
+
+#[total]
+pub fn scard(existing: Option<&[u8]>) -> Result<usize, Error> {
+    Ok(decode_set_opt(existing)?.len())
+}
+
+// ---- Sorted Set (ZSet) codec & operations ----
+
+#[total]
+fn has_zmember(entries: &[ZEntry], target: &[u8]) -> Option<usize>
+    ensures safe { elim result [ Some i ↦ i < length entries.now | None ↦ ⊤ ] }
+{
+    let mut i = 0usize;
+    while i < entries.len() {
+        if cmp_bytes(entries[i].member.as_slice(), target) == 1 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[total]
+fn valid_score_rt(s: Score) -> bool
+    ensures { result ≡ true → specs.valid_score s }
+{
+    if s.neg { s.mag >= 1 && s.mag <= MIN_MAG } else { s.mag <= MAX_MAG }
+}
+
+#[total]
+pub fn encode_zset(entries: &[ZEntry]) -> Result<Vec<u8>, Error>
+    ensures {
+        elim result [
+            Ok out ↦
+                (4 ≤ length out)
+                × (length out ≤ 4096)
+                × (get_elem? out 0 ≡ Some 4)
+                × (get_elem? out 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if entries.len() > (MAX_VALUE - HEADER_LEN) / 10 {
+        return Err(Error::TooLarge);
+    }
+    let mut out = Vec::new();
+    write_header(&mut out, TAG_ZSET, entries.len() as u16);
+    let mut i = 0usize;
+    while i < entries.len() {
+        if !valid_score_rt(entries[i].score) {
+            return Err(Error::InvalidFloat);
+        }
+        if i > 0 {
+            if !valid_score_rt(entries[i - 1].score) {
+                return Err(Error::InvalidFloat);
+            }
+            if !score_pair_lt(entries[i - 1].score, entries[i - 1].member.as_slice(),
+                              entries[i].score, entries[i].member.as_slice()) {
+                return Err(Error::Malformed);
+            }
+            if has_zmember(&entries[..i], entries[i].member.as_slice()).is_some() {
+                return Err(Error::Malformed);
+            }
+        }
+        if out.len() > MAX_VALUE || MAX_VALUE - out.len() < 8 {
+            return Err(Error::TooLarge);
+        }
+        let key = score_to_key(entries[i].score);
+        write_u64(&mut out, key);
+        write_blob(&mut out, entries[i].member.as_slice())?;
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn decode_zset(bytes: &[u8]) -> Result<Vec<ZEntry>, Error>
+    ensures {
+        elim result [
+            Ok _ ↦ (4 ≤ length bytes.now) × (length bytes.now ≤ 4096) × (get_elem? bytes.now 0 ≡ Some 4) × (get_elem? bytes.now 1 ≡ Some 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let count = check_header(bytes, TAG_ZSET)?;
+    let mut pos = HEADER_LEN;
+    let mut entries: Vec<ZEntry> = Vec::new();
+    let mut i = 0usize;
+    while i < count {
+        if bytes.len() - pos < 8 {
+            return Err(Error::Malformed);
+        }
+        let score = score_from_key(read_u64(bytes, pos));
+        pos += 8;
+        let member = read_blob(bytes, &mut pos)?;
+        if i > 0 {
+            if !valid_score_rt(entries[i - 1].score) {
+                return Err(Error::Malformed);
+            }
+            if !score_pair_lt(entries[i - 1].score, entries[i - 1].member.as_slice(), score, member) {
+                return Err(Error::Malformed);
+            }
+            if has_zmember(&entries, member).is_some() {
+                return Err(Error::Malformed);
+            }
+        }
+        entries.push(ZEntry { score, member: member.to_vec() });
+        i += 1;
+    }
+    if pos != bytes.len() {
+        return Err(Error::Malformed);
+    }
+    Ok(entries)
+}
+
+#[total]
+fn decode_zset_opt(existing: Option<&[u8]>) -> Result<Vec<ZEntry>, Error> {
+    match existing {
+        None => Ok(Vec::new()),
+        Some(bytes) => decode_zset(bytes),
+    }
+}
+
+#[total]
+fn zset_insert_pos(entries: &[ZEntry], score: Score, member: &[u8]) -> usize
+    requires valid { specs.valid_score score }
+    ensures safe { result ≤ length entries.now }
+{
+    let mut i = 0usize;
+    while i < entries.len() {
+        if !valid_score_rt(entries[i].score) { return i; }
+        if score_pair_lt(score, member, entries[i].score, entries[i].member.as_slice()) {
+            return i;
+        }
+        i += 1;
+    }
+    entries.len()
+}
+
+#[total]
+pub fn zadd(existing: Option<&[u8]>, items: &[(Score, &[u8])]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 4)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut entries = decode_zset_opt(existing)?;
+    let mut added = 0usize;
+    let mut i = 0usize;
+    while i < items.len() {
+        let (score, member) = items[i];
+        if member.len() > MAX_VALUE { return Err(Error::TooLarge); }
+        if !valid_score_rt(score) { return Err(Error::InvalidFloat); }
+        if let Some(old) = has_zmember(&entries, member) {
+            entries.remove(old);
+        } else {
+            if entries.len() >= MAX_VALUE / 10 {
+                return Err(Error::TooLarge);
+            }
+            added += 1;
+        }
+        let pos = zset_insert_pos(&entries, score, member);
+        entries.insert(pos, ZEntry { score, member: member.to_vec() });
+        i += 1;
+    }
+    if entries.is_empty() { return Ok((added, None)); }
+    let encoded = encode_zset(&entries)?;
+    Ok((added, Some(encoded)))
+}
+
+#[total]
+pub fn zrem(existing: Option<&[u8]>, items: &[&[u8]]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 4)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut entries = decode_zset_opt(existing)?;
+    let mut removed = 0usize;
+    let mut i = 0usize;
+    while i < items.len() {
+        if let Some(pos) = has_zmember(&entries, items[i]) {
+            entries.remove(pos);
+            removed += 1;
+        }
+        i += 1;
+    }
+    if entries.is_empty() { return Ok((removed, None)); }
+    let encoded = encode_zset(&entries)?;
+    Ok((removed, Some(encoded)))
+}
+
+#[total]
+pub fn zscore(existing: Option<&[u8]>, member: &[u8]) -> Result<Option<Score>, Error> {
+    let entries = decode_zset_opt(existing)?;
+    match has_zmember(&entries, member) {
+        Some(pos) => Ok(Some(entries[pos].score)),
+        None => Ok(None),
+    }
+}
+
+#[total]
+pub fn zrange(existing: Option<&[u8]>, start: Score, stop: Score, withscores: bool)
+    -> Result<Vec<(Vec<u8>, Option<Score>)>, Error>
+{
+    let entries = decode_zset_opt(existing)?;
+    let (lo, hi) = range_bounds(entries.len(), start, stop);
+    let mut out = Vec::new();
+    let mut i = lo;
+    while i < hi {
+        let sc = if withscores { Some(entries[i].score) } else { None };
+        out.push((entries[i].member.to_vec(), sc));
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn zcard(existing: Option<&[u8]>) -> Result<usize, Error> {
+    Ok(decode_zset_opt(existing)?.len())
+}
+
+// ---- Deterministic self-check vectors (--collections-check) ----
+
+#[total]
+fn sc_pos(mag: u64) -> Score
+    ensures { (result.neg ≡ false) × (result.mag ≡ mag) }
+{ Score { neg: false, mag } }
+
+#[total]
+fn sc_neg(mag: u64) -> Score
+    ensures { (result.neg ≡ true) × (result.mag ≡ mag) }
+{ Score { neg: true, mag } }
+
+#[total]
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    cmp_bytes(a, b) == 1
+}
+
+#[total]
+fn check_core_vectors() -> bool {
+    // Score bijection & strict ordering across full i64 range.
+    let smin = sc_neg(MIN_MAG);
+    let sm1 = sc_neg(1);
+    let s0 = sc_pos(0);
+    let s1 = sc_pos(1);
+    let smax = sc_pos(MAX_MAG);
+    if !score_eq(score_from_key(score_to_key(smin)), smin) { return false; }
+    if !score_eq(score_from_key(score_to_key(sm1)), sm1) { return false; }
+    if !score_eq(score_from_key(score_to_key(s0)), s0) { return false; }
+    if !score_eq(score_from_key(score_to_key(s1)), s1) { return false; }
+    if !score_eq(score_from_key(score_to_key(smax)), smax) { return false; }
+    if !(score_to_key(smin) < score_to_key(sm1)
+        && score_to_key(sm1) < score_to_key(s0)
+        && score_to_key(s0) < score_to_key(s1)
+        && score_to_key(s1) < score_to_key(smax)) { return false; }
+
+    // parse_score & format_score
+    let Ok(p0) = parse_score(b"-0") else { return false; };
+    if !score_eq(p0, s0) { return false; }
+    let Ok(p1) = parse_score(b"+42") else { return false; };
+    if !score_eq(p1, sc_pos(42)) { return false; }
+    let Ok(pmin) = parse_score(b"-9223372036854775808") else { return false; };
+    if !score_eq(pmin, smin) || !eq_bytes(format_score(pmin).as_slice(), b"-9223372036854775808") { return false; }
+    let Ok(pmax) = parse_score(b"9223372036854775807") else { return false; };
+    if !score_eq(pmax, smax) || !eq_bytes(format_score(pmax).as_slice(), b"9223372036854775807") { return false; }
+    if !matches!(parse_score(b"1.5"), Err(Error::InvalidFloat)) { return false; }
+    if !matches!(parse_score(b"nan"), Err(Error::InvalidFloat)) { return false; }
+    if !matches!(parse_score(b"inf"), Err(Error::InvalidFloat)) { return false; }
+    if !matches!(parse_score(b"01"), Err(Error::InvalidFloat)) { return false; }
+    if !matches!(parse_score(b"9223372036854775808"), Err(Error::InvalidFloat)) { return false; }
+    if !matches!(parse_score(b"-9223372036854775809"), Err(Error::InvalidFloat)) { return false; }
+
+    // parse_int strictness
+    if !matches!(parse_int(b"+1"), Err(Error::InvalidInt)) { return false; }
+    if !matches!(parse_int(b"01"), Err(Error::InvalidInt)) { return false; }
+    if !matches!(parse_int(b"-0"), Err(Error::InvalidInt)) { return false; }
+
+    // range_bounds matching Redis 8.12.2 LRANGE / ZRANGE
+    if range_bounds(3, sc_pos(0), sc_neg(1)) != (0, 3) { return false; }
+    if range_bounds(3, sc_pos(0), sc_neg(10)) != (0, 0) { return false; }
+    if range_bounds(3, sc_neg(100), sc_neg(50)) != (0, 0) { return false; }
+    if range_bounds(3, sc_neg(100), sc_neg(3)) != (0, 1) { return false; }
+    if range_bounds(3, sc_neg(100), sc_pos(0)) != (0, 1) { return false; }
+    if range_bounds(3, sc_pos(1), sc_neg(10)) != (0, 0) { return false; }
+    if range_bounds(3, sc_pos(2), sc_pos(1)) != (0, 0) { return false; }
+    if range_bounds(0, sc_pos(0), sc_neg(1)) != (0, 0) { return false; }
+    if !matches!(index_pos(3, sc_neg(1)), Some(2)) { return false; }
+    if !matches!(index_pos(3, sc_neg(3)), Some(0)) { return false; }
+    if index_pos(3, sc_neg(4)).is_some() { return false; }
+    if index_pos(3, sc_pos(3)).is_some() { return false; }
+
+    // Header tag inspection
+    if !matches!(value_tag(&[TAG_HASH, VERSION, 0, 0]), Some(1)) { return false; }
+    if value_tag(&[0, VERSION, 0, 0]).is_some() { return false; }
+    if value_tag(&[TAG_HASH, 2, 0, 0]).is_some() { return false; }
+    true
+}
+
+#[total]
+fn check_hash_vectors() -> bool {
+    let pairs: [(&[u8], &[u8]); 4] = [
+        (b"b", b"1"),
+        (b"a", b"2"),
+        (b"b", b"3"),
+        (b"", b""),
+    ];
+    let Ok((added, Some(h1))) = hset(None, &pairs) else { return false; };
+    if added != 3 || h1[0] != TAG_HASH || h1[1] != VERSION { return false; }
+    let Ok(len) = hlen(Some(h1.as_slice())) else { return false; };
+    if len != 3 { return false; }
+    let Ok(Some(vb)) = hget(Some(h1.as_slice()), b"b") else { return false; };
+    if !eq_bytes(vb.as_slice(), b"3") { return false; }
+    let Ok(Some(ve)) = hget(Some(h1.as_slice()), b"") else { return false; };
+    if !ve.is_empty() { return false; }
+    if !matches!(hexists(Some(h1.as_slice()), b"a"), Ok(true)) { return false; }
+    if !matches!(hexists(Some(h1.as_slice()), b"z"), Ok(false)) { return false; }
+    // Canonical sorted order: "", "a", "b"
+    let Ok(all) = hgetall(Some(h1.as_slice())) else { return false; };
+    if all.len() != 3 || !all[0].key.is_empty() || !eq_bytes(all[1].key.as_slice(), b"a") || !eq_bytes(all[2].key.as_slice(), b"b") {
+        return false;
+    }
+    let Ok(rt) = encode_hash(all.as_slice()) else { return false; };
+    if !eq_bytes(rt.as_slice(), h1.as_slice()) { return false; }
+    // HMGET preserves request order
+    let q: [&[u8]; 3] = [b"b", b"missing", b"a"];
+    let Ok(mg) = hmget(Some(h1.as_slice()), &q) else { return false; };
+    if mg.len() != 3 || mg[1].is_some() { return false; }
+    let (Some(m0), Some(m2)) = (&mg[0], &mg[2]) else { return false; };
+    if !eq_bytes(m0.as_slice(), b"3") || !eq_bytes(m2.as_slice(), b"2") { return false; }
+    // HINCRBY: missing -> 0, negative, min/max overflow, non-int error
+    let Ok((v1, h2)) = hincrby(Some(h1.as_slice()), b"cnt", b"-5") else { return false; };
+    if !score_eq(v1, sc_neg(5)) { return false; }
+    if !matches!(hincrby(Some(h2.as_slice()), b"a", b"1"), Ok(_)) { return false; }
+    if !matches!(hincrby(Some(h2.as_slice()), b"cnt", b"+1"), Err(Error::InvalidInt)) { return false; }
+    let Ok((vmin, hmin)) = hincrby(None, b"k", b"-9223372036854775808") else { return false; };
+    if !score_eq(vmin, sc_neg(MIN_MAG)) { return false; }
+    if !matches!(hincrby(Some(hmin.as_slice()), b"k", b"-1"), Err(Error::Overflow)) { return false; }
+    let Ok((vmax, hmax)) = hincrby(None, b"k", b"9223372036854775807") else { return false; };
+    if !score_eq(vmax, sc_pos(MAX_MAG)) { return false; }
+    if !matches!(hincrby(Some(hmax.as_slice()), b"k", b"1"), Err(Error::Overflow)) { return false; }
+    let Ok((_, Some(hbad))) = hset(None, &[(b"n", b"01")]) else { return false; };
+    if !matches!(hincrby(Some(hbad.as_slice()), b"n", b"1"), Err(Error::InvalidInt)) { return false; }
+    // HDEL partial & auto-empty
+    let dels: [&[u8]; 4] = [b"", b"a", b"b", b"missing"];
+    let Ok((removed, after)) = hdel(Some(h1.as_slice()), &dels) else { return false; };
+    if removed != 3 || after.is_some() { return false; }
+    // Malformed / duplicate / unsorted / trailing / wrongtype / >4096
+    let dup_hash: [u8; 14] = [1, 1, 2, 0, 1, 0, b'a', 0, 0, 1, 0, b'a', 0, 0];
+    if !matches!(decode_hash(&dup_hash), Err(Error::Malformed)) { return false; }
+    let uns_hash: [u8; 14] = [1, 1, 2, 0, 1, 0, b'b', 0, 0, 1, 0, b'a', 0, 0];
+    if !matches!(decode_hash(&uns_hash), Err(Error::Malformed)) { return false; }
+    let mut trail = h1.to_vec();
+    trail.push(0);
+    if !matches!(decode_hash(trail.as_slice()), Err(Error::Malformed)) { return false; }
+    if !matches!(decode_hash(&[TAG_SET, VERSION, 0, 0]), Err(Error::WrongType)) { return false; }
+    if !matches!(decode_hash(&[9, VERSION, 0, 0]), Err(Error::Malformed)) { return false; }
+    if !matches!(decode_hash(&[TAG_HASH, 2, 0, 0]), Err(Error::Malformed)) { return false; }
+    let big = [0u8; 4097];
+    if !matches!(decode_hash(&big), Err(Error::TooLarge)) { return false; }
+    let big_val = [b'x'; 4090];
+    if !matches!(hset(None, &[(b"k", &big_val)]), Err(Error::TooLarge)) { return false; }
+    true
+}
+
+#[total]
+fn check_list_vectors() -> bool {
+    let args: [&[u8]; 3] = [b"a", b"b", b"c"];
+    let Ok((len, Some(l1))) = lpush(None, &args) else { return false; };
+    if len != 3 || l1[0] != TAG_LIST || l1[1] != VERSION { return false; }
+    let Ok(r_all) = lrange(Some(l1.as_slice()), sc_pos(0), sc_neg(1)) else { return false; };
+    if r_all.len() != 3 || !eq_bytes(r_all[0].as_slice(), b"c") || !eq_bytes(r_all[1].as_slice(), b"b") || !eq_bytes(r_all[2].as_slice(), b"a") {
+        return false;
+    }
+    let Ok(rt) = encode_list(r_all.as_slice()) else { return false; };
+    if !eq_bytes(rt.as_slice(), l1.as_slice()) { return false; }
+    // Negative stop clamping matching Redis 8.12.2
+    let Ok(r_empty1) = lrange(Some(l1.as_slice()), sc_pos(0), sc_neg(10)) else { return false; };
+    if !r_empty1.is_empty() { return false; }
+    let Ok(r_empty2) = lrange(Some(l1.as_slice()), sc_neg(100), sc_neg(50)) else { return false; };
+    if !r_empty2.is_empty() { return false; }
+    let Ok(r_head) = lrange(Some(l1.as_slice()), sc_neg(100), sc_neg(3)) else { return false; };
+    if r_head.len() != 1 || !eq_bytes(r_head[0].as_slice(), b"c") { return false; }
+    let Ok(Some(idx)) = lindex(Some(l1.as_slice()), sc_neg(1)) else { return false; };
+    if !eq_bytes(idx.as_slice(), b"a") { return false; }
+    if !matches!(lindex(Some(l1.as_slice()), sc_neg(4)), Ok(None)) { return false; }
+    // RPUSH, duplicate allowed, LPOP/RPOP auto-empty
+    let Ok((len2, Some(l2))) = rpush(Some(l1.as_slice()), &[b"c"]) else { return false; };
+    if len2 != 4 { return false; }
+    let Ok((Some(h), Some(l3))) = lpop(Some(l2.as_slice())) else { return false; };
+    if !eq_bytes(h.as_slice(), b"c") { return false; }
+    let Ok((Some(t), Some(l4))) = rpop(Some(l3.as_slice())) else { return false; };
+    if !eq_bytes(t.as_slice(), b"c") { return false; }
+    let Ok((_, Some(l5))) = lpop(Some(l4.as_slice())) else { return false; };
+    let Ok((Some(last), rem)) = rpop(Some(l5.as_slice())) else { return false; };
+    if !eq_bytes(last.as_slice(), b"a") || rem.is_some() { return false; }
+    if !matches!(llen(None), Ok(0)) { return false; }
+    if !matches!(decode_list(&[TAG_HASH, VERSION, 0, 0]), Err(Error::WrongType)) { return false; }
+    if !matches!(decode_list(&[TAG_LIST, VERSION, 1, 0, 5, 0, b'a']), Err(Error::Malformed)) { return false; }
+    true
+}
+
+#[total]
+fn check_set_vectors() -> bool {
+    let args: [&[u8]; 4] = [b"z", b"a", b"m", b"a"];
+    let Ok((added, Some(s1))) = sadd(None, &args) else { return false; };
+    if added != 3 || s1[0] != TAG_SET || s1[1] != VERSION { return false; }
+    if !matches!(scard(Some(s1.as_slice())), Ok(3)) { return false; }
+    if !matches!(sismember(Some(s1.as_slice()), b"m"), Ok(true)) { return false; }
+    if !matches!(sismember(Some(s1.as_slice()), b"x"), Ok(false)) { return false; }
+    let Ok(ms) = smembers(Some(s1.as_slice())) else { return false; };
+    if ms.len() != 3 || !eq_bytes(ms[0].as_slice(), b"a") || !eq_bytes(ms[1].as_slice(), b"m") || !eq_bytes(ms[2].as_slice(), b"z") {
+        return false;
+    }
+    let Ok(rt) = encode_set(ms.as_slice()) else { return false; };
+    if !eq_bytes(rt.as_slice(), s1.as_slice()) { return false; }
+    let Ok((rem, after)) = srem(Some(s1.as_slice()), &[b"a", b"missing", b"m", b"z"]) else { return false; };
+    if rem != 3 || after.is_some() { return false; }
+    // Unsorted and duplicate rejections
+    let uns_set: [u8; 10] = [3, 1, 2, 0, 1, 0, b'b', 1, 0, b'a'];
+    if !matches!(decode_set(&uns_set), Err(Error::Malformed)) { return false; }
+    let dup_set: [u8; 10] = [3, 1, 2, 0, 1, 0, b'a', 1, 0, b'a'];
+    if !matches!(decode_set(&dup_set), Err(Error::Malformed)) { return false; }
+    if !matches!(decode_set(&[TAG_LIST, VERSION, 0, 0]), Err(Error::WrongType)) { return false; }
+    true
+}
+
+#[total]
+fn check_zset_vectors() -> bool {
+    let args: [(Score, &[u8]); 3] = [
+        (sc_pos(2), b"a"),
+        (sc_pos(1), b"a"),
+        (sc_pos(1), b"b"),
+    ];
+    let Ok((added, Some(z1))) = zadd(None, &args) else { return false; };
+    if added != 2 || z1[0] != TAG_ZSET || z1[1] != VERSION { return false; }
+    let Ok(sc_a) = zscore(Some(z1.as_slice()), b"a") else { return false; };
+    let Some(sa) = sc_a else { return false; };
+    if !score_eq(sa, sc_pos(1)) { return false; }
+    // Update score moves "a" after "b" without incrementing added count.
+    let Ok((added2, Some(z2))) = zadd(Some(z1.as_slice()), &[(sc_pos(5), b"a")]) else { return false; };
+    if added2 != 0 { return false; }
+    let Ok(r2) = zrange(Some(z2.as_slice()), sc_pos(0), sc_neg(1), true) else { return false; };
+    if r2.len() != 2 || !eq_bytes(r2[0].0.as_slice(), b"b") || !eq_bytes(r2[1].0.as_slice(), b"a") { return false; }
+    let (Some(s0), Some(s1)) = (r2[0].1, r2[1].1) else { return false; };
+    if !score_eq(s0, sc_pos(1)) || !score_eq(s1, sc_pos(5)) { return false; }
+    // Negative stop clamping
+    let Ok(rempty) = zrange(Some(z2.as_slice()), sc_pos(0), sc_neg(10), false) else { return false; };
+    if !rempty.is_empty() { return false; }
+    let Ok(rhead) = zrange(Some(z2.as_slice()), sc_neg(100), sc_neg(2), false) else { return false; };
+    if rhead.len() != 1 || !eq_bytes(rhead[0].0.as_slice(), b"b") || rhead[0].1.is_some() { return false; }
+    // Round-trip
+    let Ok(dec) = decode_zset(z2.as_slice()) else { return false; };
+    let Ok(rt) = encode_zset(dec.as_slice()) else { return false; };
+    if !eq_bytes(rt.as_slice(), z2.as_slice()) { return false; }
+    // Duplicate member at different scores must be rejected by decode_zset!
+    let mut dup_mem = Vec::new();
+    write_header(&mut dup_mem, TAG_ZSET, 2);
+    write_u64(&mut dup_mem, score_to_key(sc_pos(1)));
+    let Ok(()) = write_blob(&mut dup_mem, b"x") else { return false; };
+    write_u64(&mut dup_mem, score_to_key(sc_pos(2)));
+    let Ok(()) = write_blob(&mut dup_mem, b"x") else { return false; };
+    if !matches!(decode_zset(dup_mem.as_slice()), Err(Error::Malformed)) { return false; }
+    // Unsorted (score, member) must be rejected.
+    let mut uns_z = Vec::new();
+    write_header(&mut uns_z, TAG_ZSET, 2);
+    write_u64(&mut uns_z, score_to_key(sc_pos(2)));
+    let Ok(()) = write_blob(&mut uns_z, b"a") else { return false; };
+    write_u64(&mut uns_z, score_to_key(sc_pos(1)));
+    let Ok(()) = write_blob(&mut uns_z, b"b") else { return false; };
+    if !matches!(decode_zset(uns_z.as_slice()), Err(Error::Malformed)) { return false; }
+    if !matches!(decode_zset(&[TAG_HASH, VERSION, 0, 0]), Err(Error::WrongType)) { return false; }
+    // ZREM auto-empty
+    let Ok((removed, after)) = zrem(Some(z2.as_slice()), &[b"a", b"b"]) else { return false; };
+    if removed != 2 || after.is_some() { return false; }
+    if !matches!(zcard(None), Ok(0)) { return false; }
+    true
+}
+
+#[total]
+pub fn check_vectors() -> bool {
+    check_core_vectors()
+        && check_hash_vectors()
+        && check_list_vectors()
+        && check_set_vectors()
+        && check_zset_vectors()
+}

@@ -28,6 +28,7 @@ allowances = [
   ("cache", allocations),
   ("prefix", allocations),
   ("siphash", allocations),
+  ("collections", allocations),
   ("clock", calls_named [ "clock_gettime" ]),
   ("clock::decode", allocations),
   ("checksum", allocations),

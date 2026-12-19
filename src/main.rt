@@ -8,6 +8,7 @@ mod checksum;
 mod client;
 mod clock;
 mod cluster;
+mod collections;
 mod command;
 mod consensus;
 mod delivery;
@@ -53,6 +54,7 @@ const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-
        ratdis --reshape-check OLD NEW CHILD SOURCE0 [SOURCE1]
        ratdis --reshape OLD NEW CHILD SOURCE0 [SOURCE1] DEST
        ratdis --hash-check [K0_HEX K1_HEX MSG_HEX]
+       ratdis --collections-check
        ratdis --version | --help
 
 Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
@@ -300,9 +302,28 @@ fn hash_check(args: &[String]) -> io::Result<()> {
 }
 
 #[unconfined]
+fn collections_check(args: &[String]) -> io::Result<()> {
+    if !args.is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if !collections::check_vectors() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "collections self-check failed"));
+    }
+    writeln!(io::stdout(), "ratdis: collections OK")
+}
+
+#[unconfined]
 fn run() -> io::Result<()> {
     let mut flags = std::env::args().skip(1);
     if let Some(first) = flags.next() {
+        if first == "--collections-check" {
+            let mut args = Vec::new();
+            for arg in flags {
+                if args.len() == 1 { return Err(io::ErrorKind::InvalidInput.into()); }
+                args.push(arg);
+            }
+            return collections_check(&args);
+        }
         if first == "--hash-check" {
             let mut args = Vec::new();
             for arg in flags {
