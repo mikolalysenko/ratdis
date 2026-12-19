@@ -242,12 +242,12 @@ Redis won all seven mixed, 16-client, depth-1 pairs. The driver used a median 0.
 
 ## Stock Redis client cross-check
 
-The [Redis 8.12.2 benchmark client](https://github.com/redis/redis/blob/8.12.2/src/redis-benchmark.c) gave the following medians over [five pairs](../bench/results/stock.jsonl). It used 16 clients, depth 128, 64-byte values, 16,384 preloaded keys and 3,276,800 operations per command type.
+The [Redis 8.12.2 benchmark client](https://github.com/redis/redis/blob/8.12.2/src/redis-benchmark.c) gave the following medians over [five pairs](../bench/results/stock.jsonl). It used 16 clients, depth 128, 64-byte values, 16,384 preloaded keys and 3,276,800 operations per command type. Ratios divide the two medians; the final column gives the full range of paired trial ratios.
 
-| Command | ratdis ops/s | Redis ops/s | Ratio |
-| --- | ---: | ---: | ---: |
-| GET | 5,048,998 | 1,882,137 | 2.68× |
-| SET | 3,685,939 | 1,508,656 | 2.44× |
+| Command | ratdis ops/s | Redis ops/s | Ratio | Paired range |
+| --- | ---: | ---: | ---: | ---: |
+| GET | 5,048,998 | 1,882,137 | 2.68× | 2.15–4.25× |
+| SET | 3,685,939 | 1,508,656 | 2.44× | 1.83–3.04× |
 
 This independent cross-check uses the stock client's randomized 16-byte keys and payloads. It checks key presence and value lengths after each run. The stock client cannot fetch CONFIG from ratdis, which only implements the documented command subset. The paired Python tests above supply the stricter reply oracle.
 

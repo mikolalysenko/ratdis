@@ -105,10 +105,16 @@ jobs:
           path: |
             redis/src/redis-server
             redis/src/redis-cli
-          key: redis-8.12.2-linux-ubuntu-24.04-v1
+            redis/src/redis-benchmark
+            redis/src/SHA256SUMS
+          key: redis-8.12.2-linux-ubuntu-24.04-v2
       - name: Build Redis reference
         if: steps.redis.outputs.cache-hit != 'true'
-        run: JOBS=4 ratdis/tools/redis-reference.sh redis
+        run: |
+          JOBS=4 ratdis/tools/redis-reference.sh redis
+          (cd redis/src && sha256sum redis-server redis-cli redis-benchmark > SHA256SUMS)
+      - name: Verify Redis reference digests
+        run: (cd redis/src && sha256sum -c SHA256SUMS)
       - name: Test checked executable against Redis
         working-directory: ratdis
         run: make test REDIS_CLI="$PWD/../redis/src/redis-cli" REDIS_SERVER="$PWD/../redis/src/redis-server"
@@ -129,9 +135,21 @@ jobs:
       - name: Compare shard placements with independent client CPUs
         if: inputs.measure_shards || inputs.source_run != ''
         working-directory: ratdis
+        shell: bash
         run: |
-          python3 -B bench/scale.py bazel-bin/ratdis --trials 6 --traffic both --capacity
-          python3 -B bench/scale.py bazel-bin/ratdis --trials 3 --owners 3 --share-clients --traffic both --capacity
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shards"
+          python3 -B bench/scale.py bazel-bin/ratdis --trials 6 --traffic both --capacity | tee "$RUNNER_TEMP/shards/owners2.jsonl"
+          python3 -B bench/scale.py bazel-bin/ratdis --trials 3 --owners 3 --share-clients --traffic both --capacity | tee "$RUNNER_TEMP/shards/owners3.jsonl"
+          python3 -B bench/scale.py bazel-bin/ratdis --trials 3 --owners 4 --share --traffic balanced | tee "$RUNNER_TEMP/shards/owners4-smoke.jsonl"
+      - name: Save raw shard trials
+        if: always() && (inputs.measure_shards || inputs.source_run != '')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-trials
+          path: ${{ runner.temp }}/shards/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Check out the pre-optimization baseline
         if: inputs.measure_server
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,6 +173,48 @@ jobs:
           name: paired-trials
           path: ${{ runner.temp }}/paired/
           if-no-files-found: error
+          retention-days: 14
+      - name: Measure stock client, replicated owners, voters, discovery, election and fleet
+        if: inputs.measure_server
+        working-directory: ratdis
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/extra"
+          mkdir -p "$out"
+          rc=0
+          record() {
+            local name="$1"; shift
+            echo "=== $name ==="
+            if "$@" > "$out/$name.jsonl"; then
+              echo "$name: ok" >> "$out/status.txt"
+              tail -n 3 "$out/$name.jsonl"
+            else
+              local status=$?
+              echo "$name: failed ($status)" >> "$out/status.txt"
+              rc=1
+            fi
+          }
+          record stock python3 -B bench/stock.py bazel-bin/ratdis ../redis/src --trials 5
+          record quorum-mixed python3 -B bench/native.py bazel-bin/ratdis ../baseline/bazel-bin/ratdis --baseline --quorum --workload mixed --repeats 8 --trials 6
+          record quorum-get python3 -B bench/native.py bazel-bin/ratdis ../baseline/bazel-bin/ratdis --baseline --quorum --workload get --repeats 8 --trials 6
+          record quorum-set python3 -B bench/native.py bazel-bin/ratdis ../baseline/bazel-bin/ratdis --baseline --quorum --workload set --repeats 4 --trials 6
+          record quorum-depth1 python3 -B bench/native.py bazel-bin/ratdis ../baseline/bazel-bin/ratdis --baseline --quorum --workload get --ways 1 --depth 1 --commands 32768 --repeats 1 --trials 6
+          record voter-full python3 -B bench/voter.py bazel-bin/ratdis ../baseline/bazel-bin/ratdis --trials 6
+          record voter-ways4-finite python3 -B bench/voter.py bazel-bin/ratdis ../baseline/bazel-bin/ratdis --ways 4 --finite --trials 6
+          record recovery-16mib python3 -B bench/recovery.py bazel-bin/ratdis --baseline ../baseline/bazel-bin/ratdis --mib 16 --trials 5 --rejoin
+          record discovery python3 -B bench/discovery.py bazel-bin/ratdis --counts 2 97 512 16384 --depths 1 4 --readers 4 --probes 256 --trials 3
+          record fleet-97 python3 -B bench/fleet.py bazel-bin/ratdis --owners 97 --rounds 16
+          cat "$out/status.txt"
+          exit "$rc"
+      - name: Save extra benchmark trials
+        if: always() && inputs.measure_server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extra-benchmarks
+          path: ${{ runner.temp }}/extra/
+          if-no-files-found: warn
           retention-days: 14
       - name: Check that deliberately broken contracts are rejected
         working-directory: ratdis
