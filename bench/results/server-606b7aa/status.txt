@@ -1,0 +1,10 @@
+stock: ok
+quorum-mixed: ok
+quorum-get: ok
+quorum-set: ok
+quorum-depth1: ok
+voter-full: ok
+voter-ways4-finite: ok
+recovery-16mib: ok
+discovery: ok
+fleet-97: ok

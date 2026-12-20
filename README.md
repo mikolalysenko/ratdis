@@ -8,7 +8,9 @@ A minimal Redis-compatible data store in [Rattle](https://github.com/anthropics/
 
 ## Measured throughput
 
-The [checked build at `de72d7d`](https://github.com/mikolalysenko/ratdis/actions/runs/50514503551) served **10.64 million commands/s** on the in-memory mix, **4.14× Redis 8.12.2**. Six alternating loopback pairs on an Intel Xeon 6975P-C used one server core and one driver core, 16 clients, 16,384 keys and 64-byte values. Clients issued 90% GET hits and 10% SET overwrites. The driver checked every reply.
+The [checked v2 build at `606b7aa`](https://github.com/mikolalysenko/ratdis/actions/runs/50606875162) (72 commands, volatile SipHash-2-4, `AMD EPYC 7763`, `7.0.0-1020-azure`) won **60/60 paired trials** against Redis 8.12.2: **6.73M commands/s** on the in-memory mix (**3.57× Redis**, `1.28×` vs `5c3a836`), **2.71M/s** durable (`2.24×` vs Redis `appendfsync always`), **9.98M/s** misses (`4.34×`), and **144k/s** depth-1 (`1.16×`, p99 `164.5` vs `203.4 µs`). Replicated three-voter elections (16 MiB) completed in `0.122 s` (`5.09×` faster than `5c3a836`, 5/5 wins).
+
+Earlier on an Intel Xeon 6975P-C (FNV-1a volatile mode, 21 commands), the [checked build at `de72d7d`](https://github.com/mikolalysenko/ratdis/actions/runs/50514503551) served **10.64 million commands/s** on the in-memory mix, **4.14× Redis 8.12.2**. Six alternating loopback pairs used one server core and one driver core, 16 clients, 16,384 keys and 64-byte values. Clients issued 90% GET hits and 10% SET overwrites. The driver checked every reply.
 
 | Mode | Commands per pipeline | Ratdis ops/s | Redis ops/s | Speedup vs Redis | Speedup vs Ratdis `5c3a836` |
 | --- | ---: | ---: | ---: | ---: | ---: |

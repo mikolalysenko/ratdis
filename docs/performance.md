@@ -1,5 +1,58 @@
 # Ratdis performance
 
+## v2 (72 commands, volatile SipHash-2-4, auth, dirfd, `EINTR`) — `606b7aa`
+
+[Checked build `606b7aa`](https://github.com/mikolalysenko/ratdis/actions/runs/50606875162) (binary SHA-256 `d6635b12e595d4c3554972e0dd62fc53d6d1f83bbd2ac983f3f8f33901c805c2`) passed the full `prove` job (all 32 steps, incl. 423+ negative controls in `challenge.py --focused`), `clients`, and `capacity` on one AMD EPYC 7763 runner (Linux `7.0.0-1020-azure`, Python 3.12.3). Compared to `3e441de` above, this build adds 51 commands (72 total in `COMMAND`, 25 volatile-only collections), per-process `getrandom(16)` SipHash-2-4 hashing on volatile mode, optional `--evict`, `--auth-file` BLAKE2s-256 voter RPC auth, voter slowloris/idle eviction, dirfd-anchored storage checks, proved `EINTR` retries, and arbitrary offline `--reshape`, plus hot-path `GET`/`SET` fast paths in `volatile::execute` / `command::plan` / `Stats::record`. [Raw JSONLs](../bench/results/server-606b7aa) are archived in the repository.
+
+### Single-owner workloads vs Redis 8.12.2 and `5c3a836` (`606b7aa`)
+
+Ratdis won **60 of 60 paired trials** against Redis 8.12.2 across separate physical cores (`[0, 2]`), with all 6 durable pairs above 2.2×. Because volatile mode uses per-process random SipHash-2-4, `full` and `leased-full` run in durable `GET` mode (`--ways 16 --workload get --durable`, FNV-1a, zero fsyncs during timed reads) so all replies remain byte-exact; one of 12 volatile `set` trials hit the expected ~0.46% Poisson(4) preload overflow and cleanly restarted with a fresh seed (`oom_restarts=1`, zero skipped reply checks).
+
+| Workload | Ratdis M/s | Redis M/s | Paired vs Redis (range) | Paired vs `5c3a836` (range) | Ratdis p99 µs | Redis p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Primary mix | 6.725 | 1.882 | 3.571× (3.466–3.665) | 1.280× (1.262–1.303) | 443.5 | 1535.9 |
+| GET hits | 6.824 | 1.994 | 3.420× (3.315–3.473) | 1.257× (1.199–1.377) | 441.0 | 1447.1 |
+| SET overwrites | 4.527 | 1.529 | 2.965× (2.902–2.998) | 1.201× (1.194–1.224) | 663.1 | 1876.6 |
+| GET misses | 9.982 | 2.299 | 4.344× (4.295–4.367) | 1.439× (1.414–1.446) | 304.1 | 1252.1 |
+| Full buckets (durable GET) | 6.092 | 1.954 | 3.138× (2.980–3.150) | 1.441× (1.396–1.542) | 563.1 | 1504.7 |
+| Leased keys | 6.503 | 1.780 | 3.653× (3.586–3.718) | 1.203× (1.165–1.226) | 456.6 | 1645.4 |
+| Leased, full (durable GET) | 6.092 | 1.949 | 3.105× (2.696–3.231) | 1.466× (1.455–1.506) | 519.0 | 1520.1 |
+| Skewed mix | 8.107 | 1.912 | 4.246× (4.089–4.296) | 1.060× (0.993–1.107) | 374.2 | 1521.5 |
+| Depth one | 0.144 | 0.124 | 1.163× (1.149–1.220) | 0.998× (0.980–1.016) | 164.5 | 203.4 |
+| Durable mix | 2.707 | 1.200 | 2.244× (2.208–2.319) | 1.274× (1.265–1.325) | 1177.4 | 3413.2 |
+
+Independent [`redis-benchmark`](../bench/results/server-606b7aa/stock.jsonl) cross-check (5 alternating pairs, 16 clients, depth 128, 64-byte values, 16,384 keys, 3,276,800 ops):
+
+| Command | Ratdis M/s | Redis M/s | Ratio of medians |
+| --- | ---: | ---: | ---: |
+| SET | 2.632 | 1.238 | 2.126× |
+| GET | 2.859 | 1.516 | 1.887× |
+
+### WAL paths, voters, quorum, shards and 97-owner fleet (`606b7aa`)
+
+| Benchmark | `5c3a836` | `606b7aa` | Paired speedup (range) | Notes |
+| --- | ---: | ---: | ---: | --- |
+| `KEYSLOT` 12 B | 0.195 s | 0.191 s | 1.02× (1.01–1.06) | CPU 1.03× |
+| `KEYSLOT` 64 B | 0.446 s | 0.233 s | 1.92× (1.85–1.93) | CPU 2.17× |
+| `KEYSLOT` 512 B | 2.620 s | 0.622 s | 4.24× (4.13–4.28) | CPU 4.75× |
+| WAL `--check` (129 MiB) | 1.066 s | 0.079 s | 13.44× (12.56–13.49) | CPU 13.63× |
+| WAL restart (default) | 1.169 s | 0.208 s | 5.81× (4.56–6.72) | CPU 7.71× |
+| WAL compact (1 MiB thresh.) | 1.174 s | 0.088 s | 13.28× (13.04–13.42) | CPU 13.25× |
+| Voter `APPEND` (65,536 keys) | 639,556 rec/s | 3,800,230 rec/s | 5.942× (5.640–6.077) | `--check` 57.93 → 16.30 ms |
+| Voter `APPEND` (4-way, finite) | 979,196 rec/s | 3,911,290 rec/s | 3.978× (3.599–4.275) | `--check` 34.65 → 10.40 ms |
+| Quorum mixed (10% SET) | 0.729 M/s | 1.330 M/s | 1.819× (1.800–1.881) | 3 colocated voters |
+| Quorum GET (barrier) | 3.339 M/s | 4.486 M/s | 1.343× (1.277–1.348) | |
+| Quorum SET (100% write) | 0.117 M/s | 0.450 M/s | 3.845× (3.603–3.887) | |
+| Quorum depth 1 GET | 0.050 M/s | 0.061 M/s | 1.220× (1.163–1.231) | |
+| 16 MiB 3-voter election | 0.623 s | 0.122 s | 5.091× (5/5 wins) | Rejoin: `append` 5/5 vs `install` 5/5 |
+
+Shards and fleet ([`owners2.jsonl`](../bench/results/server-606b7aa/owners2.jsonl), [`owners3.jsonl`](../bench/results/server-606b7aa/owners3.jsonl), [`owners4-smoke.jsonl`](../bench/results/server-606b7aa/owners4-smoke.jsonl), [`fleet-97.jsonl`](../bench/results/server-606b7aa/fleet-97.jsonl)):
+- 2 owners balanced: `8.356 M/s` spread (`1.674×` paired vs colocated, capacity `117,995 / 65,531 = 1.801×`).
+- 2 owners skewed: `5.393 M/s` spread (`1.184×` paired vs colocated, capacity `91,605 / 65,535 = 1.398×`).
+- 3 owners balanced / skewed (shared client CPU on 2-core guest): `7.076 M/s` (`1.184×`, capacity `2.703×`) / `6.221 M/s` (`1.068×`, capacity `1.600×`).
+- 4 owners balanced (`--share` smoke, 2 cores): `9.513 M/s` spread (`1.718×` paired vs colocated).
+- 97-owner expansion/outage (ext4): split `6,357,008 B` in `113.84 ms`, capacity `65,536 → 262,144` (`4.0×`), served `12,162` updates with zero errors/misses during a 25-owner outage, restarted lost owners in median `4.817 ms` (`max 5.987 ms`), total PSS `109,402 KiB` (`max RSS 1,832 KiB`, `0 swap`), wall `12.353 s`.
+
 ## Integrated suite, replicated voters and shard checks (`3e441de`)
 
 [Checked build `3e441de`](https://github.com/mikolalysenko/ratdis/actions/runs/50520631158) (binary SHA-256 `e3f3a3f1f2de5e2ec666b3ec12a080f29384995e6c2cc6bf3031b1a56ec06020`) ran the full [server suite](../bench/suite.py), [shard placement checks](../bench/scale.py), [stock `redis-benchmark` cross-check](../bench/stock.py), replicated three-voter trials, voter `APPEND`/`--check` trials, 16 MiB election/rejoin trials, cluster discovery trials and the 97-owner split/outage experiment on one Intel Xeon Platinum 8573C runner (Linux `7.0.0-1020-azure`, Python 3.12.3, 2 physical cores / 4 logical CPUs). [Raw JSONL observations](../bench/results/server-3e441de) and the [ext4 failure-recovery log](evidence/3e441de-ext4.log) are archived in the repository.
