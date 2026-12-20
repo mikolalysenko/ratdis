@@ -1,20 +1,37 @@
 #![dialect(Rust)]
 // One private, stable directory per process. Hold its lock even while a
 // generation change replaces the data file underneath its own inode lock.
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::linux;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 ghost { from native.List use get_elem?, take };
 const FAILURE: &str = "ratdis.failed";
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 
-const NOFOLLOW: i32 = 0o400000;
-const DIRECTORY: i32 = 0o200000;
-const NONBLOCK: i32 = 0o4000;
+const AT_FDCWD: u32 = 0xffff_ff9c;
+const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+const O_RDONLY: u32 = 0;
+const O_RDWR: u32 = 0x2;
+const O_CREAT: u32 = 0x40;
+const O_EXCL: u32 = 0x80;
+const O_NOCTTY: u32 = 0x100;
+const O_APPEND: u32 = 0x400;
+const O_NONBLOCK: u32 = 0x800;
+const O_DIRECTORY: u32 = 0x10000;
+const O_NOFOLLOW: u32 = 0x20000;
+const O_CLOEXEC: u32 = 0x80000;
+const O_PATH: u32 = 0x200000;
+const S_IFMT: u32 = 0o170000;
+const S_IFREG: u32 = 0o100000;
+const ENOENT: isize = -2;
+const EINTR: isize = -4;
+const ELOOP: isize = -40;
 
 pub struct Directory {
     handle: File,
+    // Retained solely for proof-binder compatibility; never passed to syscalls.
+    #[allow(dead_code)]
     path: String,
 }
 
@@ -29,14 +46,184 @@ pub(crate) fn regular(meta: &Metadata) -> bool {
         && meta.uid() as isize == linux::geteuid()
 }
 
+#[unconfined]
+fn regular_stat(stat: &[u8; 144]) -> bool {
+    let nlink = crate::journal::read_u64(stat, 16);
+    let mode = crate::journal::read_u32(stat, 24);
+    let uid = crate::journal::read_u32(stat, 28);
+    (mode & S_IFMT) == S_IFREG && nlink == 1 && (mode & 0o7077) == 0
+        && uid as isize == linux::geteuid()
+}
+
 fn denied() -> io::Error {
     io::Error::new(ErrorKind::PermissionDenied, "expected a private directory or single-link file owned by this user")
+}
+
+fn os_error(code: isize) -> io::Error {
+    if code == ENOENT { return ErrorKind::NotFound.into(); }
+    if code == ELOOP { return denied(); }
+    if code >= 0 || code < -(i32::MAX as isize) { return ErrorKind::Other.into(); }
+    io::Error::from_raw_os_error((-code) as i32)
+}
+
+#[unconfined]
+fn adopt_fd(fd: isize) -> io::Result<File> {
+    if fd < 0 || fd > i32::MAX as isize {
+        return Err(os_error(fd));
+    }
+    Ok(unsafe { File::from_raw_fd(fd as i32) })
+}
+
+#[unconfined]
+fn openat_retry(dir: u32, path: &[u8], flags: u32, mode: u32) -> isize
+    requires { specs.Normal path.now }
+    requires {
+        ((flags ≡ 0x000b0100) × (mode ≡ 0))
+        ⊎ ((flags ≡ 0x002b0100) × (mode ≡ 0))
+        ⊎ ((flags ≡ 0x000a0d02) × (mode ≡ 0))
+        ⊎ ((flags ≡ 0x000a0dc2) × (mode ≡ 0x180))
+    }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::openat(dir, path, flags, mode);
+        if n == EINTR && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n;
+    }
+}
+
+#[unconfined]
+fn newfstatat_retry(dir: u32, path: &[u8], stat: &mut [u8; 144], flags: u32) -> isize
+    requires { specs.Normal path.now }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::newfstatat(dir, path, stat, flags);
+        if n == EINTR && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n;
+    }
+}
+
+#[unconfined]
+fn unlinkat_retry(dir: u32, path: &[u8], flags: u32) -> isize
+    requires { specs.Normal path.now }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::unlinkat(dir, path, flags);
+        if n == EINTR && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n;
+    }
+}
+
+#[total]
+fn segment(name: &[u8]) -> Option<Vec<u8>>
+    ensures valid {
+        elim result [
+            Some value ↦ (value ≡ name.now ++ [ 0 ]) × specs.Normal value
+                × (0 < length name.now) × (length name.now ≤ 255)
+                × specs.Component name.now (length name.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if name.is_empty() || name.len() > 255 { return None; }
+    let mut i = 0;
+    while i < name.len() {
+        if name[i] == 0 || name[i] == b'/' { return None; }
+        i += 1;
+    }
+    let mut bytes = name.to_vec();
+    bytes.push(0);
+    Some(bytes)
+}
+
+// Walk each path component relative to the previous directory descriptor with
+// O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC so no symlink in any component
+// or immediately before a trailing slash can be traversed. Intermediate segments
+// use O_PATH so execute-only parents (e.g. 0711) still resolve.
+#[unconfined]
+fn open_dir_no_symlinks(path: &str) -> io::Result<File> {
+    let bytes = path.as_bytes();
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "invalid directory path"));
+    }
+    let absolute = bytes[0] == b'/';
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == b'/' {
+            if i > start {
+                parts.push(&bytes[start..i]);
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if parts.is_empty() {
+        return adopt_fd(openat_retry(
+            AT_FDCWD,
+            b"/\0",
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC,
+            0,
+        ));
+    }
+    let mut cur: Option<File> = if absolute {
+        Some(adopt_fd(openat_retry(
+            AT_FDCWD,
+            b"/\0",
+            O_PATH | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC,
+            0,
+        ))?)
+    } else {
+        None
+    };
+    let mut idx = 0usize;
+    while idx < parts.len() {
+        let cstr = segment(parts[idx]).ok_or_else(|| {
+            io::Error::new(ErrorKind::InvalidInput, "invalid directory component")
+        })?;
+        let parent_fd = match &cur {
+            Some(f) => f.as_raw_fd() as u32,
+            None => AT_FDCWD,
+        };
+        let is_last = idx + 1 == parts.len();
+        let fd = if is_last {
+            openat_retry(
+                parent_fd,
+                &cstr,
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC,
+                0,
+            )
+        } else {
+            openat_retry(
+                parent_fd,
+                &cstr,
+                O_PATH | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC,
+                0,
+            )
+        };
+        let next = adopt_fd(fd)?;
+        cur = Some(next);
+        idx += 1;
+    }
+    cur.ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "invalid directory path"))
 }
 
 impl Directory {
     #[unconfined]
     pub fn lock(path: &str) -> io::Result<Self> {
-        let handle = OpenOptions::new().read(true).custom_flags(NOFOLLOW | DIRECTORY).open(path)?;
+        let handle = open_dir_no_symlinks(path)?;
         let meta = handle.metadata()?;
         if !meta.is_dir() || !private(&meta) { return Err(denied()); }
         let mut stat = [0u8; 120];
@@ -45,7 +232,22 @@ impl Directory {
         }
         // Known network and userspace mounts cannot meet this storage contract.
         let kind = crate::journal::read_u32(&stat, 0);
-        if matches!(kind, 0x6969 | 0x517b | 0xff534d42 | 0xfe534d42 | 0x65735546 | 0x01021997 | 0x00c36400) {
+        if matches!(
+            kind,
+            0x6969       // NFS
+            | 0x517b     // SMB
+            | 0xff534d42 // CIFS
+            | 0xfe534d42 // SMB2
+            | 0x65735546 // FUSE
+            | 0x01021997 // 9P (v9fs)
+            | 0x00c36400 // Ceph
+            | 0x5346414f // AFS
+            | 0x7461636f // OCFS2
+            | 0x47504653 // GPFS
+            | 0x0bd00bd0 // Lustre
+            | 0x73757245 // Coda
+            | 0x564c     // NCPFS
+        ) {
             return Err(io::Error::new(ErrorKind::InvalidInput, "local filesystem required"));
         }
         handle.try_lock()?;
@@ -75,15 +277,18 @@ impl Directory {
         if self.exists(FAILURE)? {
             let marker = self.open(FAILURE, false)?;
             if marker.metadata()?.len() != 0 { return Err(denied()); }
-            fs::remove_file(self.name(FAILURE).as_str())?;
+            self.unlink(FAILURE)?;
             self.sync()?;
         }
         Ok(())
     }
 
-    fn name(&self, name: &str) -> String {
-        let base = self.path.as_str();
-        format!("{base}/{name}")
+    #[unconfined]
+    fn unlink(&self, name: &str) -> io::Result<()> {
+        let cstr = component(name.as_bytes()).ok_or_else(denied)?;
+        let n = unlinkat_retry(self.descriptor(), &cstr, 0);
+        if n != 0 { return Err(os_error(n)); }
+        Ok(())
     }
 
     #[unconfined]
@@ -103,19 +308,34 @@ impl Directory {
 
     #[unconfined]
     pub fn exists(&self, name: &str) -> io::Result<bool> {
-        match fs::symlink_metadata(self.name(name).as_str()) {
-            Ok(meta) if regular(&meta) => Ok(true),
-            Ok(_) => Err(denied()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
+        let cstr = component(name.as_bytes()).ok_or_else(denied)?;
+        let mut stat = [0u8; 144];
+        let n = newfstatat_retry(self.descriptor(), &cstr, &mut stat, AT_SYMLINK_NOFOLLOW);
+        if n == ENOENT { return Ok(false); }
+        if n != 0 { return Err(os_error(n)); }
+        if regular_stat(&stat) { Ok(true) } else { Err(denied()) }
     }
 
     #[unconfined]
     pub fn open(&self, name: &str, create: bool) -> io::Result<File> {
+        let cstr = component(name.as_bytes()).ok_or_else(denied)?;
         if !create && !self.exists(name)? { return Err(ErrorKind::NotFound.into()); }
-        let file = OpenOptions::new().read(true).append(true).create_new(create)
-            .mode(0o600).custom_flags(NOFOLLOW | NONBLOCK).open(self.name(name).as_str())?;
+        let fd = if create {
+            openat_retry(
+                self.descriptor(),
+                &cstr,
+                O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC | O_CREAT | O_EXCL,
+                0o600,
+            )
+        } else {
+            openat_retry(
+                self.descriptor(),
+                &cstr,
+                O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC,
+                0,
+            )
+        };
+        let file = adopt_fd(fd)?;
         if !regular(&file.metadata()?) { return Err(denied()); }
         file.try_lock()?;
         Ok(file)
@@ -137,7 +357,7 @@ impl Directory {
         let mut actual = vec![0u8; n];
         file.read_exact(&mut actual)?;
         if !recognized(len, limit, prefix, &actual) { return Err(ErrorKind::InvalidData.into()); }
-        fs::remove_file(self.name(name).as_str())?;
+        self.unlink(name)?;
         self.sync()
     }
 
