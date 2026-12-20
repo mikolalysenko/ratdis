@@ -3,10 +3,12 @@ import contextlib
 import io
 from pathlib import Path
 from subprocess import CompletedProcess
+import subprocess
+import sys
 import tempfile
 import unittest
 
-from challenge import BUGS, batches, check_code, proof_failure
+from challenge import BUGS, SPEC_CONTROLS, batches, check_code, parse_shard, proof_failure, shard_plan
 
 
 class Diagnostic(unittest.TestCase):
@@ -109,3 +111,45 @@ class Grouped(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             self.check(run)
         self.assertEqual([p.read_text() for p in (self.root / "src").iterdir()], ["original"] * 2)
+
+
+class Sharding(unittest.TestCase):
+    def test_partition_covers_every_control_once_and_balances(self):
+        expected_spec_ids = [control[0] for control in SPEC_CONTROLS]
+        for total in (1, 2, 4, 7):
+            seen_bugs = []
+            seen_spec_ids = []
+            batch_counts = []
+            spec_counts = []
+            for index in range(1, total + 1):
+                code_batches, spec_controls = shard_plan(BUGS, index, total)
+                batch_counts.append(len(code_batches))
+                spec_counts.append(len(spec_controls))
+                seen_bugs.extend(bug for group in code_batches for bug in group)
+                seen_spec_ids.extend(control[0] for control in spec_controls)
+            self.assertCountEqual(seen_bugs, BUGS)
+            self.assertCountEqual(seen_spec_ids, expected_spec_ids)
+            self.assertLessEqual(max(batch_counts) - min(batch_counts), 1)
+            self.assertLessEqual(max(spec_counts) - min(spec_counts), 1)
+
+    def test_rejects_invalid_shards(self):
+        for bad in ("0/4", "5/4", "1/0", "abc", "-1/4", "1/-4", "1/2/3", ""):
+            with self.subTest(spec=bad):
+                with self.assertRaises(ValueError):
+                    parse_shard(bad)
+                proc = subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("challenge.py")), "--shard", bad],
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                self.assertEqual(proc.returncode, 2)
+        for index, total in ((0, 4), (5, 4), (1, 0)):
+            with self.subTest(shard=(index, total)):
+                with self.assertRaises(ValueError):
+                    shard_plan(BUGS, index, total)
+
+    def test_parse_valid_shard(self):
+        self.assertEqual(parse_shard("1/4"), (1, 4))
+        self.assertEqual(parse_shard("4/4"), (4, 4))
+        self.assertEqual(parse_shard("1/1"), (1, 1))

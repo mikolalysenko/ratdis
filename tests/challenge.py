@@ -628,6 +628,82 @@ def batches(bugs, limit=8):
     return groups
 
 
+SPEC_CONTROLS = (
+    ("main-guarantee", "src/main.rt",
+     "    spec { λ run. limited_to (λ _. specs.service) this-clauses run }", "",
+     ("Guarantee.antt", "entry = refl", "main-guarantee"),
+     "stale program guarantee control",
+     "missing rejection for unrestricted main",
+     "rejected deletion of main effect contract"),
+    ("recovery-prefix", "specs/Recovery.antt",
+     "(leb (width r) n) (r ∷ complete", "(leb (width r) (n + 1)) (r ∷ complete",
+     ("Recovery.antt", "prefix (r ∷ rs) n ="),
+     "stale model control",
+     "missing rejection for premature recovery",
+     "rejected one-byte-short record in recovery model"),
+    ("recovery-fits", "specs/Recovery.antt",
+     "size (complete rs n) ≤ n", "size (complete rs n) + 1 ≤ n",
+     ("Recovery.antt", "fits"),
+     "stale recovery fits control",
+     "missing rejection for invalid recovery fits bound",
+     "rejected impossible fits bound in recovery model"),
+    ("codec-skip", "specs/Codec.antt",
+     "decode fuel (offset + declared bytes) (drop (declared bytes) bytes)",
+     "decode fuel (offset + declared bytes) (drop (declared bytes + 1) bytes)",
+     ("Codec.antt", "short_tail offset r tail n valid.0"),
+     "stale byte recovery control",
+     "missing rejection for skipping a byte during replay",
+     "rejected one-byte skip between encoded records"),
+    ("store-bridge-offset", "specs/Store.antt",
+     "staged ++ encoded (j.synced + length staged) r",
+     "staged ++ encoded (j.synced + length staged + 1) r",
+     ("Bridge.antt", "trace.1.2, length-append, append-nil"),
+     "stale live-to-replay control",
+     "missing rejection for wrong offset in live log",
+     "rejected one-byte shift between live and replay offsets"),
+    ("store-bridge-reuse", "specs/Store.antt",
+     "&& (ltb 0 deadline || same_key old.key key)",
+     "&& same_key old.key key",
+     ("Bridge.antt", "old, found, inside, live, writes, choice.5, pos", "`grind` found no proof"),
+     "stale clock and overwrite control",
+     "missing rejection for reuse without a persisted clock",
+     "rejected cross-key reuse ahead of the durable floor"),
+    ("bindings-write", "specs/Bindings.antt",
+     "(cond (permitted q old) (Some e) old)", "(Some e)",
+     ("Bindings.antt", "inl st ↦ grind only st", "`grind` found no proof"),
+     "stale control for unconditional write in the register model",
+     "missing rejection for unconditional write in the register model",
+     "rejected unconditional write in the register model"),
+    ("keyhistory-expired", "specs/KeyHistory.antt",
+     "ltb now e.deadline", "ltb 0 e.deadline",
+     ("KeyHistory.antt", "(was.0, grind only valid, was.2, was.3, was.4)", "`grind` found no proof"),
+     "stale control for resurrection of an expired register",
+     "missing rejection for resurrection of an expired register",
+     "rejected resurrection of an expired register"),
+)
+
+
+def parse_shard(spec):
+    """Parse a 1-indexed 'K/N' shard selector."""
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", spec)
+    if match is None:
+        raise ValueError(f"invalid shard {spec!r}; expected K/N with 1 <= K <= N")
+    index, total = int(match[1]), int(match[2])
+    if index > total:
+        raise ValueError(f"invalid shard {spec!r}; expected 1 <= K <= N")
+    return index, total
+
+
+def shard_plan(bugs, shard, total, *, spec_controls=SPEC_CONTROLS, focused=True):
+    """Select the round-robin slice of code batches and spec controls for shard/total."""
+    if total < 1 or not 1 <= shard <= total:
+        raise ValueError(f"invalid shard {shard}/{total}; expected 1 <= K <= N")
+    all_batches = batches(bugs) if focused else [[bug] for bug in bugs]
+    selected_batches = [b for i, b in enumerate(all_batches) if i % total == shard - 1]
+    selected_specs = [c for i, c in enumerate(spec_controls) if i % total == shard - 1]
+    return selected_batches, selected_specs
+
+
 def trial(run, package, bugs):
     originals = {}
     try:
@@ -646,9 +722,11 @@ def trial(run, package, bugs):
             path.write_text(clean)
 
 
-def check_code(run, package, bugs, *, focused):
+def check_code(run, package, bugs, *, focused, groups=None):
     failures = []
-    for batch in batches(bugs) if focused else ([bug] for bug in bugs):
+    if groups is None:
+        groups = batches(bugs) if focused else ([bug] for bug in bugs)
+    for batch in groups:
         result = trial(run, package, batch)
         for bug in batch:
             fn, _, wrong, *where = bug
@@ -672,112 +750,43 @@ def check_code(run, package, bugs, *, focused):
     return failures
 
 
-def challenge(run, source, scratch, *, focused=False):
+def check_specs(run, package, controls):
+    for _, relpath, old, replacement, required, stale, missing, rejected in controls:
+        path = package / relpath
+        original = path.read_text()
+        if original.count(old) != 1:
+            raise SystemExit(stale)
+        try:
+            path.write_text(original.replace(old, replacement))
+            result = run(package)
+        finally:
+            path.write_text(original)
+        if result.returncode == 0 or any(needle not in result.stdout for needle in required):
+            print(result.stdout[-3000:])
+            raise SystemExit(missing)
+        print(rejected, flush=True)
+
+
+def challenge(run, source, scratch, *, focused=False, shard=None):
+    if shard is None:
+        code_batches, spec_controls = shard_plan(BUGS, 1, 1, focused=focused)
+    else:
+        index, total = shard
+        code_batches, spec_controls = shard_plan(BUGS, index, total, focused=focused)
+        print(
+            f"running shard {index}/{total}: "
+            f"{sum(len(b) for b in code_batches)} code controls in {len(code_batches)} batches, "
+            f"{len(spec_controls)} spec controls",
+            flush=True,
+        )
     with tempfile.TemporaryDirectory(dir=scratch, prefix="check_") as directory:
         package = Path(directory)
         for name in ["src", "proofs", "specs"]:
             if (source / name).is_dir():
                 shutil.copytree(source / name, package / name)
         shutil.copy(source / "BUILD.bazel", package)
-        failures = check_code(run, package, BUGS, focused=focused)
-
-        entry = package / "src" / "main.rt"
-        original = entry.read_text()
-        clause = "    spec { λ run. limited_to (λ _. specs.service) this-clauses run }"
-        if original.count(clause) != 1:
-            raise SystemExit("stale program guarantee control")
-        entry.write_text(original.replace(clause, ""))
-        result = run(package)
-        if (result.returncode == 0 or "Guarantee.antt" not in result.stdout
-                or "entry = refl" not in result.stdout or "main-guarantee" not in result.stdout):
-            print(result.stdout[-3000:])
-            raise SystemExit("missing rejection for unrestricted main")
-        print("rejected deletion of main effect contract", flush=True)
-        entry.write_text(original)
-
-        model = package / "specs" / "Recovery.antt"
-        original = model.read_text()
-        condition = "(leb (width r) n) (r ∷ complete"
-        if original.count(condition) != 1:
-            raise SystemExit("stale model control")
-        model.write_text(original.replace(condition, "(leb (width r) (n + 1)) (r ∷ complete"))
-        result = run(package)
-        if (result.returncode == 0 or "Recovery.antt" not in result.stdout
-                or "prefix (r ∷ rs) n =" not in result.stdout):
-            print(result.stdout[-3000:])
-            raise SystemExit("missing rejection for premature recovery")
-        print("rejected one-byte-short record in recovery model", flush=True)
-        model.write_text(original)
-        bad_fits = "size (complete rs n) ≤ n"
-        if original.count(bad_fits) != 1:
-            raise SystemExit("stale recovery fits control")
-        model.write_text(original.replace(bad_fits, "size (complete rs n) + 1 ≤ n"))
-        result = run(package)
-        if result.returncode == 0 or "Recovery.antt" not in result.stdout or "fits" not in result.stdout:
-            print(result.stdout[-3000:])
-            raise SystemExit("missing rejection for invalid recovery fits bound")
-        print("rejected impossible fits bound in recovery model", flush=True)
-        model.write_text(original)
-        codec = package / "specs" / "Codec.antt"
-        original = codec.read_text()
-        old = "decode fuel (offset + declared bytes) (drop (declared bytes) bytes)"
-        if original.count(old) != 1:
-            raise SystemExit("stale byte recovery control")
-        codec.write_text(original.replace(old, old.replace("drop (declared bytes)", "drop (declared bytes + 1)")))
-        result = run(package)
-        if (result.returncode == 0 or "Codec.antt" not in result.stdout
-                or "short_tail offset r tail n valid.0" not in result.stdout):
-            print(result.stdout[-3000:])
-            raise SystemExit("missing rejection for skipping a byte during replay")
-        print("rejected one-byte skip between encoded records", flush=True)
-        codec.write_text(original)
-
-        store = package / "specs" / "Store.antt"
-        original = store.read_text()
-        old = "staged ++ encoded (j.synced + length staged) r"
-        if original.count(old) != 1:
-            raise SystemExit("stale live-to-replay control")
-        store.write_text(original.replace(old, old.replace("length staged", "length staged + 1")))
-        result = run(package)
-        if (result.returncode == 0 or "Bridge.antt" not in result.stdout
-                or "trace.1.2, length-append, append-nil" not in result.stdout):
-            print(result.stdout[-3000:])
-            raise SystemExit("missing rejection for wrong offset in live log")
-        print("rejected one-byte shift between live and replay offsets", flush=True)
-        store.write_text(original)
-
-        # Leave the logical write enabled, but suppress the persisted time
-        # advance when taking an expired position from a *different* key.
-        old = "&& (ltb 0 deadline || same_key old.key key)"
-        if original.count(old) != 1:
-            raise SystemExit("stale clock and overwrite control")
-        store.write_text(original.replace(old, "&& same_key old.key key"))
-        result = run(package)
-        store.write_text(original)
-        if (result.returncode == 0 or "Bridge.antt" not in result.stdout
-                or "old, found, inside, live, writes, choice.5, pos" not in result.stdout
-                or "`grind` found no proof" not in result.stdout):
-            print(result.stdout[-3000:])
-            raise SystemExit("missing rejection for reuse without a persisted clock")
-        print("rejected cross-key reuse ahead of the durable floor", flush=True)
-        for name, old, replacement, proof, reason in (
-            ("Bindings", "(cond (permitted q old) (Some e) old)", "(Some e)",
-             "inl st ↦ grind only st", "unconditional write in the register model"),
-            ("KeyHistory", "ltb now e.deadline", "ltb 0 e.deadline",
-             "(was.0, grind only valid, was.2, was.3, was.4)", "resurrection of an expired register"),
-        ):
-            model = package / "specs" / f"{name}.antt"
-            original = model.read_text()
-            if original.count(old) != 1:
-                raise SystemExit(f"stale control for {reason}")
-            model.write_text(original.replace(old, replacement))
-            result = run(package)
-            model.write_text(original)
-            if (result.returncode == 0 or model.name not in result.stdout
-                    or proof not in result.stdout or "`grind` found no proof" not in result.stdout):
-                print(result.stdout[-3000:])
-                raise SystemExit(f"missing rejection for {reason}")
-            print(f"rejected {reason}", flush=True)
+        failures = check_code(run, package, BUGS, focused=focused, groups=code_batches)
+        check_specs(run, package, spec_controls)
         if failures:
             raise SystemExit("\n".join(failures))
 
@@ -807,5 +816,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--focused", action="store_true",
                         help="group code trials by distinct module and retry ambiguous results in isolation")
+    parser.add_argument("--shard", metavar="K/N",
+                        help="run only 1-indexed shard K of N across code batches and spec controls")
     args = parser.parse_args()
-    challenge(lambda *params: bazel(*params, focused=args.focused), Path.cwd(), Path.cwd(), focused=args.focused)
+    shard = None
+    if args.shard is not None:
+        try:
+            shard = parse_shard(args.shard)
+        except ValueError as exc:
+            parser.error(str(exc))
+    challenge(
+        lambda *params: bazel(*params, focused=args.focused),
+        Path.cwd(),
+        Path.cwd(),
+        focused=args.focused,
+        shard=shard,
+    )
