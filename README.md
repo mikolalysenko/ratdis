@@ -2,9 +2,9 @@
 
 # ratdis
 
-A minimal Redis-compatible string cache in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded table over binary RESP2 or negotiated RESP3. Use a single process or divide the 16,384 Redis hash slots among up to 16,384 owners. Each owner can run in memory, journal to one volume, or require a durable majority of three voters.
+A minimal Redis-compatible data store in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). Each owner serves a bounded 4,096 × 16 table (65,536 cells) over binary RESP2 or negotiated RESP3 with **72 commands** in `COMMAND`. Use a single process or divide the 16,384 Redis hash slots among up to 16,384 owners. Each owner can run in memory (with per-process SipHash-2-4 hashing, opt-in `--evict` per-bucket clock eviction, and volatile Hash/List/Set/ZSet collections), journal to one local volume, or require a durable majority of three voters (with optional `--auth-file` BLAKE2s-256 RPC authentication).
 
-**Release work in progress.** Linux x86-64-v3 only. Keep Ratdis behind an authenticated network boundary. It defaults to loopback, has no built-in authentication or encryption, and stores plaintext. Use it for replaceable cache data with a fallback to an authoritative source. See the [release criteria](docs/release-plan.md) and [proof ledger](docs/properties.md).
+**Release work in progress.** Linux x86-64-v3 only. Client-facing connections have no built-in TLS or ACL/AUTH and default to loopback; keep Ratdis behind an authenticated network boundary. Storage is plaintext. Streams, Pub/Sub, Lua scripting, transactions, live resharding, and durable/replicated collections are not implemented. See the [release criteria](docs/release-plan.md) and [proof ledger](docs/properties.md).
 
 ## Measured throughput
 
@@ -41,13 +41,12 @@ redis-cli -2 -p 6380 DEL greeting
 
 Connections start in RESP2. Use `HELLO 3` or `redis-cli -3` to negotiate RESP3. Nontransactional pipelines are supported. A rejected `MULTI` or `WATCH` closes the connection before any queued writes can run.
 
-Use `PING [message]` for readiness. All data commands operate on one key.
+Use `PING [message]` for readiness. Server/cluster inspection covers `COMMAND`, `INFO` (live connected clients, commands processed, hits, misses, and `-OOM` rejected writes), `DBSIZE`, `TIME`, `ROLE`, `RESET`, `CLIENT`, `HELLO`, `CLUSTER SLOTS`, `CLUSTER MYID`, `CLUSTER NODES`, `CLUSTER SHARDS`, and `CLUSTER KEYSLOT`.
 
-* Read with `GET`, `EXISTS`, `TYPE` or `STRLEN`. Query remaining time with `TTL` or `PTTL` and the absolute deadline with `EXPIRETIME` or `PEXPIRETIME`.
-* Write with `SET key value [NX | XX] [GET] [EX seconds | PX milliseconds | KEEPTTL]`. Use `NX` to create, `XX` to replace and `GET` to return the previous string. A plain SET removes any old TTL.
-* Remove with `DEL` or `UNLINK`. Use `GETDEL` to remove the string and return its previous value in one operation.
+* **Strings & TTL (volatile, durable, replicated):** `GET`, `SET` (`NX | XX | GET | EX | PX | EXAT | PXAT | KEEPTTL`), `SETEX`, `PSETEX`, `SETNX`, `GETSET`, `GETDEL`, `GETEX`, `GETRANGE`, `SUBSTR`, `SETRANGE`, `APPEND`, `STRLEN`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `TYPE`, `TTL`, `PTTL`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, plus slot-checked multi-key `MGET`, `DEL`, `UNLINK`, `EXISTS`, `TOUCH` (1–6 keys) and `MSET`/`MSETNX` (1–3 pairs; cross-slot requests return `-CROSSSLOT`).
+* **Collections (volatile mode only):** `HSET`, `HGET`, `HDEL`, `HEXISTS`, `HLEN`, `HGETALL`, `HMGET`, `HINCRBY`, `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE`, `LINDEX`, `SADD`, `SREM`, `SISMEMBER`, `SMEMBERS`, `SCARD`, `ZADD`, `ZREM`, `ZSCORE`, `ZRANGE`, `ZCARD` (separate `KeyedBucket::kinds` side-table, exact signed `i64` sorted-set scores, `TYPE` and `-WRONGTYPE` isolation, 4,096-byte encoded value cap). Durable standalone and three-voter modes return `-ERR collections require volatile mode` to preserve the v1 WAL format unchanged.
 
-Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame and 128 clients per owner by default. Set `--max-clients` from 1 to 16,384 within the [file and memory budget](docs/operations.md#connection-capacity). A full 16-way bucket returns `-OOM` without evicting any live key. That can happen before the 65,536-position table is full. See the [protocol and error contract](docs/design.md).
+Keys can be empty or binary. The limits are 512 bytes per key, 4,096 per value, 8,192 per frame, 7 arguments per command, and 128 clients per owner by default. Set `--max-clients` from 1 to 16,384 within the [file and memory budget](docs/operations.md#connection-capacity). Volatile mode seeds SipHash-2-4 from `getrandom(16)` (failing closed if fewer than 16 bytes are returned) and supports opt-in `--evict` per-bucket clock eviction; without `--evict` (and in durable/replicated modes, which keep FNV-1a for v1 WAL compatibility), a full 16-way bucket returns `-OOM` without evicting any live key. Self-check flags `--hash-check` and `--collections-check` validate SipHash-2-4 and collection codecs. See the [protocol and error contract](docs/design.md).
 
 ## Durability and scale
 
@@ -75,7 +74,7 @@ redis-cli -2 -c -p 7000 GET foo
 
 The [user service guide](deploy/README.md) covers a durable loopback owner, readiness, monitoring and a reversible upgrade. The release archive includes the unit and a standard-library Python probe.
 
-For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership.
+For failover, follow [three-voter setup](docs/replication.md#starting-a-three-voter-shard). Every group of requests, including reads, needs a majority. Pass `--auth-file PATH` (mode `0700`/`0600`/`0400`, exact 32-byte key, `O_NOFOLLOW | O_NONBLOCK`) to authenticate voter RPCs with mutual nonce handshakes, directional non-wrapping sequence counters, and RFC 7693 BLAKE2s-256 MAC tags. Voters drop unhandshaked connections after 2 s and evict idle connections after 5 s when all 16 voter slots are occupied. A standby can campaign after loss of the active owner. Provide a stable client endpoint or reroute clients to the winner. Keep voter storage independent and preserve identities. The [runbook](docs/operations.md) covers durable clusters, partition behavior, media loss, retries and offline changes to membership (`--reshape` supports arbitrary offline `N -> M` resharding).
 
 <!-- REVIEW(claude): An independent review is in docs/review-claude.md, with its status at 9153360.
 Read the Evidence list below with one fact in mind. The theorem about the whole executable is memory

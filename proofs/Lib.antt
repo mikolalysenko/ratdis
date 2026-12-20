@@ -51,6 +51,14 @@ from Rattle.ratdis.crate.needs use
     volatile-write_multi-loop-p-preserved-goal,
     volatile-write_multi-put_one-requires-clause-sizes-goal,
     volatile-write_multi-loop-s-preserved-goal,
+    volatile-execute-probe-i-requires-clause-skipped-goal,
+    volatile-execute-returns-then-count-eq2-clause-keyed-goal,
+    volatile-execute-returns-then-count-eq2-clause-output-goal,
+    volatile-execute-returns-then-not-evict-clause-keyed-goal,
+    volatile-execute-returns-then-not-evict-clause-output-goal,
+    volatile-execute-returns-then-count-eq3-clause-keyed-goal,
+    volatile-execute-returns-then-count-eq3-clause-output-goal,
+    volatile-execute-returns-then-redirect-3-clause-output-goal,
     volatile-execute-returns-in-Multi-clause-keyed-goal,
     volatile-execute-returns-clause-keyed-goal,
     volatile-execute-returns-clause-output-goal,
@@ -258,7 +266,8 @@ from RattleGenerated.Prelude use Ok, Err, Result
 from Rattle.ratdis.specs.Short use three as exact_three, recognized as short_name
 from Rattle.ratdis.crate.needs use command-short-returns-goal
 from Rattle.ratdis.crate.needs use command-plan-returns-in-Err-clause-complete-goal,
-    command-plan-returns-then-not-del-clause-complete-goal
+    command-plan-returns-then-not-del-clause-complete-goal,
+    command-plan_other-returns-clause-complete-goal
 from Rattle.ratdis.specs.View use positive_iff, of_signed_len
 from Rattle.ratdis.specs.Store use effective, effective_key, charge, answer_nonempty, arith_suitable,
     answer_three, step_installed, step_durable_expiry
@@ -648,17 +657,17 @@ pub command-plan-returns-in-Err-clause-complete {𝓁} : command-plan-returns-in
 command-plan-returns-in-Err-clause-complete known q valid =
     grind (default_tactic, valid, known.settings.ensures.complete q.flags q.deadline)
 
-pub command-plan-returns-then-not-del-clause-complete {𝓁} : command-plan-returns-then-not-del-clause-complete-goal {𝓁}
-command-plan-returns-then-not-del-clause-complete known q valid =
+pub command-plan_other-returns-clause-complete {𝓁} : command-plan_other-returns-clause-complete-goal {𝓁}
+command-plan_other-returns-clause-complete known q valid =
     let name_eq : Rattle.ratdis.specs.Dispatch.name known.args.request.now ≡ fold known.element-args.value.now =
         grind only (known.element-args.is,
             get_elem?-eq-get_or known.args.request.now.args record { now = [] } {n = 0} (omega only known.ranges.request-args-length)) in
     elim valid.1 [
-        inl g ↦ absurd (grind only (g, name_eq, known.if-not-get.is, known.get.is, known.short-code.ensures.value))
+        inl g ↦ absurd (grind only (g, name_eq, known.requires.not_short.0))
       | inr r1 ↦ elim r1 [
-            inl d ↦ absurd (grind only (d, name_eq, known.if-not-del.is, known.del.is, known.short-code.ensures.value))
+            inl d ↦ absurd (grind only (d, name_eq, known.requires.not_short.2))
           | inr r2 ↦ elim r2 [
-                inl s ↦ absurd (grind only (s, name_eq, known.if-not-set.is, known.set.is, known.short-code.ensures.value))
+                inl s ↦ absurd (grind only (s, name_eq, known.requires.not_short.1))
               | inr r3 ↦ elim r3 [
                     inl e ↦ absurd (grind (e, name_eq, known.extra.ensures.complete q.view q.delete))
                   | inr str ↦
@@ -669,6 +678,10 @@ command-plan-returns-then-not-del-clause-complete known q valid =
             ]
         ]
     ]
+
+pub command-plan-returns-then-not-del-clause-complete {𝓁} : command-plan-returns-then-not-del-clause-complete-goal {𝓁}
+command-plan-returns-then-not-del-clause-complete known q valid =
+    known.plan_other.ensures.complete q valid
 
 pub ruleset command-parse_int-default_tactic = (default_tactic, positive_iff)
 
@@ -6149,6 +6162,219 @@ volatile-write_multi-loop-s-preserved known =
              grind only (idle.cache-is, cur.invariant.4))
     ]
 
+pub volatile-execute-probe-i-requires-clause-skipped {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-probe-i-requires-clause-skipped-goal {𝓁}
+volatile-execute-probe-i-requires-clause-skipped _ known j e j_lt at bit =
+    let s = known.requires.keyed in
+    let k0 = s.0 in
+    let k1 = s.1 in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let row = s.3.1 b known.element-value.value
+        (grind only (known.element-value.is, known.deref_mut-bucket.ensures.before, loc_eq, with_elements)) in
+    let adj = known.adjust.ensures.value in
+    let sk = known.mask-mask.ensures.skipped j e j_lt (grind only (at, known.rows.ensures.value)) bit in
+    let fp_eq : known.locate_any-loc.result.1 ≡ sip_fingerprint k0 k1 known.element-request-args-2.value.now =
+        grind only (known.locate_any-loc.ensures.fingerprint, s.2) in
+    (sk.0, λ same. sk.1 (grind only (same, adj, row.0, row.1, fp_eq)))
+
+pub volatile-execute-returns-then-count-eq2-clause-keyed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-count-eq2-clause-keyed-goal {𝓁}
+volatile-execute-returns-then-count-eq2-clause-keyed _ known =
+    let a = known.args in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let adj = known.adjust.ensures.value in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let eb : known.borrow-bucket.new ≡ known.borrow-adjust.new = elim known.if-hit.branch [
+                inl h ↦ elim h.if-kind-ne0.branch [ inl w ↦ w.end-bucket | inr ok ↦ ok.end-bucket ]
+              | inr m ↦ m.end-bucket
+            ] in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket.result.old
+                known.element-value.value known.borrow-bucket.new
+                (grind only (s0, loc_eq, known.deref_mut-bucket.ensures.before, with_elements))
+                known.element-value.is
+                (grind only (eb, adj))
+                (grind only (eb, adj))
+                (λ p. grind only (p, eb, adj))
+                (λ l u. grind only (l, u, eb, adj)) in
+            grind only (s_upd, known.end-value, known.deref_mut-bucket.ensures.after, with_elements) in
+    (grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, keyed_pres))
+
+pub volatile-execute-returns-then-count-eq2-clause-output {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-count-eq2-clause-output-goal {𝓁}
+volatile-execute-returns-then-count-eq2-clause-output _ known =
+    let name_eq : Rattle.ratdis.specs.Dispatch.name known.args.request.now ≡ [ 103, 101, 116 ] =
+        grind only (known.element-request-args.is, known.short-code.ensures.value, known.if-code-eq7628135.is,
+            get_elem?-eq-get_or known.args.request.now.args record { now = [] } {n = 0} (omega only known.ranges.request-args-length)) in
+    let nc = data_not_ctl known.args.request.now (inl name_eq) in
+    let local = known.redirect.ensures.local known.if-redirect.is in
+    let reply : (r : List ℕ) × (known.args.out.new ≡ known.args.out.old ++ r) = elim known.if-hit.branch [
+        inl h ↦ elim h.if-kind-ne0.branch [
+            inl w ↦ ((Rattle.ratdis.crate.contracts.coll_live-WRONGTYPE-value {𝓁}).now,
+                grind only (with_exact_clones, local.1, w.extend_from_slice-then-kind-ne0.ensures.value))
+          | inr ok ↦ (Rattle.ratdis.specs.View.bulk ok.as_slice.result.now, grind only (local.1, ok.bulk.ensures.exact))
+        ]
+      | inr m ↦ (view_missing (Rattle.ratdis.types.view-View.Value) known.args.session.old.three,
+            grind only (local.1, m.absent.ensures.value))
+    ] in
+    (reply.0, reply.1,
+        (λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.1 h),
+         λ h _. absurd (nc.2 h),
+         λ h _ _. absurd (nc.3 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _. absurd (nc.5 h),
+         λ h _ _ _. absurd (nc.4 h)))
+
+pub volatile-execute-returns-then-not-evict-clause-keyed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-not-evict-clause-keyed-goal {𝓁}
+volatile-execute-returns-then-not-evict-clause-keyed _ known =
+    let a = known.args in
+    let b = known.locate_any-loc-then-count-eq3.result.0 in
+    let loc_eq = known.locate_any-loc-then-count-eq3.ensures.unchanged in
+    let adj = known.adjust-then-count-eq3.ensures.value in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut-then-count-eq3.new =
+        λ k0 k1 seed_eq s0.
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket-then-count-eq3.result.old
+                known.element-value.value known.borrow-bucket-then-count-eq3.new
+                (grind only (s0, loc_eq, known.deref_mut-bucket-then-count-eq3.ensures.before, with_elements))
+                known.element-value.is
+                (grind only (known.end-bucket, adj))
+                (grind only (known.end-bucket, adj))
+                (λ p. grind only (p, known.end-bucket, adj))
+                (λ l u. grind only (l, u, known.end-bucket, adj)) in
+            grind only (s_upd, known.end-value, known.deref_mut-bucket-then-count-eq3.ensures.after, with_elements) in
+    (grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, keyed_pres))
+
+pub volatile-execute-returns-then-not-evict-clause-output {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-not-evict-clause-output-goal {𝓁}
+volatile-execute-returns-then-not-evict-clause-output _ known =
+    let name_eq : Rattle.ratdis.specs.Dispatch.name known.args.request.now ≡ [ 115, 101, 116 ] =
+        grind only (known.element-request-args.is, known.short-code.ensures.value, known.if-code-eq7628147.is,
+            get_elem?-eq-get_or known.args.request.now.args record { now = [] } {n = 0} (omega only known.ranges.request-args-length)) in
+    let nc = data_not_ctl known.args.request.now (inr (inl name_eq)) in
+    let local = known.redirect-then-count-eq3.ensures.local known.if-redirect-then-count-eq3.is in
+    ([ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ],
+        grind only (with_exact_clones, local.1, known.extend_from_slice-then-not-evict.ensures.value),
+        (λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.1 h),
+         λ h _. absurd (nc.2 h),
+         λ h _ _. absurd (nc.3 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _. absurd (nc.5 h),
+         λ h _ _ _. absurd (nc.4 h)))
+
+pub volatile-execute-returns-then-count-eq3-clause-keyed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-count-eq3-clause-keyed-goal {𝓁}
+volatile-execute-returns-then-count-eq3-clause-keyed _ known =
+    let a = known.args in
+    let b = known.locate_any-loc-then-count-eq3.result.0 in
+    let loc_eq = known.locate_any-loc-then-count-eq3.ensures.unchanged in
+    let adj = known.adjust-then-count-eq3.ensures.value in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut-then-count-eq3.new =
+        λ k0 k1 seed_eq s0.
+            let row = s0.1 b known.element-value.value
+                (grind only (known.element-value.is, known.deref_mut-bucket-then-count-eq3.ensures.before, loc_eq, with_elements)) in
+            let same_b : sip_bucket known.element-value.value.k0 known.element-value.value.k1 known.element-request-args-2.value.now ≡ b =
+                grind only (known.locate_any-loc-then-count-eq3.ensures.value, seed_eq, row.0, row.1) in
+            let old_p : PlacedFor (Some (known.borrow-adjust-then-count-eq3.new.k0, known.borrow-adjust-then-count-eq3.new.k1))
+                    known.borrow-adjust-then-count-eq3.new.cells b =
+                grind only (row.4, row.0, row.1, adj) in
+            let len_adj : length known.borrow-adjust-then-count-eq3.new.cells ≤ 16 = grind only (row.2, adj) in
+            let uniq_adj : Unique known.borrow-adjust-then-count-eq3.new.cells 0 = grind only (row.3, adj) in
+            let rows_eq = known.rows-then-count-eq3.ensures.value in
+            let p = known.probe-i-then-count-eq3.ensures in
+            let res : ResidentFor (Some (known.borrow-adjust-then-count-eq3.new.k0, known.borrow-adjust-then-count-eq3.new.k1)) b
+                    (record { key = known.element-request-args-2.value.now; value = known.element-request-args-3.value.now; deadline = 18446744073709551615 }) =
+                (grind only (known.if-len-gt512-then-count-eq3.is, known.len-then-count-eq3.ensures.value),
+                 grind only (known.if-len-gt4096.is, known.len-else-len-gt512.ensures.value), inr refl,
+                 (λ _. grind only (same_b, adj)), (λ z. absurd (omega only z))) in
+            let s_upd : KeyedSound k0 k1 (set known.deref_mut-bucket-then-count-eq3.result.old known.locate_any-loc-then-count-eq3.result.0 known.borrow-bucket-then-count-eq3.new) = elim known.if-i-eq16-then-count-eq3.branch [
+                inl ev ↦
+                    let un = ev.evict_slot-v.ensures.unchanged in
+                    let miss = p.miss (grind only (p.hit_index, ev.if-i-eq16-then-count-eq3.is)) in
+                    let full = p.full ev.if-i-eq16-then-count-eq3.is in
+                    let only_at = keyed_only_at_evict ev.borrow-evict_slot.new.cells known.element-request-args-2.value.now a.now ev.evict_slot-v.result
+                        (grind only (len_adj, un))
+                        (grind only (full, rows_eq, un))
+                        (grind only (miss, rows_eq, un)) in
+                    keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket-then-count-eq3.result.old
+                        known.element-value.value known.borrow-bucket-then-count-eq3.new
+                        (grind only (s0, loc_eq, known.deref_mut-bucket-then-count-eq3.ensures.before, with_elements))
+                        known.element-value.is
+                        (grind only (ev.install.ensures.meta.0, un, adj))
+                        (grind only (ev.install.ensures.meta.1, un, adj))
+                        (λ p. ev.install.ensures.placement b (grind only (p, un, adj)) (grind only (res, un)))
+                        (λ l u. (grind only (ev.install.ensures.size, ev.evict_slot-v.ensures.bound, l, adj, un),
+                                 ev.install.ensures.unique 0 (grind only (u, adj, un)) only_at))
+              | inr keep ↦
+                    let only_at = subst (λ es. OnlyAt es known.element-request-args-2.value.now 0 known.probe-i-then-count-eq3.result.0) rows_eq
+                        (p.durable_target (grind only (len_adj, rows_eq)) (grind only (uniq_adj, rows_eq))) in
+                    keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket-then-count-eq3.result.old
+                        known.element-value.value known.borrow-bucket-then-count-eq3.new
+                        (grind only (s0, loc_eq, known.deref_mut-bucket-then-count-eq3.ensures.before, with_elements))
+                        known.element-value.is
+                        (grind only (keep.install-else-i-eq16.ensures.meta.0, adj))
+                        (grind only (keep.install-else-i-eq16.ensures.meta.1, adj))
+                        (λ p. keep.install-else-i-eq16.ensures.placement b (grind only (p, adj)) res)
+                        (λ l u. (grind only (keep.install-else-i-eq16.ensures.size, p.bound, keep.if-i-eq16-then-count-eq3.is, l, adj),
+                                 keep.install-else-i-eq16.ensures.unique 0 (grind only (u, adj)) only_at))
+            ] in
+            grind only (s_upd, known.end-value, known.deref_mut-bucket-then-count-eq3.ensures.after, with_elements) in
+    (grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, keyed_pres))
+
+pub volatile-execute-returns-then-count-eq3-clause-output {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-count-eq3-clause-output-goal {𝓁}
+volatile-execute-returns-then-count-eq3-clause-output _ known =
+    let name_eq : Rattle.ratdis.specs.Dispatch.name known.args.request.now ≡ [ 115, 101, 116 ] =
+        grind only (known.element-request-args.is, known.short-code.ensures.value, known.if-code-eq7628147.is,
+            get_elem?-eq-get_or known.args.request.now.args record { now = [] } {n = 0} (omega only known.ranges.request-args-length)) in
+    let nc = data_not_ctl known.args.request.now (inr (inl name_eq)) in
+    let local = known.redirect-then-count-eq3.ensures.local known.if-redirect-then-count-eq3.is in
+    ([ 43, 79, 75, 13, 10 ],
+        grind only (with_exact_clones, local.1, known.extend_from_slice-then-count-eq3.ensures.value),
+        (λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.1 h),
+         λ h _. absurd (nc.2 h),
+         λ h _ _. absurd (nc.3 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _. absurd (nc.5 h),
+         λ h _ _ _. absurd (nc.4 h)))
+
+pub volatile-execute-returns-then-redirect-3-clause-output {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-redirect-3-clause-output-goal {𝓁}
+volatile-execute-returns-then-redirect-3-clause-output _ known =
+    let app = known.redirect-2.ensures.append known.if-redirect-2.is in
+    let dw : DataWord known.args.request.now = grind only (known.in-Data.is, known.plan.ensures.controls) in
+    let nc = data_not_ctl known.args.request.now dw in
+    (app.0, grind only (app.1, known.end-out),
+        (λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.1 h),
+         λ h _. absurd (nc.2 h),
+         λ h _ _. absurd (nc.3 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _. absurd (nc.5 h),
+         λ h _ _ _. absurd (nc.4 h)))
+
 pub volatile-execute-returns-in-Multi-clause-keyed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     volatile-execute-returns-in-Multi-clause-keyed-goal {𝓁}
 volatile-execute-returns-in-Multi-clause-keyed _ known =
@@ -6170,15 +6396,15 @@ pub volatile-execute-returns-clause-keyed {𝓁} : ⦃the-string-String-read : s
     volatile-execute-returns-clause-keyed-goal {𝓁}
 volatile-execute-returns-clause-keyed _ known =
     let a = known.args in
-    let b = known.locate_any-loc.result.0 in
-    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let b = known.locate_any-loc-2.result.0 in
+    let loc_eq = known.locate_any-loc-2.ensures.unchanged in
     let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
-        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut-2.new =
         λ k0 k1 seed_eq s0.
             let row = s0.1 b known.element-value.value
                 (grind only (known.element-value.is, known.deref_mut.ensures.before, loc_eq, with_elements)) in
             let same_b : sip_bucket known.element-value.value.k0 known.element-value.value.k1 known.in-Data.field-0.key.now ≡ b =
-                grind only (known.locate_any-loc.ensures.value, seed_eq, row.0, row.1) in
+                grind only (known.locate_any-loc-2.ensures.value, seed_eq, row.0, row.1) in
             let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut.result.old
                 known.element-value.value known.borrow-access.new
                 (grind only (s0, loc_eq, known.deref_mut.ensures.before, with_elements))
@@ -6196,7 +6422,7 @@ pub volatile-execute-returns-clause-output {𝓁} : ⦃the-string-String-read : 
     volatile-execute-returns-clause-output-goal {𝓁}
 volatile-execute-returns-clause-output _ known =
     let out = known.access.ensures.output in
-    let local = known.redirect.ensures.local known.if-redirect.is in
+    let local = known.redirect-2.ensures.local known.if-redirect-2.is in
     let dw : DataWord known.args.request.now = grind only (known.in-Data.is, known.plan.ensures.controls) in
     let nc = data_not_ctl known.args.request.now dw in
     (out.0, subst (λ p. known.args.out.new ≡ p ++ out.0) local.1 out.1,

@@ -4,7 +4,7 @@ The [first prototype](https://github.com/mikolalysenko/ratdis/tree/50f455f) esta
 
 ## Compatibility boundary
 
-Keep one database of byte strings. Support PING with optional echo, GET, SET with optional EX or PX, single-key DEL, ordered pipelines and static CLUSTER SLOTS / MOVED routing. Exercise ordinary client connection handshakes. Preserve the published limits and explicit capacity errors. Keep a trusted network boundary and default to loopback. The deployment must be able to bypass a failed cache.
+Keep one database of byte strings (plus volatile-only Hash, List, Set, and integer-scored ZSet collections; 72 commands in `COMMAND`). Support string/TTL commands, bounded single-slot multi-key commands (`MGET`, `MSET`, `MSETNX`, `DEL`, `UNLINK`, `EXISTS`, `TOUCH`), ordered pipelines, `DBSIZE`/`TIME`/`ROLE`/`RESET`/`INFO` stats, and static `CLUSTER SLOTS` / `MYID` / `NODES` / `SHARDS` / `MOVED` routing. Exercise ordinary client connection handshakes. Preserve the published limits and explicit capacity errors (volatile mode supports SipHash-2-4 and opt-in `--evict`). Keep client connections behind a trusted network boundary and default to loopback; voter RPCs support optional `--auth-file` BLAKE2s-256 authentication. TLS, client ACL/AUTH, Streams, Pub/Sub, Lua, transactions, live resharding, and durable/replicated collections remain out of scope for v1.
 
 <!-- REVIEW(claude): Status at 9153360. Items 1, 3 and 4 under "Work and evidence" have evidence (source
 rebuild matching the compiler digest, client matrix and fault histories in CI, the proof ledger and

@@ -2,7 +2,7 @@
 // opt-in per-bucket clock eviction. Durable/replicated/voter modes never call
 // this module and keep their exact FNV-1a and single-record WAL semantics.
 #![dialect(Rattle)]
-use crate::cache::{Cache, MAX_VALUE, WAYS};
+use crate::cache::{Cache, MAX_KEY, MAX_VALUE, WAYS};
 use crate::client::Session;
 use crate::cluster::Topology;
 use crate::coll_live;
@@ -660,6 +660,51 @@ pub fn execute(cache: &mut Cache, topology: &Topology, journal: &Option<crate::j
         × specs.Control request.now topology.now reply
     }
 {
+    let code = command::short(request.args[0]);
+    if code == 0x746567 && request.count == 2 {
+        let key = request.args[1];
+        if key.len() > MAX_KEY { out.extend_from_slice(command::SIZE); return; }
+        if topology.redirect(key, out) { return; }
+        let loc = cache.locate_any(key);
+        let bucket = &mut cache.keyed[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if hit {
+            if bucket.kind(i) != 0 {
+                out.extend_from_slice(coll_live::WRONGTYPE);
+            } else {
+                crate::resp::bulk(out, bucket.rows()[i].value.as_slice());
+            }
+        } else {
+            view::absent(view::View::Value, session.three, out);
+        }
+        return;
+    }
+    if code == 0x746573 && request.count == 3 {
+        let key = request.args[1];
+        let val = request.args[2];
+        if key.len() > MAX_KEY || val.len() > MAX_VALUE { out.extend_from_slice(command::SIZE); return; }
+        if topology.redirect(key, out) { return; }
+        let loc = cache.locate_any(key);
+        let evict = cache.evict;
+        let bucket = &mut cache.keyed[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if i == WAYS && !evict {
+            out.extend_from_slice(b"-OOM bucket full\r\n");
+            return;
+        }
+        out.extend_from_slice(b"+OK\r\n");
+        if i == WAYS {
+            let v = bucket.evict_slot();
+            bucket.install(v, key, val, u64::MAX, loc.1, false);
+        } else {
+            bucket.install(i, key, val, u64::MAX, loc.1, hit);
+        }
+        return;
+    }
     let action = match command::plan(request, now) {
         Plan::Reply(bytes) => { out.extend_from_slice(bytes); return; }
         Plan::Control => {

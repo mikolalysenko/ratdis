@@ -265,7 +265,7 @@ pub(crate) enum Plan<'a> {
 // The case bit is ignored only when comparing to known ASCII letters.
 #[inline(always)]
 #[total]
-fn short(name: &[u8]) -> u32
+pub(crate) fn short(name: &[u8]) -> u32
     ensures { specs.Codes name.now result }
 {
     if name.len() != 3 { return 0; }
@@ -710,6 +710,90 @@ fn multi_plan<'a>(request: &Frame<'a>) -> Option<Plan<'a>>
 
 ghost { from native.List use get_or };
 
+// Keep non-GET/SET/DEL planning out of the inlined hot-path body.
+#[total]
+fn plan_other<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
+    requires time { now ≤ 9223372036854775807 }
+    requires count { 1 ≤ request.now.count }
+    requires not_short {
+        (specs.name request.now ≢ [ 103, 101, 116 ])
+        × (specs.name request.now ≢ [ 115, 101, 116 ])
+        × (specs.name request.now ≢ [ 100, 101, 108 ])
+    }
+    ensures space {
+        elim result [
+            types.command-Plan.Data q ↦ specs.action_cost q ≤ specs.cost request.now
+          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
+          | types.command-Plan.Multi _ ↦ ⊤
+        ]
+    }
+    ensures controls {
+        elim result [
+            types.command-Plan.Data _ ↦ specs.DataWord request.now
+          | types.command-Plan.Reply _ ↦ specs.DataWord request.now
+          | types.command-Plan.Multi _ ↦ specs.DataWord request.now × specs.MultiFrame request.now
+          | types.command-Plan.Control ↦ ⊤
+        ]
+    }
+    ensures sound {
+        elim result [
+            types.command-Plan.Data q ↦ specs.Command request.now now q × specs.Suitable q now × specs.WellFormed q
+          | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
+          | types.command-Plan.Multi mk ↦
+                elim mk [
+                    types.command-MultiKind.Mget ↦ (2 ≤ request.now.count) × (request.now.count ≤ 7)
+                  | types.command-MultiKind.Exists ↦ (3 ≤ request.now.count) × (request.now.count ≤ 7)
+                  | types.command-MultiKind.Del ↦ (3 ≤ request.now.count) × (request.now.count ≤ 7)
+                        × (specs.del_multi_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 ≤ k → k < request.now.count →
+                            length (get_or request.now.args k record { now = [] }).now ≤ 512)
+                  | types.command-MultiKind.Mset ↦
+                        ((request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7))
+                        × (specs.mset_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 + 2 * k < request.now.count →
+                            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+                            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096))
+                        × (specs.mset_cost request.now ≤ 12072)
+                  | types.command-MultiKind.MsetNx ↦
+                        ((request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7))
+                        × (specs.mset_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 + 2 * k < request.now.count →
+                            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+                            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096))
+                        × (specs.mset_cost request.now ≤ 12072)
+                ]
+        ]
+    }
+    ensures complete {
+        (q : types.kv-Action) → specs.Command request.now now q → result ≡ types.command-Plan.Data q
+    }
+{
+    let args = &request.args;
+    let count = request.count;
+    let name = args[0];
+    if let Some((view, delete, wrong)) = extra(name) {
+        if count >= 3 && count <= 7 {
+            let is_exists = matches!(view, View::Count) && !delete;
+            let is_unlink = matches!(view, View::Count) && delete;
+            if is_exists || is_unlink {
+                if !keys_fit(args, count) { return Plan::Reply(SIZE); }
+                return Plan::Multi(if is_unlink { MultiKind::Del } else { MultiKind::Exists });
+            }
+        }
+        if count != 2 { return Plan::Reply(wrong); }
+        if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }
+        return Plan::Data(Action {
+            key: args[1], value: b"", deadline: 0, delete, view, flags: setopt::plain(), kind: Kind::Plain,
+        });
+    }
+    if let Some(p) = multi_plan(request) { return p; }
+    match string_cmd(request, now) {
+        Some(p) => p,
+        None => Plan::Control,
+    }
+}
+
+#[inline(always)]
 #[total]
 pub(crate) fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     requires time { now ≤ 9223372036854775807 }
@@ -770,26 +854,7 @@ pub(crate) fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     let set = code == 0x746573;
     let del = code == 0x6c6564;
     if !get && !set && !del {
-        if let Some((view, delete, wrong)) = extra(name) {
-            if count >= 3 && count <= 7 {
-                let is_exists = matches!(view, View::Count) && !delete;
-                let is_unlink = matches!(view, View::Count) && delete;
-                if is_exists || is_unlink {
-                    if !keys_fit(args, count) { return Plan::Reply(SIZE); }
-                    return Plan::Multi(if is_unlink { MultiKind::Del } else { MultiKind::Exists });
-                }
-            }
-            if count != 2 { return Plan::Reply(wrong); }
-            if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }
-            return Plan::Data(Action {
-                key: args[1], value: b"", deadline: 0, delete, view, flags: setopt::plain(), kind: Kind::Plain,
-            });
-        }
-        if let Some(p) = multi_plan(request) { return p; }
-        return match string_cmd(request, now) {
-            Some(p) => p,
-            None => Plan::Control,
-        };
+        return plan_other(request, now);
     }
     if del && count >= 3 && count <= 7 {
         if !keys_fit(args, count) { return Plan::Reply(SIZE); }

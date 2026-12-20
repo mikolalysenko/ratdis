@@ -451,7 +451,7 @@ BUGS = [
     ("view-time", "deadline - now", "deadline"),
     ("command-extra", "View::Value, true,", "View::Value, false,"),
     ("command-extra", 'word(name, b"TTL")', 'word(name, b"TTX")'),
-    ("command-plan", "if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }", "if args[1].len() >= MAX_KEY { return Plan::Reply(SIZE); }"),
+    ("command-plan_other", "if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }", "if args[1].len() >= MAX_KEY { return Plan::Reply(SIZE); }"),
     ("command-plan", "delete: del || past_set,", "delete: !del,"),
     ("setopt-step", 'keyword(item, b"EX")', 'keyword(item, b"PX")'),
     ("setopt-step", "if state.flags.xx { return None; }", ""),

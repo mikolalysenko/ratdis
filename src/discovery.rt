@@ -48,9 +48,10 @@ impl Stats {
         }
         let cmd = f.args[0];
         if lead == b'$' || lead == b'_' {
-            if word(cmd, b"GET") || word(cmd, b"GETDEL") {
+            if crate::command::short(cmd) == 0x746567 || word(cmd, b"GETDEL") {
                 if (lead == b'_' && reply.len() == 3)
-                    || (reply.len() == 5 && crate::policy::same(reply, b"$-1\r\n"))
+                    || (reply.len() == 5 && reply[1] == b'-' && reply[2] == b'1'
+                        && reply[3] == b'\r' && reply[4] == b'\n')
                 {
                     self.keyspace_misses = self.keyspace_misses.saturating_add(1);
                 } else {
@@ -59,7 +60,7 @@ impl Stats {
             }
         } else if lead == b':' {
             if word(cmd, b"EXISTS") {
-                if reply.len() == 4 && crate::policy::same(reply, b":0\r\n") {
+                if reply.len() == 4 && reply[1] == b'0' && reply[2] == b'\r' && reply[3] == b'\n' {
                     self.keyspace_misses = self.keyspace_misses.saturating_add(1);
                 } else {
                     self.keyspace_hits = self.keyspace_hits.saturating_add(1);
@@ -67,14 +68,18 @@ impl Stats {
             } else if word(cmd, b"TTL") || word(cmd, b"PTTL")
                 || word(cmd, b"EXPIRETIME") || word(cmd, b"PEXPIRETIME")
             {
-                if reply.len() == 5 && crate::policy::same(reply, b":-2\r\n") {
+                if reply.len() == 5 && reply[1] == b'-' && reply[2] == b'2'
+                    && reply[3] == b'\r' && reply[4] == b'\n'
+                {
                     self.keyspace_misses = self.keyspace_misses.saturating_add(1);
                 } else {
                     self.keyspace_hits = self.keyspace_hits.saturating_add(1);
                 }
             }
         } else if lead == b'+' && reply.len() >= 6 && word(cmd, b"TYPE") {
-            if reply.len() == 7 && crate::policy::same(reply, b"+none\r\n") {
+            if reply.len() == 7 && reply[1] == b'n' && reply[2] == b'o'
+                && reply[3] == b'n' && reply[4] == b'e' && reply[5] == b'\r' && reply[6] == b'\n'
+            {
                 self.keyspace_misses = self.keyspace_misses.saturating_add(1);
             } else {
                 self.keyspace_hits = self.keyspace_hits.saturating_add(1);

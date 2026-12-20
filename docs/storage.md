@@ -1,6 +1,6 @@
 # Storage and crash recovery
 
-Use a private 0700 directory on a local filesystem that supports user extended attributes, advisory locks, atomic rename, crash-atomic xattr updates and durable file and directory sync. Keep its ancestors stable and reserve enough space for two generations per process. The maximum logical journal length is 1 GiB. A voter adds a 60-byte header. Network and userspace mounts with known incompatible filesystem types are refused. The type check alone cannot establish persistence. A memory-backed mount is useful only for testing.
+Use a private 0700 directory on a local filesystem that supports user extended attributes, advisory locks, atomic rename, crash-atomic xattr updates and durable file and directory sync. `Directory::lock` traverses every path component with `O_PATH | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC` (and `O_RDONLY` on the leaf), and all directory file operations (`newfstatat`, `openat` with `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC`, `unlinkat`, `renameat2`) are anchored to `dirfd` with proved `EINTR` and short-transfer retry loops (`MAX_EINTR = 64`). Keep ancestors free of symlinks and reserve enough space for two generations per process. The maximum logical journal length is 1 GiB. A voter adds a 60-byte header. Known network/distributed filesystem types (`NFS`, `CIFS`, `FUSE`, `SMB2`, `9P`, `AFS`, `OCFS2`, `GPFS`, `LUSTRE`, `CODA`, `NCPFS`) are refused. The type check alone cannot establish persistence. A memory-backed mount is useful only for testing.
 
 ## Creating a standalone journal
 

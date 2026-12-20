@@ -105,6 +105,7 @@ fn load_tail(bytes: &[u8], start: usize) -> u64
     b
 }
 
+#[inline(always)]
 #[total]
 pub fn siphash24(k0: u64, k1: u64, msg: &[u8]) -> u64
     ensures { result ≡ specs.siphash24 k0 k1 msg.now }
