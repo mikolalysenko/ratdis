@@ -532,18 +532,6 @@ pub command-string_cmd-returns-then-is_pxat-clause-complete {𝓁} :
 command-string_cmd-returns-then-is_pxat-clause-complete known q _ valid =
     grind (default_tactic, valid, getex_complete_aux)
 
-pub command-impl-Store-execute-returns-clause-output {𝓁} :
-    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
-    command-impl-Store-execute-returns-clause-output-goal {𝓁}
-command-impl-Store-execute-returns-clause-output _ known =
-    let b = Rattle.ratdis.specs.Hash.bucket known.in-Data.field-0.key.now in
-    let es = get_or known.args.self.old.cache.buckets b [] in
-    let chosen = effective known.in-Data.field-0 es known.apply.result.0 known.apply.result.1 in
-    let reply = Rattle.ratdis.specs.Store.Answer es b known.apply.result.0 known.apply.result.1
-        chosen known.args.now known.args.self.old.journal known.args.session.old.three in
-    (reply, grind only (known.apply.ensures.effect.3, known.redirect.ensures.local, known.if-redirect.is),
-        grind only (known.plan.ensures.controls, known.in-Data.is))
-
 pub command-short-returns {𝓁} : command-short-returns-goal {𝓁}
 command-short-returns known =
     let a = known.element-name in
@@ -2299,8 +2287,10 @@ data_not_ctl f d = elim d [
         inl h ↦ grind only h.0 | inr e ↦ elim e [
         inl h ↦ grind only h.0 | inr e ↦ elim e [
         inl h ↦ grind only h.0 | inr e ↦ elim e [
-        inl h ↦ grind only h.0 | inr h ↦ grind only h.0 ] ] ] ] ] ] ] ]
-  | inr sw ↦ elim sw [
+        inl h ↦ grind only h.0 | inr e ↦ elim e [
+        inl h ↦ grind only h.0 | inr h ↦ grind only h.0 ] ] ] ] ] ] ] ] ]
+  | inr d ↦ elim d [
+    inl sw ↦ elim sw [
         inl h ↦ grind only h | inr s ↦ elim s [
         inl h ↦ grind only h | inr s ↦ elim s [
         inl h ↦ grind only h | inr s ↦ elim s [
@@ -2314,7 +2304,17 @@ data_not_ctl f d = elim d [
         inl h ↦ grind only h | inr s ↦ elim s [
         inl h ↦ grind only h | inr s ↦ elim s [
         inl h ↦ grind only h | inr s ↦ elim s [
-        inl h ↦ grind only h | inr h ↦ grind only h ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr s ↦ elim s [
+        inl h ↦ grind only h | inr h ↦ grind only h ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ] ]
+  | inr mw ↦ elim mw [
+        inl h ↦ grind only h | inr m ↦ elim m [
+        inl h ↦ grind only h | inr m ↦ elim m [
+        inl h ↦ grind only h | inr m ↦ elim m [
+        inl h ↦ grind only h | inr m ↦ elim m [
+        inl h ↦ grind only h | inr m ↦ elim m [
+        inl h ↦ grind only h | inr h ↦ grind only h ] ] ] ] ] ] ] ] ] ] ]
 
 pub command-impl-Store-execute-returns-clause-output {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     command-impl-Store-execute-returns-clause-output-goal {𝓁}
@@ -2390,12 +2390,32 @@ net-consume-loop-pos-preserved _ known =
         ] in
     let start_eq : known.match-journal.start ≡ charge args.store.old.journal args.now =
         grind only known.match-journal.branch in
-    let cur_eq : known.match-journal-in-Ok.cur ≡ charge cur.store.journal args.now =
-        grind only known.match-journal-in-Ok.branch in
+    let budget_ok : charge known.borrow-execute-in-Ok.new.journal args.now ≤ charge args.store.old.journal args.now + 12072 =
+        elim known.after-match-journal.branch [
+            inl s ↦
+                let cur_eq : s.charge.result ≡ charge cur.store.journal args.now =
+                    grind only (s.in-Some-journal.is, s.charge.ensures.value) in
+                omega only (s.if-saturating_sub-sub.is, s.saturating_sub.ensures.value,
+                    start_eq, cur_eq, s.cost-need.ensures.exact,
+                    s.cost-need.ensures.bound, step.budget)
+          | inr n ↦
+                let none_eq : cur.store.journal ≡ None = grind only n.in-None-journal.is in
+                let new_none : known.borrow-execute-in-Ok.new.journal ≡ None =
+                    elim step.safe [
+                        inl same ↦ grind only (same, none_eq)
+                      | inr rest ↦ elim rest [
+                            inl cmd ↦ elim (step.effect cmd.0 cmd.1) [
+                                inl moved ↦ grind only (moved.0, none_eq)
+                              | inr local ↦ grind only (local.3.1, none_eq)
+                            ]
+                          | inr multi ↦ grind only (multi.1.1, none_eq)
+                        ]
+                    ] in
+                grind only new_none
+        ] in
     (step.shape, step.valid cur.invariant.1, grind only (step.topology, cur.invariant.2),
         omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
-        omega only (known.if-saturating_sub-sub.is, known.saturating_sub.ensures.value,
-            start_eq, cur_eq, known.cost-need.ensures.exact, known.cost-need.ensures.bound, step.budget),
+        budget_ok,
         nonempty, grind only (trace, known.pos.is))
 
 pub net-consume-returns-then-sub-lt8192-clause-stopped {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
