@@ -158,7 +158,7 @@ BUGS = [
     ("resume-forward-io", "full(file, old.bytes, bytes)", "full(socket, old.bytes, bytes)"),
     ("resume-compare-io", "while at < total", "while at + 1 < total"),
     ("resume-page-io", "crate::policy::same(left, right)", "crate::policy::same(left, left)",
-     "grind only (first.1, second.1, known.same.ensures.yes, ok)"),
+     "grind only (other, known.if-not-full-2.is, right, known.same.ensures.yes (grind only ok))"),
     ("quorum-impl-Link-lost", "self.confirmed = previous;", "self.confirmed = rpc::empty();"),
     ("journal-replacement", "if current.deadline > floor", "if false"),
     ("journal-replacement", "if hit { return None; }", "if false { return None; }"),
@@ -744,7 +744,7 @@ def challenge(run, source, scratch, *, focused=False):
         print("rejected cross-key reuse ahead of the durable floor", flush=True)
         for name, old, replacement, proof, reason in (
             ("Bindings", "(cond (permitted q old) (Some e) old)", "(Some e)",
-             "selection q es b i now false valid placed choice =", "unconditional write in the register model"),
+             "inl st ↦ grind only st", "unconditional write in the register model"),
             ("KeyHistory", "ltb now e.deadline", "ltb 0 e.deadline",
              "(was.0, grind only valid, was.2, was.3, was.4)", "resurrection of an expired register"),
         ):
