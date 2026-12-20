@@ -218,22 +218,27 @@ pub issued : (f : resp-Frame) (now : ℕ) (a b : command-Store) (first last : cl
     (prefix output : List ℕ) → Effect f now a b first last prefix output → Recorded a b
 issued f now a b first last prefix output effect =
     let same = unchanged a in
-    elim effect.2 [
-        inl unchanged ↦ grind only (unchanged, same)
-      | inr rest ↦ elim rest [
-            inl cmd ↦ elim (effect.1 cmd.0 cmd.1) [
-                inl moved ↦ grind only (moved.0, same)
-              | inr local ↦
-                  let done = local.3 in
-                  let address = bucket cmd.0.key.now in
-                  let chosen = effective cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
-                  let same_key = effective_key cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
-                  (effect.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal address local.1 chosen now
-                      local.2 done.5 done.6 done.7 done.0 done.1 done.2
-                      (ap bucket (sym same_key))
-                      (subst (λ k. Local a.topology k) (sym same_key) local.0) effect.6)
+    elim effect [
+        inl auth ↦ grind only (auth.0, same)
+      | inr unlocked ↦
+        let body = unlocked.1 in
+        elim body.2 [
+            inl unchanged ↦ grind only (unchanged, same)
+          | inr rest ↦ elim rest [
+                inl cmd ↦ elim (body.1 cmd.0 cmd.1) [
+                    inl moved ↦ grind only (moved.0, same)
+                  | inr local ↦
+                      let done = local.3 in
+                      let address = bucket cmd.0.key.now in
+                      let chosen = effective cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
+                      let same_key = effective_key cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
+                      (body.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal address local.1 chosen now
+                          local.2 done.5 done.6 done.7 done.0 done.1 done.2
+                          (ap bucket (sym same_key))
+                          (subst (λ k. Local a.topology k) (sym same_key) local.0) body.6)
+                ]
+              | inr multi ↦ multi.1
             ]
-          | inr multi ↦ multi.1
         ]
     ]
 

@@ -23,6 +23,10 @@ pub const FRAME: usize = rpc::HEADER + TAG;
 
 const NOFOLLOW: i32 = 0o400000;
 const NONBLOCK: i32 = 0o4000;
+const NOCTTY: i32 = 0o400;
+const CLOEXEC: i32 = 0o2000000;
+pub const MIN_PASS: usize = 16;
+pub const MAX_PASS: usize = 512;
 
 pub const DIR_C2S: u8 = 1;
 pub const DIR_S2C: u8 = 2;
@@ -164,6 +168,14 @@ impl Hasher {
         Self { h, buf, buflen: 64, t: 0 }
     }
 
+    // Unkeyed BLAKE2s-256 parameter block: digest_len=32, key_len=0, fanout=1, depth=1.
+    #[total]
+    pub fn new_unkeyed() -> Self {
+        let mut h = IV;
+        h[0] ^= 0x01010020;
+        Self { h, buf: [0u8; 64], buflen: 0, t: 0 }
+    }
+
     #[total]
     pub fn update(&mut self, data: &[u8]) {
         if self.buflen > 64 || data.is_empty() { return; }
@@ -208,6 +220,22 @@ pub fn mac(key: &[u8; KEY], data: &[u8]) -> [u8; TAG] {
     let mut h = Hasher::new_keyed(key);
     h.update(data);
     h.finalize()
+}
+
+#[total]
+pub fn blake2s(data: &[u8]) -> [u8; TAG] {
+    let mut h = Hasher::new_unkeyed();
+    h.update(data);
+    h.finalize()
+}
+
+#[total]
+fn scrub(bytes: &mut [u8]) {
+    let mut i = 0usize;
+    while i < bytes.len() {
+        bytes[i] = 0;
+        i += 1;
+    }
 }
 
 // Constant-time comparison across all 32 bytes (no early return).
@@ -324,6 +352,66 @@ pub fn load(path: &str) -> io::Result<[u8; KEY]> {
             "auth file must contain exactly 32 raw bytes"));
     }
     Ok(key)
+}
+
+// Strict client password loader: regular single-link 0600 (mode & 0o7077 == 0)
+// file owned by geteuid(), no symlink/FIFO/controlling-tty, fd closed on exec,
+// 16..=512 printable ASCII bytes (33..=126) after trimming at most one trailing
+// LF or CRLF. Returns only the BLAKE2s-256 digest and scrubs raw password bytes.
+#[unconfined]
+pub fn load_password(path: &str) -> io::Result<[u8; KEY]> {
+    let mut file = OpenOptions::new().read(true)
+        .custom_flags(NOFOLLOW | NONBLOCK | NOCTTY | CLOEXEC).open(path)?;
+    let meta = file.metadata()?;
+    if !crate::storage::regular(&meta) {
+        return Err(io::Error::new(ErrorKind::PermissionDenied,
+            "requirepass file must be a private single-link regular file owned by this user"));
+    }
+    if meta.len() < MIN_PASS as u64 || meta.len() > (MAX_PASS + 2) as u64 {
+        return Err(io::Error::new(ErrorKind::InvalidData,
+            "requirepass file must contain 16 to 512 printable ASCII bytes"));
+    }
+    let mut buf = [0u8; MAX_PASS + 3];
+    let mut used = 0usize;
+    loop {
+        if used == buf.len() {
+            scrub(&mut buf);
+            return Err(io::Error::new(ErrorKind::InvalidData,
+                "requirepass file must contain 16 to 512 printable ASCII bytes"));
+        }
+        match file.read(&mut buf[used..]) {
+            Ok(0) => break,
+            Ok(n) => used += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                scrub(&mut buf);
+                return Err(e);
+            }
+        }
+    }
+    if used >= 2 && buf[used - 2] == b'\r' && buf[used - 1] == b'\n' {
+        used -= 2;
+    } else if used >= 1 && buf[used - 1] == b'\n' {
+        used -= 1;
+    }
+    if used < MIN_PASS || used > MAX_PASS {
+        scrub(&mut buf);
+        return Err(io::Error::new(ErrorKind::InvalidData,
+            "requirepass file must contain 16 to 512 printable ASCII bytes"));
+    }
+    let mut i = 0usize;
+    while i < used {
+        let b = buf[i];
+        if b < 33 || b > 126 {
+            scrub(&mut buf);
+            return Err(io::Error::new(ErrorKind::InvalidData,
+                "requirepass file must contain 16 to 512 printable ASCII bytes"));
+        }
+        i += 1;
+    }
+    let digest = blake2s(&buf[..used]);
+    scrub(&mut buf);
+    Ok(digest)
 }
 
 #[never_panics]

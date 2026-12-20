@@ -61,13 +61,13 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(stream: TcpStream, fd: u32, active: u64, id: u64) -> Self
-        ensures fresh { specs.Fresh result fd active id }
+    fn new(stream: TcpStream, fd: u32, active: u64, id: u64, auth_required: bool) -> Self
+        ensures fresh { specs.Fresh result fd active id auth_required }
     {
         Self {
             stream,
             fd,
-            session: Session::new(id),
+            session: Session::new_with_auth(id, auth_required),
             input: vec![0; INPUT],
             used: 0,
             // Enough for any one- or two-digit bulk reply including framing.
@@ -157,7 +157,7 @@ impl Peer {
 
     #[never_panics]
     #[unconfined]
-    fn prepare(&mut self, store: &mut Store, now: u64, stats: &mut Stats) -> u8
+    fn prepare(&mut self, store: &mut Store, now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>) -> u8
         requires { now ≤ 9223372036854775807 }
         requires space { specs.charge store.old.journal now ≤ 772636 }
         requires shape { length store.old.cache.buckets ≡ 4096 }
@@ -195,12 +195,12 @@ impl Peer {
             if n <= 0 || n as usize > INPUT - self.used { return CLOSE; }
             self.used += n as usize;
         }
-        self.process(store, now, stats)
+        self.process(store, now, stats, pass_hash)
     }
 
     // A batch runs without interleaving and shares a logical clock sample.
     #[total]
-    fn process(&mut self, store: &mut Store, now: u64, stats: &mut Stats) -> u8
+    fn process(&mut self, store: &mut Store, now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>) -> u8
         requires time { now ≤ 9223372036854775807 }
         requires space { specs.charge store.old.journal now ≤ 772636 }
         requires shape { length store.old.cache.buckets ≡ 4096 }
@@ -226,7 +226,7 @@ impl Peer {
               ⊎ (result ≡ 2 × 0 < length (specs.queue self.new.output store.new.topology.slots self.new.shared)))
         }
     {
-        let (pos, close, shared, more) = consume(store, &mut self.session, &self.input[..self.used], now, stats, &mut self.output);
+        let (pos, close, shared, more) = consume(store, &mut self.session, &self.input[..self.used], now, stats, pass_hash, &mut self.output);
         if pos != 0 { self.active = now; }
         self.shared = shared;
         self.more = more;
@@ -262,7 +262,7 @@ fn deferred(t: &Topology, f: &Frame<'_>, used: usize, remaining: usize) -> bool
 }
 
 #[total]
-fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, stats: &mut Stats, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
+fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
     requires time { now ≤ 9223372036854775807 }
     requires space { specs.charge store.old.journal now ≤ 772636 }
     requires open { session.old.close ≡ false }
@@ -304,20 +304,22 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, sta
     while pos < bytes.len() && out.len() < OUTPUT && !session.close {
         match resp::parse(&bytes[pos..], &mut request) {
             Ok(()) => {
-                // Share a full group, a lone map or a large final map.
-                // Only a full group can leave a suffix for EPOLLOUT.
-                if deferred(&store.topology, &request, out.len(), bytes.len() - pos) {
-                    stats.total_commands_processed = stats.total_commands_processed.saturating_add(1);
-                    return (pos + request.used, false, true, false);
-                }
-                if let Some(j) = &store.journal {
-                    let need = crate::command::cost(&request);
-                    if j.charge(now).saturating_sub(start) > 12072 - need {
-                        return (pos, false, false, true);
-                    }
-                }
                 let mark = out.len();
-                store.execute(&request, session, now, stats, out);
+                if !crate::client::auth_dispatch(session, &request, store.topology.count != 1, pass_hash, out) {
+                    // Share a full group, a lone map or a large final map.
+                    // Only a full group can leave a suffix for EPOLLOUT.
+                    if deferred(&store.topology, &request, out.len(), bytes.len() - pos) {
+                        stats.total_commands_processed = stats.total_commands_processed.saturating_add(1);
+                        return (pos + request.used, false, true, false);
+                    }
+                    if let Some(j) = &store.journal {
+                        let need = crate::command::cost(&request);
+                        if j.charge(now).saturating_sub(start) > 12072 - need {
+                            return (pos, false, false, true);
+                        }
+                    }
+                    store.execute(&request, session, now, stats, out);
+                }
                 if mark <= out.len() {
                     stats.record(&request, &out[mark..]);
                 }
@@ -487,7 +489,7 @@ fn flush(journal: &mut Option<crate::journal::Journal>, peers: &[Option<Peer>], 
 
 #[never_panics]
 #[unconfined]
-fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64, stats: &mut Stats) -> u8
+fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>) -> u8
     requires time { now ≤ 9223372036854775807 }
     requires space { specs.charge store.old.journal now ≤ 772636 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -502,7 +504,7 @@ fn visit(peers: &mut [Option<Peer>], token: usize, store: &mut Store, now: u64, 
 {
     if token >= peers.len() { return CLOSE; }
     let Some(peer) = &mut peers[token] else { return CLOSE; };
-    peer.prepare(store, now, stats)
+    peer.prepare(store, now, stats, pass_hash)
 }
 
 // The collection condition is checked after the last client in a pass.
@@ -555,7 +557,7 @@ fn coalesce(journal: &Option<crate::journal::Journal>) -> bool
 #[never_panics]
 #[unconfined]
 fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8; EVENTS],
-    store: &mut Store, peers: &mut [Option<Peer>], now: u64, stats: &mut Stats) -> usize
+    store: &mut Store, peers: &mut [Option<Peer>], now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>) -> usize
     requires bound { n ≤ 64 }
     requires time { now ≤ 9223372036854775807 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -579,7 +581,7 @@ fn gather(ep: u32, events: &mut [usize; EVENTS], mut n: usize, actions: &mut [u8
     let mut passes = 0usize;
     while j < n {
         let token = events[j];
-        actions[j] = visit(peers, token, store, now, stats);
+        actions[j] = visit(peers, token, store, now, stats, pass_hash);
         j += 1;
         let scan = j == n && n < EVENTS && passes < 3 &&
             coalesce(&store.journal);
@@ -632,7 +634,7 @@ fn settle(events: &[usize; EVENTS], n: usize, actions: &mut [u8; EVENTS], peers:
 #[unconfined]
 fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVENTS],
     store: &mut Store, peers: &mut [Option<Peer>], now: u64, stats: &mut Stats,
-    positions: &mut [u8; EVENTS], results: &mut [isize; EVENTS]) -> (usize, bool)
+    pass_hash: &Option<[u8; 32]>, positions: &mut [u8; EVENTS], results: &mut [isize; EVENTS]) -> (usize, bool)
     requires bound { n ≤ 64 }
     requires time { now ≤ 9223372036854775807 }
     requires table { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -652,7 +654,7 @@ fn turn(ep: u32, events: &mut [usize; EVENTS], n: usize, actions: &mut [u8; EVEN
             events.new result.0 actions.new store.new peers.new positions.new results.new io.new result.1
     }
 {
-    let size = gather(ep, events, n, actions, store, peers, now, stats);
+    let size = gather(ep, events, n, actions, store, peers, now, stats, pass_hash);
     let ok = flush(&mut store.journal, peers, &store.topology.slots, events, actions, size, positions, results);
     if !ok { return (size, false); }
     settle(events, size, actions, peers, now, positions, results, &store.journal, &store.topology);
@@ -680,8 +682,8 @@ fn pool(cap: usize) -> (Vec<Option<Peer>>, Vec<usize>)
 // Drop an excess stream without allocating a session or consuming an ID.
 #[unconfined]
 fn activate(stream: TcpStream, ep: u32, peers: &mut [Option<Peer>], free: &mut Vec<usize>,
-    now: u64, next_id: &mut u64) -> bool
-    ensures change { specs.Admission now next_id.old next_id.new peers.old free.old peers.new free.new }
+    now: u64, next_id: &mut u64, auth_required: bool) -> bool
+    ensures change { specs.Admission now next_id.old next_id.new auth_required peers.old free.old peers.new free.new }
 {
     let Some(i) = free.pop() else { return true; };
     if i >= peers.len() || peers[i].is_some() || *next_id >= i64::MAX as u64 {
@@ -691,7 +693,7 @@ fn activate(stream: TcpStream, ep: u32, peers: &mut [Option<Peer>], free: &mut V
     let fd = stream.as_raw_fd();
     if stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok()
         && interest(ep, fd, i, READ, true) {
-        peers[i] = Some(Peer::new(stream, fd as u32, now, *next_id));
+        peers[i] = Some(Peer::new(stream, fd as u32, now, *next_id, auth_required));
         *next_id += 1;
     } else {
         free.push(i);
@@ -704,7 +706,7 @@ fn activate(stream: TcpStream, ep: u32, peers: &mut [Option<Peer>], free: &mut V
 // is exhausted, leaving established sessions, signals and heartbeats live.
 #[unconfined]
 fn admit(listener: &TcpListener, ep: u32, peers: &mut [Option<Peer>], free: &mut Vec<usize>,
-    now: u64, next_id: &mut u64) -> io::Result<bool>
+    now: u64, next_id: &mut u64, auth_required: bool) -> io::Result<bool>
     requires slots { specs.Inventory peers.old free.old }
     ensures slots { specs.Inventory peers.new free.new }
 {
@@ -724,7 +726,7 @@ fn admit(listener: &TcpListener, ep: u32, peers: &mut [Option<Peer>], free: &mut
                 return Err(e);
             }
             Ok((stream, _)) => {
-                if !activate(stream, ep, peers, free, now, next_id) {
+                if !activate(stream, ep, peers, free, now, next_id, auth_required) {
                     return Err(ErrorKind::Other.into());
                 }
             }
@@ -775,7 +777,7 @@ fn rearm(ep: u32, peers: &mut [Option<Peer>], free: &mut Vec<usize>, token: usiz
 }
 
 #[unconfined]
-pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, clients: usize) -> io::Result<()>
+pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, clients: usize, pass_hash: &Option<[u8; 32]>) -> io::Result<()>
     requires configured { specs.Configured store.old.topology }
     requires boundary { specs.Settled store.old.journal }
     requires valid { (length store.old.cache.buckets ≡ 4096) × specs.Sound store.old.cache.buckets }
@@ -833,7 +835,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
         for j in 0..n {
             let token = events[j];
             if token == CLIENTS {
-                if !admit(&listener, ep, &mut peers, &mut free, now, &mut next_id)? {
+                if !admit(&listener, ep, &mut peers, &mut free, now, &mut next_id, pass_hash.is_some())? {
                     retry = Some(now);
                 }
             }
@@ -845,7 +847,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
         stats.connected_clients = peers.len().saturating_sub(free.len()) as u64;
         let mut results = [0isize; EVENTS];
         let mut positions = [EVENTS as u8; EVENTS];
-        let (n, ok) = turn(ep, &mut events, n, &mut actions, store, &mut peers, now, &mut stats, &mut positions, &mut results);
+        let (n, ok) = turn(ep, &mut events, n, &mut actions, store, &mut peers, now, &mut stats, pass_hash, &mut positions, &mut results);
         if !ok {
             if let Some(log) = &store.journal { return Err(log.failed()); }
             return Err(ErrorKind::Other.into());
@@ -864,7 +866,7 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
 #[total]
 fn consume_volatile(cache: &mut crate::cache::Cache, topology: &Topology,
     journal: &Option<crate::journal::Journal>, session: &mut Session,
-    bytes: &[u8], now: u64, stats: &mut Stats, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
+    bytes: &[u8], now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
     requires time { now ≤ 9223372036854775807 }
     requires open { session.old.close ≡ false }
     requires bound { length bytes.now ≤ 8192 }
@@ -890,12 +892,14 @@ fn consume_volatile(cache: &mut crate::cache::Cache, topology: &Topology,
     while pos < bytes.len() && out.len() < OUTPUT && !session.close {
         match resp::parse(&bytes[pos..], &mut request) {
             Ok(()) => {
-                if deferred(topology, &request, out.len(), bytes.len() - pos) {
-                    stats.total_commands_processed = stats.total_commands_processed.saturating_add(1);
-                    return (pos + request.used, false, true, false);
-                }
                 let mark = out.len();
-                crate::volatile::execute(cache, topology, journal, &request, session, now, stats, out);
+                if !crate::client::auth_dispatch(session, &request, topology.count != 1, pass_hash, out) {
+                    if deferred(topology, &request, out.len(), bytes.len() - pos) {
+                        stats.total_commands_processed = stats.total_commands_processed.saturating_add(1);
+                        return (pos + request.used, false, true, false);
+                    }
+                    crate::volatile::execute(cache, topology, journal, &request, session, now, stats, out);
+                }
                 if mark <= out.len() {
                     stats.record(&request, &out[mark..]);
                 }
@@ -913,7 +917,7 @@ fn consume_volatile(cache: &mut crate::cache::Cache, topology: &Topology,
 
 #[total]
 fn process_volatile(peer: &mut Peer, cache: &mut crate::cache::Cache, topology: &Topology,
-    journal: &Option<crate::journal::Journal>, now: u64, stats: &mut Stats) -> u8
+    journal: &Option<crate::journal::Journal>, now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>) -> u8
     requires time { now ≤ 9223372036854775807 }
     requires configured { specs.Configured topology.now }
     requires none { journal.now ≡ None }
@@ -934,7 +938,7 @@ fn process_volatile(peer: &mut Peer, cache: &mut crate::cache::Cache, topology: 
           ⊎ (result ≡ 2 × 0 < length (specs.queue peer.new.output topology.now.slots peer.new.shared)))
     }
 {
-    let (pos, close, shared, more) = consume_volatile(cache, topology, journal, &mut peer.session, &peer.input[..peer.used], now, stats, &mut peer.output);
+    let (pos, close, shared, more) = consume_volatile(cache, topology, journal, &mut peer.session, &peer.input[..peer.used], now, stats, pass_hash, &mut peer.output);
     if pos != 0 { peer.active = now; }
     peer.shared = shared;
     peer.more = more;
@@ -947,7 +951,7 @@ fn process_volatile(peer: &mut Peer, cache: &mut crate::cache::Cache, topology: 
 #[never_panics]
 #[unconfined]
 fn visit_volatile(peers: &mut [Option<Peer>], token: usize, cache: &mut crate::cache::Cache,
-    topology: &Topology, journal: &Option<crate::journal::Journal>, now: u64, stats: &mut Stats) -> u8
+    topology: &Topology, journal: &Option<crate::journal::Journal>, now: u64, stats: &mut Stats, pass_hash: &Option<[u8; 32]>) -> u8
     requires time { now ≤ 9223372036854775807 }
     requires configured { specs.Configured topology.now }
     requires none { journal.now ≡ None }
@@ -975,12 +979,12 @@ fn visit_volatile(peers: &mut [Option<Peer>], token: usize, cache: &mut crate::c
         if n <= 0 || n as usize > INPUT - peer.used { return CLOSE; }
         peer.used += n as usize;
     }
-    process_volatile(peer, cache, topology, journal, now, stats)
+    process_volatile(peer, cache, topology, journal, now, stats, pass_hash)
 }
 
 #[unconfined]
 pub fn serve_volatile(listener: TcpListener, cache: &mut crate::cache::Cache, topology: &Topology,
-    none: &mut Option<crate::journal::Journal>, idle: u64, clock: Clock, clients: usize) -> io::Result<()>
+    none: &mut Option<crate::journal::Journal>, idle: u64, clock: Clock, clients: usize, pass_hash: &Option<[u8; 32]>) -> io::Result<()>
     requires configured { specs.Configured topology.now }
     requires none { none.old ≡ None }
     requires keyed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
@@ -1032,7 +1036,7 @@ pub fn serve_volatile(listener: TcpListener, cache: &mut crate::cache::Cache, to
         for j in 0..n {
             let token = events[j];
             if token == CLIENTS {
-                if !admit(&listener, ep, &mut peers, &mut free, now, &mut next_id)? {
+                if !admit(&listener, ep, &mut peers, &mut free, now, &mut next_id, pass_hash.is_some())? {
                     retry = Some(now);
                 }
             }
@@ -1041,7 +1045,7 @@ pub fn serve_volatile(listener: TcpListener, cache: &mut crate::cache::Cache, to
         let mut j = 0;
         while j < n {
             let token = events[j];
-            actions[j] = visit_volatile(&mut peers, token, cache, topology, none, now, &mut stats);
+            actions[j] = visit_volatile(&mut peers, token, cache, topology, none, now, &mut stats, pass_hash);
             j += 1;
         }
         let mut results = [0isize; EVENTS];

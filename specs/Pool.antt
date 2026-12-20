@@ -7,7 +7,7 @@ from Rattle.ratdis.specs.Sweep use Inventory, insertion
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, same_or_not, at_front, at_end, at_bound, at_set_same, at_set_other
 from RattleGenerated.Prelude use None, Some
 from native.List use take, take-length, length, length-append, set, get_elem?
-from std.Bool use false
+from std.Bool use Bool, false, true, cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
 from std.Path use ◌≡◌, refl, sym, ◌∙◌
@@ -56,20 +56,21 @@ initial cap ps free built =
             let known = inverse j i at in
             ((rows.2 i known.0).0, λ k hit. (inverse k i hit).1 ∙ sym known.1)))
 
-abbrev pub Fresh : net-Peer → ℕ → ℕ → ℕ → Type 0
-Fresh p fd now id =
+abbrev pub Fresh : net-Peer → ℕ → ℕ → ℕ → Bool → Type 0
+Fresh p fd now id required =
     (p.fd ≡ fd) × (p.active ≡ now) × (p.session.id ≡ id)
     × (p.session.three ≡ false) × (p.session.close ≡ false)
+    × (p.session.auth_required ≡ required) × (p.session.authed ≡ cond required false true)
     × (p.session.name ≡ []) × (p.session.library ≡ []) × (p.session.release ≡ [])
     × (p.used ≡ 0) × (length p.input ≡ 8192) × (p.output ≡ []) × (p.sent ≡ 0)
     × (p.shared ≡ false) × (p.closing ≡ false) × (p.more ≡ false) × (p.interest ≡ 1)
 
-abbrev pub Admission : ℕ → ℕ → ℕ → Peers → List ℕ → Peers → List ℕ → Type 0
-Admission now id next ps free qs stack =
+abbrev pub Admission : ℕ → ℕ → ℕ → Bool → Peers → List ℕ → Peers → List ℕ → Type 0
+Admission now id next required ps free qs stack =
     ((next ≡ id) × (qs ≡ ps) × (stack ≡ free))
     ⊎ ((i fd : ℕ) × (p : net-Peer) × (next ≡ id + 1)
         × (free ≡ stack ++ [ i ]) × (get_elem? ps i ≡ Some None)
-        × (qs ≡ set ps i (Some p)) × Fresh p fd now id)
+        × (qs ≡ set ps i (Some p)) × Fresh p fd now id required)
 
 -- The popped index cannot still occur in the remaining free stack.
 pub claim : (ps : Peers) (stack : List ℕ) (i : ℕ) (p : net-Peer) →
@@ -96,9 +97,9 @@ claim ps stack i p old vacant =
             (at_set_other ps i t (Some p) other ∙ known.0,
                 λ k found. known.1 k (prior k t found)))
 
-pub admitted : (now id next : ℕ) (ps : Peers) (free : List ℕ) (qs : Peers) (stack : List ℕ) →
-    Admission now id next ps free qs stack → Inventory ps free → Inventory qs stack
-admitted now id next ps free qs stack used old =
+pub admitted : (now id next : ℕ) (required : Bool) (ps : Peers) (free : List ℕ) (qs : Peers) (stack : List ℕ) →
+    Admission now id next required ps free qs stack → Inventory ps free → Inventory qs stack
+admitted now id next required ps free qs stack used old =
     elim used [
         inl same ↦ grind only (same.1, same.2, old)
       | inr new ↦

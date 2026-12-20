@@ -38,14 +38,30 @@ Terminal f =
     ⊎ (name f ≡ [ 109, 117, 108, 116, 105 ])
     ⊎ (name f ≡ [ 119, 97, 116, 99, 104 ])
 
+abbrev pub Open : client-Session → Type 0
+Open s = (s.auth_required ≡ false) ⊎ (s.authed ≡ true)
+
+abbrev pub AuthAllowed : resp-Frame → Type 0
+AuthAllowed f =
+    (name f ≡ [ 97, 117, 116, 104 ])
+    ⊎ (name f ≡ [ 104, 101, 108, 108, 111 ])
+    ⊎ (name f ≡ [ 113, 117, 105, 116 ])
+
+abbrev pub noauth_reply : List ℕ
+noauth_reply = [ 45, 78, 79, 65, 85, 84, 72, 32, 65, 117, 116, 104, 101, 110, 116, 105, 99, 97, 116, 105, 111, 110, 32, 114, 101, 113, 117, 105, 114, 101, 100, 46, 13, 10 ]
+
 abbrev pub Protocol : resp-Frame → client-Session → client-Session → Type 0
 Protocol f a b =
-    (b.id ≡ a.id) × (b.close ≡ true → Terminal f) × (Terminal f → b.close ≡ true)
+    (b.id ≡ a.id) × (b.auth_required ≡ a.auth_required)
+    × (b.close ≡ true → Terminal f) × (Terminal f → b.close ≡ true)
     × (name f ≡ [ 104, 101, 108, 108, 111 ] → Negotiated f a b)
     × (name f ≢ [ 104, 101, 108, 108, 111 ] →
-        ((name f ≢ [ 114, 101, 115, 101, 116 ]) ⊎ (f.count ≢ 1)) → b.three ≡ a.three)
+        ((name f ≢ [ 114, 101, 115, 101, 116 ]) ⊎ (f.count ≢ 1)) → (b.three ≡ a.three) × (b.authed ≡ a.authed))
     × (name f ≡ [ 114, 101, 115, 101, 116 ] → f.count ≡ 1 →
-        (b.three ≡ false) × (b.name ≡ []) × (b.library ≡ []) × (b.release ≡ []))
+        (b.three ≡ false) × (b.name ≡ []) × (b.library ≡ []) × (b.release ≡ [])
+        × (a.auth_required ≡ true → b.authed ≡ false)
+        × (a.auth_required ≡ false → b.authed ≡ a.authed))
+    × (name f ≡ [ 104, 101, 108, 108, 111 ] → b.authed ≡ a.authed)
 
 abbrev pub Control : resp-Frame → cluster-Topology → List ℕ → Type 0
 Control f t reply =
