@@ -68,9 +68,16 @@ def client(channel, port, affinity, bank, tag, owners, trace, clients, repeats, 
         raise RuntimeError("key routed to wrong bank")
     preload, batches = generate("mixed", DEPTH, clients, seed, keys=keys, trace=trace)
     with channel, ExitStack() as stack:
-        sockets = connect(stack, port, clients, preload, batches)
+        try:
+            sockets = connect(stack, port, clients, preload, batches)
+        except ValueError as exc:
+            if "-OOM bucket full" in str(exc):
+                channel.send("oom")
+                return
+            raise
         channel.send("ready")
-        channel.recv()
+        if channel.recv() != "go":
+            return
         cpu = time.process_time()
         start = time.monotonic_ns()
         exchange(sockets, batches, repeats)
@@ -121,6 +128,16 @@ def servers(stack, binary, case, cpus, banks):
 
 
 def trial(binary, case, cpus, seed, banks, traces, clients, repeats):
+    for attempt in range(4):
+        result = _trial_once(binary, case, cpus, seed, banks, traces, clients, repeats)
+        if result is not None:
+            if attempt:
+                result["oom_restarts"] = attempt
+            return result
+    raise RuntimeError("repeated -OOM bucket full during scale.py preload")
+
+
+def _trial_once(binary, case, cpus, seed, banks, traces, clients, repeats):
     context = multiprocessing.get_context("spawn")
     n = len(banks)
     with ExitStack() as stack:
@@ -135,9 +152,15 @@ def trial(binary, case, cpus, seed, banks, traces, clients, repeats):
             child.close()
             stack.callback(stop, process)
             channels.append(stack.enter_context(parent))
-        for channel in channels:
-            if receive(channel) != "ready":
-                raise RuntimeError("unexpected client response")
+        statuses = [receive(channel) for channel in channels]
+        if any(s == "oom" for s in statuses):
+            for channel, s in zip(channels, statuses):
+                if s == "ready":
+                    channel.send("abort")
+            return None
+        for s in statuses:
+            if s != "ready":
+                raise RuntimeError(f"unexpected client response: {s!r}")
         prior = [cpu_seconds(p.pid) for p in owners]
         thread_start = [main_thread_time(p.pid) for p in owners]
         for channel in channels:
