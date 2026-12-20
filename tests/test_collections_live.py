@@ -404,7 +404,7 @@ class CollectionsLiveTest(unittest.TestCase):
         # SipHash-2-4 + --evict: fill server beyond 65,536 slots impossible fast,
         # so exercise mixed string + collection writes with --evict enabled.
         with server("--evict") as (port, _), Client(port) as c:
-            self.assertEqual(c.command("COMMAND", "COUNT"), 72)
+            self.assertEqual(c.command("COMMAND", "COUNT"), 92)
             for i in range(64):
                 k = f"ev:{i}"
                 self.assertEqual(c.command("HSET", k, "f", str(i)), 1)
@@ -419,7 +419,7 @@ class CollectionsLiveTest(unittest.TestCase):
         with server("--cluster", str(base), "2", port=base) as (p0, _), \
              server("--cluster", str(base), "2", port=base + 1) as (p1, _), \
              Client(p0) as c0, Client(p1) as c1:
-            self.assertEqual(c0.command("COMMAND", "COUNT"), 72)
+            self.assertEqual(c0.command("COMMAND", "COUNT"), 92)
             infos = c0.command("COMMAND", "INFO", *COLL_CMDS[:5])
             self.assertEqual(len(infos), 5)
             for name, info in zip(COLL_CMDS[:5], infos, strict=True):

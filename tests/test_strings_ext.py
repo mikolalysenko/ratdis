@@ -360,7 +360,7 @@ class StringsExtended(unittest.TestCase):
             ):
                 self.assertEqual(c.command(*cmd), cross, cmd)
             # Discovery
-            self.assertEqual(c.command("COMMAND", "COUNT"), 72)
+            self.assertEqual(c.command("COMMAND", "COUNT"), 92)
             infos = c.command("COMMAND", "INFO", *EXT_CMDS[:5])
             self.assertEqual(len(infos), 5)
             for name, info in zip(EXT_CMDS[:5], infos, strict=True):
@@ -371,7 +371,7 @@ class StringsExtended(unittest.TestCase):
             for name, info in zip(EXT_CMDS[5:], infos2, strict=True):
                 self.assertIsInstance(info, list, name)
                 self.assertEqual(info[0], name.lower().encode())
-            self.assertEqual(len(c.command("COMMAND")), 72)
+            self.assertEqual(len(c.command("COMMAND")), 92)
 
     def test_quorum_replication_and_failover(self):
         from votes import Voter, bootstrap

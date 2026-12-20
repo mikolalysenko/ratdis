@@ -90,6 +90,28 @@ from Rattle.ratdis.crate.needs use
     coll_live-run_set-returns-clause-placement-goal,
     coll_live-run_zset-prove-goal,
     coll_live-run_zset-returns-clause-placement-goal,
+    coll_live-write_bools-loop-idx-preserved-goal,
+    coll_live-write_zeros-loop-idx-preserved-goal,
+    coll_live-apply_hsetnx_result-returns-clause-output-goal,
+    coll_live-apply_lset_result-returns-clause-output-goal,
+    coll_live-apply_ltrim_result-returns-clause-placement-goal,
+    coll_live-apply_ltrim_result-returns-clause-preserves-goal,
+    coll_live-apply_ltrim_result-returns-clause-output-goal,
+    coll_live-run_set_multi-returns-else-read_set_bucket-clause-preserved-goal,
+    coll_live-run_set_multi-returns-else-read_set_bucket-clause-output-goal,
+    coll_live-run_set_multi-loop-k-preserved-goal,
+    coll_live-run_set_multi-returns-clause-output-goal,
+    coll_live-rename_same-returns-clause-placement-goal,
+    coll_live-rename_same-returns-clause-preserves-goal,
+    coll_live-rename_install_other-returns-clause-placement-goal,
+    coll_live-rename_install_other-returns-clause-preserves-goal,
+    coll_live-rename_erase_src-returns-clause-placement-goal,
+    coll_live-run_rename-returns-then-src_loc-dst_loc-clause-preserved-goal,
+    coll_live-run_rename-returns-else-rename_read_src-clause-preserved-goal,
+    coll_live-run_rename-returns-clause-preserved-goal,
+    coll_live-clear_bucket-loop-j-preserved-goal,
+    coll_live-run_flush-loop-b-preserved-goal,
+    coll_live-dispatch-returns-in-Some-2-clause-keyed-goal,
     coll_live-dispatch-returns-clause-keyed-goal
 from Rattle.ratdis.specs.Key use cache-Entry, filter-KeyedBucket
 from Rattle.ratdis.specs.Store use KeyedRow, KeyedSound, PlacedFor
@@ -6793,7 +6815,19 @@ coll_live-run_hash-returns-clause-placement known same_b placed =
                             inl o5 ↦ grind only (p_adj, o5.end-bucket, adj)
                           | inr r6 ↦ elim r6 [
                                 inl o6 ↦ grind only (p_adj, o6.end-bucket, adj)
-                              | inr o7 ↦ grind only (o7.apply_hincrby_result.ensures.placement same_k p_adj, o7.apply_hincrby_result.ensures.meta, adj)
+                              | inr r7 ↦ elim r7 [
+                                    inl o7 ↦ grind only (o7.apply_hincrby_result.ensures.placement same_k p_adj, o7.apply_hincrby_result.ensures.meta, adj)
+                                  | inr r8 ↦ elim r8 [
+                                        inl o8 ↦ grind only (p_adj, o8.end-bucket, adj)
+                                      | inr r9 ↦ elim r9 [
+                                            inl o9 ↦ grind only (p_adj, o9.end-bucket, adj)
+                                          | inr r10 ↦ elim r10 [
+                                                inl o10 ↦ grind only (o10.apply_hsetnx_result.ensures.placement same_k p_adj, o10.apply_hsetnx_result.ensures.meta, adj)
+                                              | inr o11 ↦ grind only (p_adj, o11.end-bucket, adj)
+                                            ]
+                                        ]
+                                    ]
+                                ]
                             ]
                         ]
                     ]
@@ -6828,7 +6862,16 @@ coll_live-run_list-returns-clause-placement known same_b placed =
                 inl o4 ↦ grind only (p_adj, o4.end-bucket, adj)
               | inr r3 ↦ elim r3 [
                     inl o5 ↦ grind only (p_adj, o5.end-bucket, adj)
-                  | inr o6 ↦ grind only (p_adj, o6.end-bucket, adj)
+                  | inr r4 ↦ elim r4 [
+                        inl o6 ↦ grind only (p_adj, o6.end-bucket, adj)
+                      | inr r5 ↦ elim r5 [
+                            inl o7 ↦ grind only (o7.apply_lset_result.ensures.placement same_k p_adj, o7.apply_lset_result.ensures.meta, adj)
+                          | inr r6 ↦ elim r6 [
+                                inl o8 ↦ grind only (o8.apply_ltrim_result.ensures.placement same_k p_adj, o8.apply_ltrim_result.ensures.meta, adj)
+                              | inr o9 ↦ grind only (o9.apply_rem_result.ensures.placement same_k p_adj, o9.apply_rem_result.ensures.meta, adj)
+                            ]
+                        ]
+                    ]
                 ]
             ]
         ]
@@ -6860,7 +6903,10 @@ coll_live-run_set-returns-clause-placement known same_b placed =
                 inl o2 ↦ grind only (p_adj, o2.end-bucket, adj)
               | inr r3 ↦ elim r3 [
                     inl o3 ↦ grind only (p_adj, o3.end-bucket, adj)
-                  | inr o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+                  | inr r4 ↦ elim r4 [
+                        inl o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+                      | inr o5 ↦ grind only (p_adj, o5.end-bucket, adj)
+                    ]
                 ]
             ]
         ]
@@ -6892,7 +6938,22 @@ coll_live-run_zset-returns-clause-placement known same_b placed =
                 inl o2 ↦ grind only (p_adj, o2.end-bucket, adj)
               | inr r3 ↦ elim r3 [
                     inl o3 ↦ grind only (p_adj, o3.end-bucket, adj)
-                  | inr o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+                  | inr r4 ↦ elim r4 [
+                        inl o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+                      | inr r5 ↦ elim r5 [
+                            inl o5 ↦ grind only (o5.apply_zincrby_result.ensures.placement same_k p_adj, o5.apply_zincrby_result.ensures.meta, adj)
+                          | inr r6 ↦ elim r6 [
+                                inl o6 ↦ grind only (p_adj, o6.end-bucket, adj)
+                              | inr r7 ↦ elim r7 [
+                                    inl o7 ↦ grind only (p_adj, o7.end-bucket, adj)
+                                  | inr r8 ↦ elim r8 [
+                                        inl o8 ↦ grind only (p_adj, o8.end-bucket, adj)
+                                      | inr o9 ↦ grind only (p_adj, o9.end-bucket, adj)
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
                 ]
             ]
         ]
@@ -6900,6 +6961,10 @@ coll_live-run_zset-returns-clause-placement known same_b placed =
 
 pub coll_live-dispatch-returns-clause-keyed {𝓁} : coll_live-dispatch-returns-clause-keyed-goal {𝓁}
 coll_live-dispatch-returns-clause-keyed known =
+    grind only known.end-cache
+
+pub coll_live-dispatch-returns-in-Some-2-clause-keyed {𝓁} : coll_live-dispatch-returns-in-Some-2-clause-keyed-goal {𝓁}
+coll_live-dispatch-returns-in-Some-2-clause-keyed known =
     let a = known.args in
     let b = known.locate_any-loc.result.0 in
     let loc_eq = known.locate_any-loc.ensures.unchanged in
@@ -6925,3 +6990,415 @@ coll_live-dispatch-returns-clause-keyed known =
     (grind only (known.end-cache, loc_eq),
      grind only (known.end-cache, loc_eq),
      grind only (known.end-cache, keyed_pres))
+
+pub coll_live-write_bools-loop-idx-preserved {𝓁} : coll_live-write_bools-loop-idx-preserved-goal {𝓁}
+coll_live-write_bools-loop-idx-preserved known =
+    let prev = known.loop-idx.invariant.1 in
+    (omega only (known.loop-idx-test.is, known.len-2.ensures.value, known.idx.is),
+     elim known.if-flags.branch [
+         inl t ↦
+             let r = [ 58, 49, 13, 10 ] in
+             (prev.0 ++ r,
+              grind only (with_exact_clones, t.out-is, t.extend_from_slice.ensures.value, prev.1, append_assoc),
+              grind only (prev.2, length-append))
+       | inr f ↦
+             let r = [ 58, 48, 13, 10 ] in
+             (prev.0 ++ r,
+              grind only (with_exact_clones, f.out-is, f.extend_from_slice-else-flags.ensures.value, prev.1, append_assoc),
+              grind only (prev.2, length-append))
+     ])
+
+pub coll_live-write_zeros-loop-idx-preserved {𝓁} : coll_live-write_zeros-loop-idx-preserved-goal {𝓁}
+coll_live-write_zeros-loop-idx-preserved known =
+    let prev = known.loop-idx.invariant.1 in
+    (omega only (known.loop-idx-test.is, known.idx.is),
+     (prev.0 ++ [ 58, 48, 13, 10 ],
+      grind only (with_exact_clones, known.extend_from_slice.ensures.value, prev.1, append_assoc),
+      grind only (prev.2, length-append)))
+
+pub coll_live-apply_hsetnx_result-returns-clause-output {𝓁} : coll_live-apply_hsetnx_result-returns-clause-output-goal {𝓁}
+coll_live-apply_hsetnx_result-returns-clause-output known =
+    elim known.after-match-res.branch [
+        inl e ↦ e.write_err.ensures.output
+      | inr r1 ↦ elim r1 [
+            inl ok ↦ elim ok.if-store_value.branch [
+                inl t ↦
+                    ([ 58, 49, 13, 10 ],
+                     grind only (with_exact_clones, t.extend_from_slice.ensures.value, ok.store_value.ensures.output.0 t.if-store_value.is),
+                     grind)
+              | inr f ↦ grind only (f.end-out, ok.store_value.ensures.output.1 f.if-store_value.is)
+            ]
+          | inr r2 ↦ elim r2 [
+                inl miss_case ↦ ([ 58, 48, 13, 10 ], grind only (with_exact_clones, miss_case.extend_from_slice-in-None.ensures.value), grind)
+              | inr bad ↦ grind only (with_exact_clones, bad.extend_from_slice-2.ensures.value)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_lset_result-returns-clause-output {𝓁} : coll_live-apply_lset_result-returns-clause-output-goal {𝓁}
+coll_live-apply_lset_result-returns-clause-output known =
+    elim known.match-res.branch [
+        inl e ↦ e.write_err.ensures.output
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ elim some.if-store_value.branch [
+                inl t ↦
+                    ([ 43, 79, 75, 13, 10 ],
+                     grind only (with_exact_clones, t.extend_from_slice.ensures.value, some.store_value.ensures.output.0 t.if-store_value.is),
+                     grind)
+              | inr f ↦ grind only (f.end-out, some.store_value.ensures.output.1 f.if-store_value.is)
+            ]
+          | inr none ↦ grind only (with_exact_clones, none.extend_from_slice-in-None.ensures.value)
+        ]
+    ]
+
+pub coll_live-apply_ltrim_result-returns-clause-placement {𝓁} : coll_live-apply_ltrim_result-returns-clause-placement-goal {𝓁}
+coll_live-apply_ltrim_result-returns-clause-placement known same_b placed =
+    elim known.match-res.branch [
+        inl e ↦ grind only (placed, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ some.store_value.ensures.placement same_b placed
+          | inr none ↦ elim none.if-hit.branch [
+                inl h ↦ h.erase.ensures.placement known.args.b placed
+              | inr m ↦ grind only (placed, m.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_ltrim_result-returns-clause-preserves {𝓁} : coll_live-apply_ltrim_result-returns-clause-preserves-goal {𝓁}
+coll_live-apply_ltrim_result-returns-clause-preserves known len16 uniq =
+    elim known.match-res.branch [
+        inl e ↦ grind only (len16, uniq, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ some.store_value.ensures.preserves len16 uniq
+          | inr none ↦ elim none.if-hit.branch [
+                inl h ↦ (grind only (h.erase.ensures.size, len16), h.erase.ensures.unique 0 uniq)
+              | inr m ↦ grind only (len16, uniq, m.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_ltrim_result-returns-clause-output {𝓁} : coll_live-apply_ltrim_result-returns-clause-output-goal {𝓁}
+coll_live-apply_ltrim_result-returns-clause-output known =
+    elim known.match-res.branch [
+        inl e ↦ e.write_err.ensures.output
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ elim some.if-store_value.branch [
+                inl t ↦
+                    ([ 43, 79, 75, 13, 10 ],
+                     grind only (with_exact_clones, t.extend_from_slice.ensures.value, some.store_value.ensures.output.0 t.if-store_value.is),
+                     grind)
+              | inr f ↦ grind only (f.end-out, some.store_value.ensures.output.1 f.if-store_value.is)
+            ]
+          | inr none ↦ ([ 43, 79, 75, 13, 10 ], grind only (with_exact_clones, none.extend_from_slice-in-None.ensures.value), grind)
+        ]
+    ]
+
+pub coll_live-run_set_multi-returns-else-read_set_bucket-clause-preserved {𝓁} :
+    coll_live-run_set_multi-returns-else-read_set_bucket-clause-preserved-goal {𝓁}
+coll_live-run_set_multi-returns-else-read_set_bucket-clause-preserved known =
+    let inv = known.loop-k.invariant in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let keyed_pres : (k0 k1 : ℕ) → known.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 known.args.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let s1 = inv.4 k0 k1 seed_eq s0 in
+            let s_upd = keyed_sound_preserved_at k0 k1 known.locate_any-loc.result.0 known.deref_mut.result.old
+                known.element-value.value known.borrow-read_set_bucket.new
+                (grind only (s1, loc_eq, known.deref_mut.ensures.before, with_elements))
+                known.element-value.is
+                known.read_set_bucket-list.ensures.meta.0
+                known.read_set_bucket-list.ensures.meta.1
+                known.read_set_bucket-list.ensures.placement
+                known.read_set_bucket-list.ensures.preserves in
+            grind only (s_upd, known.end-value, known.deref_mut.ensures.after, with_elements) in
+    (grind only (known.end-cache, loc_eq, inv.2),
+     grind only (known.end-cache, loc_eq, inv.3),
+     grind only (known.end-cache, keyed_pres))
+
+pub coll_live-run_set_multi-returns-else-read_set_bucket-clause-output {𝓁} :
+    coll_live-run_set_multi-returns-else-read_set_bucket-clause-output-goal {𝓁}
+coll_live-run_set_multi-returns-else-read_set_bucket-clause-output known =
+    grind only (known.end-out, known.loop-k.invariant.5, known.in-None.is, known.read_set_bucket-list.ensures.output)
+
+pub coll_live-run_set_multi-loop-k-preserved {𝓁} : coll_live-run_set_multi-loop-k-preserved-goal {𝓁}
+coll_live-run_set_multi-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let keyed_pres : (k0 k1 : ℕ) → known.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 known.args.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let s1 = inv.4 k0 k1 seed_eq s0 in
+            let s_upd = keyed_sound_preserved_at k0 k1 known.locate_any-loc.result.0 known.deref_mut.result.old
+                known.element-value.value known.borrow-read_set_bucket.new
+                (grind only (s1, loc_eq, known.deref_mut.ensures.before, with_elements))
+                known.element-value.is
+                known.read_set_bucket-list.ensures.meta.0
+                known.read_set_bucket-list.ensures.meta.1
+                known.read_set_bucket-list.ensures.placement
+                known.read_set_bucket-list.ensures.preserves in
+            grind only (s_upd, known.end-value, known.deref_mut.ensures.after, with_elements) in
+    (omega only (known.loop-k-test.is, known.k.is),
+     omega only (known.loop-k-test.is, known.k.is),
+     grind only (loc_eq, inv.2),
+     grind only (loc_eq, inv.3),
+     keyed_pres,
+     grind only (inv.5, known.in-Some.is, known.read_set_bucket-list.ensures.output))
+
+pub coll_live-run_set_multi-returns-clause-output {𝓁} : coll_live-run_set_multi-returns-clause-output-goal {𝓁}
+coll_live-run_set_multi-returns-clause-output known =
+    grind only (known.loop-k.invariant.5, known.write_bulks.ensures.output)
+
+keyed_only_at_cleared : (es : List cache-Entry) (key : List ℕ) (now src_i : ℕ) →
+    length es ≤ 16 →
+    ((j : ℕ) (e : cache-Entry) → j < 16 → get_elem? es j ≡ Some e → now < e.deadline) →
+    ((j : ℕ) (e : cache-Entry) → j < 16 → get_elem? es j ≡ Some e → now < e.deadline → e.key ≢ key) →
+    OnlyAt (Rattle.ratdis.specs.Transition.clear es src_i) key 0 src_i
+keyed_only_at_cleared es key now src_i len16 full miss j e at live same =
+    grind only (at, live, same, len16, full, miss, at_bound, at_set_same, at_set_other)
+
+pub coll_live-rename_same-returns-clause-placement {𝓁} : coll_live-rename_same-returns-clause-placement-goal {𝓁}
+coll_live-rename_same-returns-clause-placement known sb_src sb_dst placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let p_adj : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let vlen : length known.to_vec-val.result ≤ 4096 = grind only (known.len.ensures.value, known.if-len-gt4096.is) in
+    let dl_ok : ((known.keep_deadline-dl.result ≤ 9223372036854775807) ⊎ (known.keep_deadline-dl.result ≡ 18446744073709551615)) × (0 < known.keep_deadline-dl.result) =
+        let h = known.probe-src_i.ensures.hit known.if-not-src_hit.is in
+        let live : a.now < known.element-value-2.value.deadline = grind only (h.1, h.3, known.rows.ensures.value, known.rows-3.ensures.value, known.element-value-2.is) in
+        grind only (known.not-then-dl-gt9223372036854775807.branch, known.keep_deadline-dl.ensures.value, live) in
+    elim known.if-dst_i-lt16.branch [
+        inl lt16 ↦
+            let res : ResidentFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) a.b
+                (record { key = a.dst.now; value = lt16.as_slice.result.now; deadline = known.keep_deadline-dl.result }) =
+                (known.requires.key_fit.1, grind only (vlen, lt16.as_slice.ensures.value), dl_ok.0, (λ _. grind only (sb_dst, adj)), (λ z. absurd (omega only (z, dl_ok.1)))) in
+            let p1 = lt16.install.ensures.placement a.b p_adj res in
+            let p2 : PlacedFor (Some (lt16.borrow-set_kind.new.k0, lt16.borrow-set_kind.new.k1)) lt16.borrow-set_kind.new.cells a.b =
+                grind only (p1, lt16.set_kind.ensures.meta) in
+            let p3 = lt16.erase.ensures.placement a.b p2 in
+            grind only (p3, lt16.install.ensures.meta, lt16.set_kind.ensures.meta, lt16.erase.ensures.meta, adj)
+      | inr ge16 ↦
+            let p1 = ge16.erase-else-dst_i-lt16.ensures.placement a.b p_adj in
+            let res : ResidentFor (Some (ge16.borrow-erase-else-dst_i-lt16.new.k0, ge16.borrow-erase-else-dst_i-lt16.new.k1)) a.b
+                (record { key = a.dst.now; value = ge16.as_slice-else-dst_i-lt16.result.now; deadline = known.keep_deadline-dl.result }) =
+                (known.requires.key_fit.1, grind only (vlen, ge16.as_slice-else-dst_i-lt16.ensures.value), dl_ok.0, (λ _. grind only (sb_dst, adj, ge16.erase-else-dst_i-lt16.ensures.meta)), (λ z. absurd (omega only (z, dl_ok.1)))) in
+            let p2 = ge16.install-else-dst_i-lt16.ensures.placement a.b p1 res in
+            grind only (p2, ge16.erase-else-dst_i-lt16.ensures.meta, ge16.install-else-dst_i-lt16.ensures.meta, ge16.set_kind-else-dst_i-lt16.ensures.meta, adj)
+    ]
+
+pub coll_live-rename_same-returns-clause-preserves {𝓁} : coll_live-rename_same-returns-clause-preserves-goal {𝓁}
+coll_live-rename_same-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let len_a : length known.borrow-adjust.new.cells ≤ 16 = grind only (len16, adj) in
+    let uniq_a : Unique known.borrow-adjust.new.cells 0 = grind only (uniq, adj) in
+    elim known.if-dst_i-lt16.branch [
+        inl lt16 ↦
+            let only_at : OnlyAt known.borrow-adjust.new.cells a.dst.now 0 known.probe-dst_i.result.0 =
+                grind only (known.probe-dst_i.ensures.durable_target, known.rows-4.ensures.value, len_a, uniq_a) in
+            let l1 : length lt16.borrow-install.new.cells ≤ 16 =
+                grind only (lt16.install.ensures.size, lt16.if-dst_i-lt16.is, len_a) in
+            let u1 : Unique lt16.borrow-install.new.cells 0 =
+                lt16.install.ensures.unique 0 uniq_a only_at in
+            (grind only (lt16.erase.ensures.size, lt16.set_kind.ensures.meta, l1),
+             lt16.erase.ensures.unique 0 (grind only (u1, lt16.set_kind.ensures.meta)))
+      | inr ge16 ↦
+            let eq16 : known.probe-dst_i.result.0 ≡ 16 = omega only (ge16.if-dst_i-lt16.is, known.probe-dst_i.ensures.bound) in
+            let miss = known.probe-dst_i.ensures.miss (grind only (known.probe-dst_i.ensures.hit_index, eq16)) in
+            let full = known.probe-dst_i.ensures.full eq16 in
+            let only_at = keyed_only_at_cleared known.borrow-adjust.new.cells a.dst.now a.now known.probe-src_i.result.0
+                len_a (grind only (full, known.rows-4.ensures.value)) (grind only (miss, known.rows-4.ensures.value)) in
+            let u1 : Unique ge16.borrow-erase-else-dst_i-lt16.new.cells 0 = ge16.erase-else-dst_i-lt16.ensures.unique 0 uniq_a in
+            let l1 : length ge16.borrow-erase-else-dst_i-lt16.new.cells ≤ 16 = grind only (ge16.erase-else-dst_i-lt16.ensures.size, len_a) in
+            (grind only (ge16.set_kind-else-dst_i-lt16.ensures.meta, ge16.install-else-dst_i-lt16.ensures.size, known.probe-src_i.ensures.hit_index known.if-not-src_hit.is, l1),
+             grind only (ge16.set_kind-else-dst_i-lt16.ensures.meta, ge16.install-else-dst_i-lt16.ensures.unique 0 u1 (grind only (only_at, ge16.erase-else-dst_i-lt16.ensures.exact))))
+    ]
+
+pub coll_live-rename_install_other-returns-clause-placement {𝓁} : coll_live-rename_install_other-returns-clause-placement-goal {𝓁}
+coll_live-rename_install_other-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let p_adj : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let res : ResidentFor (Some (a.bucket.old.k0, a.bucket.old.k1)) a.b
+        (record { key = a.dst.now; value = a.val.now; deadline = a.dl }) =
+        (known.requires.key_fit, known.requires.val_fit, known.requires.dl_ok.0, (λ _. same_b), (λ z. absurd (omega only (z, known.requires.dl_ok.1)))) in
+    elim known.if-dst_i-eq16.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            let res2 : ResidentFor (Some (ev.borrow-evict_slot.new.k0, ev.borrow-evict_slot.new.k1)) a.b
+                (record { key = a.dst.now; value = a.val.now; deadline = a.dl }) = grind only (res, un, adj) in
+            let pl = ev.install.ensures.placement a.b (grind only (p_adj, un)) res2 in
+            grind only (pl, ev.set_kind.ensures.meta, ev.install.ensures.meta, un, adj)
+      | inr kp ↦
+            let res2 : ResidentFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) a.b
+                (record { key = a.dst.now; value = a.val.now; deadline = a.dl }) = grind only (res, adj) in
+            let pl = kp.install-else-dst_i-eq16.ensures.placement a.b p_adj res2 in
+            grind only (pl, kp.set_kind-else-dst_i-eq16.ensures.meta, kp.install-else-dst_i-eq16.ensures.meta, adj)
+    ]
+
+pub coll_live-rename_install_other-returns-clause-preserves {𝓁} : coll_live-rename_install_other-returns-clause-preserves-goal {𝓁}
+coll_live-rename_install_other-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let len_a : length known.borrow-adjust.new.cells ≤ 16 = grind only (len16, adj) in
+    let uniq_a : Unique known.borrow-adjust.new.cells 0 = grind only (uniq, adj) in
+    elim known.if-dst_i-eq16.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            let miss = known.probe-dst_i.ensures.miss (grind only (known.probe-dst_i.ensures.hit_index, ev.if-dst_i-eq16.is)) in
+            let full = known.probe-dst_i.ensures.full ev.if-dst_i-eq16.is in
+            let only_at = keyed_only_at_evict ev.borrow-evict_slot.new.cells a.dst.now a.now ev.evict_slot-v.result
+                (grind only (len_a, un, known.rows.ensures.value))
+                (grind only (full, un, known.rows.ensures.value))
+                (grind only (miss, un, known.rows.ensures.value)) in
+            (grind only (ev.set_kind.ensures.meta, ev.install.ensures.size, ev.evict_slot-v.ensures.bound, len_a, un),
+             grind only (ev.set_kind.ensures.meta, ev.install.ensures.unique 0 (grind only (uniq_a, un)) only_at))
+      | inr kp ↦
+            let only_at : OnlyAt known.borrow-adjust.new.cells a.dst.now 0 known.probe-dst_i.result.0 =
+                grind only (known.probe-dst_i.ensures.durable_target, known.rows.ensures.value, len_a, uniq_a) in
+            (grind only (kp.set_kind-else-dst_i-eq16.ensures.meta, kp.install-else-dst_i-eq16.ensures.size, known.probe-dst_i.ensures.bound, kp.if-dst_i-eq16.is, len_a),
+             grind only (kp.set_kind-else-dst_i-eq16.ensures.meta, kp.install-else-dst_i-eq16.ensures.unique 0 uniq_a only_at))
+    ]
+
+pub coll_live-rename_erase_src-returns-clause-placement {𝓁} : coll_live-rename_erase_src-returns-clause-placement-goal {𝓁}
+coll_live-rename_erase_src-returns-clause-placement known placed =
+    known.erase.ensures.placement known.args.b placed
+
+pub coll_live-run_rename-returns-then-src_loc-dst_loc-clause-preserved {𝓁} : coll_live-run_rename-returns-then-src_loc-dst_loc-clause-preserved-goal {𝓁}
+coll_live-run_rename-returns-then-src_loc-dst_loc-clause-preserved known =
+    let a = known.args in
+    let b = known.locate_any-src_loc.result.0 in
+    let l1 = known.locate_any-src_loc.ensures.unchanged in
+    let l2 = known.locate_any-dst_loc.ensures.unchanged in
+    let arg1 : known.element-request-args.value.now ≡ (get_or a.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    let arg2 : known.element-request-args-2.value.now ≡ (get_or a.request.now.args 2 record { now = [] }).now =
+        grind only (known.element-request-args-2.is, known.ranges.request-args-length) in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let row = s0.1 b known.element-value.value
+                (grind only (known.element-value.is, known.deref_mut.ensures.before, l1, l2, with_elements)) in
+            let sb_src : sip_bucket known.element-value.value.k0 known.element-value.value.k1 known.element-request-args.value.now ≡ b =
+                grind only (known.locate_any-src_loc.ensures.value, seed_eq, row.0, row.1, l1) in
+            let sb_dst : sip_bucket known.element-value.value.k0 known.element-value.value.k1 known.element-request-args-2.value.now ≡ b =
+                grind only (known.locate_any-dst_loc.ensures.value, known.if-src_loc-dst_loc.is, seed_eq, row.0, row.1, l1, l2) in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut.result.old
+                known.element-value.value known.borrow-rename_same.new
+                (grind only (s0, l1, l2, known.deref_mut.ensures.before, with_elements))
+                known.element-value.is
+                known.rename_same.ensures.meta.0
+                known.rename_same.ensures.meta.1
+                (known.rename_same.ensures.placement sb_src sb_dst)
+                known.rename_same.ensures.preserves in
+            grind only (s_upd, known.end-value, known.deref_mut.ensures.after, with_elements) in
+    (grind only (known.end-cache, l1, l2),
+     grind only (known.end-cache, l1, l2),
+     grind only (known.end-cache, keyed_pres))
+
+pub coll_live-run_rename-returns-else-rename_read_src-clause-preserved {𝓁} : coll_live-run_rename-returns-else-rename_read_src-clause-preserved-goal {𝓁}
+coll_live-run_rename-returns-else-rename_read_src-clause-preserved known =
+    let a = known.args in
+    let l1 = known.locate_any-src_loc.ensures.unchanged in
+    let l2 = known.locate_any-dst_loc.ensures.unchanged in
+    let un = known.rename_read_src-src_i.ensures.unchanged in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut-2.new =
+        λ k0 k1 seed_eq s0.
+            let s_upd = keyed_sound_preserved_at k0 k1 known.locate_any-src_loc.result.0 known.deref_mut-2.result.old
+                known.element-value.value known.borrow-rename_read_src.new
+                (grind only (s0, l1, l2, known.deref_mut-2.ensures.before, with_elements))
+                known.element-value.is
+                un.1 un.2
+                (λ p. grind only (p, un))
+                (λ l u. grind only (l, u, un)) in
+            grind only (s_upd, known.end-value, known.deref_mut-2.ensures.after, with_elements) in
+    (grind only (known.end-cache, l1, l2),
+     grind only (known.end-cache, l1, l2),
+     grind only (known.end-cache, keyed_pres))
+
+pub coll_live-run_rename-returns-clause-preserved {𝓁} : coll_live-run_rename-returns-clause-preserved-goal {𝓁}
+coll_live-run_rename-returns-clause-preserved known =
+    let a = known.args in
+    let l1 = known.locate_any-src_loc.ensures.unchanged in
+    let l2 = known.locate_any-dst_loc.ensures.unchanged in
+    let un = known.rename_read_src-src_i.ensures.unchanged in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.if-rename_install_other.cache-keyed =
+        λ k0 k1 seed_eq s0.
+            let s1 : KeyedSound k0 k1 known.borrow-deref_mut-2.new =
+                let s_u = keyed_sound_preserved_at k0 k1 known.locate_any-src_loc.result.0 known.deref_mut-2.result.old
+                    known.element-value.value known.borrow-rename_read_src.new
+                    (grind only (s0, l1, l2, known.deref_mut-2.ensures.before, with_elements))
+                    known.element-value.is
+                    un.1 un.2
+                    (λ p. grind only (p, un))
+                    (λ l u. grind only (l, u, un)) in
+                grind only (s_u, known.end-value, known.deref_mut-2.ensures.after, with_elements) in
+            let row_d = s1.1 known.locate_any-dst_loc.result.0 known.element-value-2.value
+                (grind only (known.element-value-2.is, known.deref_mut-3.ensures.before, with_elements)) in
+            let sb_dst : sip_bucket known.element-value-2.value.k0 known.element-value-2.value.k1 known.element-request-args-2.value.now ≡ known.locate_any-dst_loc.result.0 =
+                grind only (known.locate_any-dst_loc.ensures.value, seed_eq, row_d.0, row_d.1, l1, l2) in
+            let s2 : KeyedSound k0 k1 known.borrow-deref_mut-3.new =
+                let s_u = keyed_sound_preserved_at k0 k1 known.locate_any-dst_loc.result.0 known.deref_mut-3.result.old
+                    known.element-value-2.value known.borrow-rename_install_other.new
+                    (grind only (s1, known.deref_mut-3.ensures.before, with_elements))
+                    known.element-value-2.is
+                    known.rename_install_other.ensures.meta.0
+                    known.rename_install_other.ensures.meta.1
+                    (known.rename_install_other.ensures.placement sb_dst)
+                    known.rename_install_other.ensures.preserves in
+                grind only (s_u, known.end-value-2, known.deref_mut-3.ensures.after, with_elements) in
+            elim known.if-rename_install_other.branch [
+                inl t ↦
+                    let s_u = keyed_sound_preserved_at k0 k1 known.locate_any-src_loc.result.0 t.deref_mut-then-rename_install_other.result.old
+                        t.element-value-3.value t.borrow-rename_erase_src.new
+                        (grind only (s2, t.deref_mut-then-rename_install_other.ensures.before, with_elements))
+                        t.element-value-3.is
+                        t.rename_erase_src.ensures.meta.0
+                        t.rename_erase_src.ensures.meta.1
+                        t.rename_erase_src.ensures.placement
+                        t.rename_erase_src.ensures.preserves in
+                    grind only (s_u, t.cache-keyed-is, t.end-value-3, t.deref_mut-then-rename_install_other.ensures.after, with_elements)
+              | inr f ↦ grind only (s2, f.cache-keyed-is)
+            ] in
+    (grind only (known.end-cache, l1, l2),
+     grind only (known.end-cache, l1, l2),
+     grind only (known.end-cache, keyed_pres))
+
+pub coll_live-clear_bucket-loop-j-preserved {𝓁} : coll_live-clear_bucket-loop-j-preserved-goal {𝓁}
+coll_live-clear_bucket-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let em = known.erase.ensures.meta in
+    (omega only (known.loop-j-test.is, known.j.is),
+     grind only (inv.1, known.erase.ensures.size),
+     em.0 ∙ inv.2,
+     em.1 ∙ inv.3,
+     (λ p. known.erase.ensures.placement known.args.b (inv.4 p)),
+     (λ l u.
+         let pr = inv.5 l u in
+         (grind only (known.erase.ensures.size, pr.0), known.erase.ensures.unique 0 pr.1)))
+
+pub coll_live-run_flush-loop-b-preserved {𝓁} : coll_live-run_flush-loop-b-preserved-goal {𝓁}
+coll_live-run_flush-loop-b-preserved known =
+    let inv = known.loop-b.invariant in
+    let seed = known.requires.seed in
+    let len4096 : length known.loop-b.cache-keyed ≡ 4096 = (inv.3 seed.0 seed.1 seed.2 seed.3).0 in
+    let keyed_pres : (k0 k1 : ℕ) → known.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 known.args.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let s1 = inv.3 k0 k1 seed_eq s0 in
+            let s_upd = keyed_sound_preserved_at k0 k1 known.loop-b.b known.deref_mut.result.old
+                known.element-value.value known.borrow-clear_bucket.new
+                (grind only (s1, known.deref_mut.ensures.before, with_elements))
+                known.element-value.is
+                known.clear_bucket.ensures.meta.0
+                known.clear_bucket.ensures.meta.1
+                known.clear_bucket.ensures.placement
+                known.clear_bucket.ensures.preserves in
+            grind only (s_upd, known.end-value, known.deref_mut.ensures.after, with_elements) in
+    (omega only (known.loop-b-test.is, known.len.ensures.value, known.b.is, len4096),
+     inv.1,
+     inv.2,
+     keyed_pres)

@@ -32,6 +32,10 @@ from Rattle.ratdis.crate.given use
     collections-has_zmember-given, collections-encode_zset-given, collections-decode_zset-given,
     collections-zset_insert_pos-given, collections-zadd-given, collections-zrem-given,
     collections-zrange-given,
+    collections-hkeys-given, collections-hvals-given, collections-ltrim-given, collections-lrem-given,
+    collections-smismember-given, collections-set_union_pair-given, collections-set_inter_pair-given,
+    collections-set_diff_pair-given, collections-sunion_lists-given, collections-sinter_lists-given,
+    collections-sdiff_lists-given, collections-zrevrange-given, collections-zcount-given,
     cluster-impl-Topology-new-given, cluster-impl-Topology-append_nodes-given, cluster-impl-Topology-append_shards-given, command-live_count-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
     setopt-parse-given, cluster-impl-Topology-redirect_all-given, delivery-send-io-given,
     kv-build_setrange-given, kv-zeros_plus-given, kv-vacant_slots-given, kv-has_stale-given,
@@ -48,7 +52,10 @@ from Rattle.ratdis.crate.given use filter-refresh-given, filter-refresh_keyed-gi
     volatile-erase_multi-given, volatile-write_multi-given,
     net-consume_volatile-given, net-serve_volatile-given,
     coll_live-write_hgetall-given, coll_live-write_hmget-given,
-    coll_live-write_bulks-given, coll_live-write_zrange-given
+    coll_live-write_bulks-given, coll_live-write_zrange-given,
+    coll_live-write_bools-given, coll_live-write_zeros-given,
+    coll_live-all_keys_fit-given, coll_live-run_set_multi-given,
+    coll_live-clear_bucket-given, coll_live-run_flush-given
 from Rattle.ratdis.specs.Filter use Tracked, TrackedFor
 from Rattle.ratdis.specs.Store use KeyedRow, KeyedSound, PlacedFor
 from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init, BytesEqPrefix, Tag, covers, LogSuffix, Clean, expired_count, del_multi_cost, mset_cost, replicate
@@ -587,14 +594,14 @@ client-printable = record {
 
 abbrev pub discovery-lookup {𝓁} : discovery-lookup-given {𝓁, _}
 discovery-lookup = record {
-  loop-i = λ cur. cur.i ≤ 72;
-  loop-i-measure = λ cur. 72 - cur.i;
+  loop-i = λ cur. cur.i ≤ 92;
+  loop-i-measure = λ cur. 92 - cur.i;
 }
 
 abbrev pub discovery-commands {𝓁} : discovery-commands-given {𝓁, _}
 discovery-commands = record {
-  loop-i = λ cur. cur.i ≤ 72;
-  loop-i-measure = λ cur. 72 - cur.i;
+  loop-i = λ cur. cur.i ≤ 92;
+  loop-i-measure = λ cur. 92 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
 }
@@ -1121,6 +1128,94 @@ collections-zrange = record {
   loop-i-measure = λ now. now.hi - now.i;
 }
 
+abbrev pub collections-hkeys {𝓁} : collections-hkeys-given {𝓁, _}
+collections-hkeys = record {
+  loop-i = λ now. now.i ≤ length now.entries;
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub collections-hvals {𝓁} : collections-hvals-given {𝓁, _}
+collections-hvals = record {
+  loop-i = λ now. now.i ≤ length now.entries;
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub collections-ltrim {𝓁} : collections-ltrim-given {𝓁, _}
+collections-ltrim = record {
+  loop-i = λ now. (now.i ≤ now.hi) × (now.hi ≤ length now.list);
+  loop-i-measure = λ now. now.hi - now.i;
+}
+
+abbrev pub collections-lrem {𝓁} : collections-lrem-given {𝓁, _}
+collections-lrem = record {
+  loop-i = λ now. (now.i ≤ length now.list) × (now.removed ≤ length now.list - now.i);
+  loop-i-measure = λ now. now.i;
+  loop-j = λ now. now.j ≤ length now.kept_rev;
+  loop-j-measure = λ now. now.j;
+  loop-i-else-neg = λ now. (now.i ≤ length now.list) × (now.removed ≤ now.i);
+  loop-i-else-neg-measure = λ now. length now.list - now.i;
+}
+
+abbrev pub collections-smismember {𝓁} : collections-smismember-given {𝓁, _}
+collections-smismember = record {
+  loop-i = λ now. now.i ≤ length now.targets.now;
+  loop-i-measure = λ now. length now.targets - now.i;
+}
+
+abbrev pub collections-set_union_pair {𝓁} : collections-set_union_pair-given {𝓁, _}
+collections-set_union_pair = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (now.j ≤ length now.b.now);
+  loop-i-measure = λ now. (length now.a - now.i) + (length now.b - now.j);
+  loop-i-2 = λ now. now.i ≤ length now.a.now;
+  loop-i-2-measure = λ now. length now.a - now.i;
+  loop-j = λ now. now.j ≤ length now.b.now;
+  loop-j-measure = λ now. length now.b - now.j;
+}
+
+abbrev pub collections-set_inter_pair {𝓁} : collections-set_inter_pair-given {𝓁, _}
+collections-set_inter_pair = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (now.j ≤ length now.b.now);
+  loop-i-measure = λ now. (length now.a - now.i) + (length now.b - now.j);
+}
+
+abbrev pub collections-set_diff_pair {𝓁} : collections-set_diff_pair-given {𝓁, _}
+collections-set_diff_pair = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (now.j ≤ length now.b.now);
+  loop-i-measure = λ now. (length now.a - now.i) + (length now.b - now.j);
+  loop-i-2 = λ now. now.i ≤ length now.a.now;
+  loop-i-2-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub collections-sunion_lists {𝓁} : collections-sunion_lists-given {𝓁, _}
+collections-sunion_lists = record {
+  loop-i = λ now. now.i ≤ length now.sets.now;
+  loop-i-measure = λ now. length now.sets - now.i;
+}
+
+abbrev pub collections-sinter_lists {𝓁} : collections-sinter_lists-given {𝓁, _}
+collections-sinter_lists = record {
+  loop-i = λ now. now.i ≤ length now.sets.now;
+  loop-i-measure = λ now. length now.sets - now.i;
+}
+
+abbrev pub collections-sdiff_lists {𝓁} : collections-sdiff_lists-given {𝓁, _}
+collections-sdiff_lists = record {
+  loop-i = λ now. now.i ≤ length now.sets.now;
+  loop-i-measure = λ now. length now.sets - now.i;
+}
+
+abbrev pub collections-zrevrange {𝓁} : collections-zrevrange-given {𝓁, _}
+collections-zrevrange = record {
+  loop-i = λ now. (now.i ≤ now.hi) × (now.hi ≤ length now.entries);
+  loop-i-measure = λ now. now.hi - now.i;
+}
+
+abbrev pub collections-zcount {𝓁} : collections-zcount-given {𝓁, _}
+collections-zcount = record {
+  loop-i = λ now. (now.i ≤ length now.entries) × (now.count ≤ now.i);
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
 abbrev pub filter-refresh_keyed {𝓁} : filter-refresh_keyed-given {𝓁, _}
 filter-refresh_keyed = record {
   loop-i = λ cur. (cur.i ≤ length cur.cells.now) × (length cur.cells.now ≤ 16)
@@ -1275,4 +1370,63 @@ coll_live-write_zrange = record {
     (cur.idx ≤ length cur.entries.now)
     × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
   loop-idx-measure = λ cur. length cur.entries - cur.idx;
+}
+
+abbrev pub coll_live-write_bools {𝓁} : coll_live-write_bools-given {𝓁, _}
+coll_live-write_bools = record {
+  loop-idx = λ cur.
+    (cur.idx ≤ length cur.flags.now)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-idx-measure = λ cur. length cur.flags - cur.idx;
+}
+
+abbrev pub coll_live-write_zeros {𝓁} : coll_live-write_zeros-given {𝓁, _}
+coll_live-write_zeros = record {
+  loop-idx = λ cur.
+    (cur.idx ≤ cur.n)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-idx-measure = λ cur. cur.n - cur.idx;
+}
+
+abbrev pub coll_live-all_keys_fit {𝓁} : coll_live-all_keys_fit-given {𝓁, _}
+coll_live-all_keys_fit = record {
+  loop-k = λ cur. (1 ≤ cur.k) × (cur.k ≤ cur.request.now.count) × (cur.request.now.count ≤ 7);
+  loop-k-measure = λ cur. cur.request.count - cur.k;
+}
+
+abbrev pub coll_live-run_set_multi {𝓁} : coll_live-run_set_multi-given {𝓁, _}
+coll_live-run_set_multi = record {
+  loop-k = λ cur.
+    (1 ≤ cur.k) × (cur.k ≤ cur.request.now.count)
+    × (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed)
+    × (cur.out.old ≡ cur.args.out.old);
+  loop-k-measure = λ cur. cur.request.count - cur.k;
+}
+
+abbrev pub coll_live-clear_bucket {𝓁} : coll_live-clear_bucket-given {𝓁, _}
+coll_live-clear_bucket = record {
+  loop-j = λ cur.
+    (cur.j ≤ cur.n)
+    × (cur.n ≡ length cur.bucket.old.cells)
+    × (cur.bucket.old.k0 ≡ cur.args.bucket.old.k0)
+    × (cur.bucket.old.k1 ≡ cur.args.bucket.old.k1)
+    × (PlacedFor (Some (cur.args.bucket.old.k0, cur.args.bucket.old.k1)) cur.args.bucket.old.cells cur.b →
+        PlacedFor (Some (cur.bucket.old.k0, cur.bucket.old.k1)) cur.bucket.old.cells cur.b)
+    × (length cur.args.bucket.old.cells ≤ 16 → Unique cur.args.bucket.old.cells 0 →
+        (length cur.bucket.old.cells ≤ 16) × Unique cur.bucket.old.cells 0);
+  loop-j-measure = λ cur. cur.n - cur.j;
+}
+
+abbrev pub coll_live-run_flush {𝓁} : coll_live-run_flush-given {𝓁, _}
+coll_live-run_flush = record {
+  loop-b = λ cur.
+    (cur.b ≤ 4096)
+    × (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed);
+  loop-b-measure = λ cur. 4096 - cur.b;
 }

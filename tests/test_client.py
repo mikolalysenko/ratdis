@@ -111,17 +111,19 @@ class Discovery(unittest.TestCase):
                                  [rows[b"get"], None, rows[b"set"]])
                 flags = {
                     **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime", b"getrange", b"substr", b"mget",
-                                     b"hget", b"hexists", b"hlen", b"hgetall", b"hmget",
+                                     b"hget", b"hexists", b"hlen", b"hgetall", b"hmget", b"hkeys", b"hvals",
                                      b"llen", b"lrange", b"lindex",
-                                     b"sismember", b"smembers", b"scard",
-                                     b"zscore", b"zrange", b"zcard"], [b"RO", b"access"]),
-                    **dict.fromkeys([b"type", b"exists", b"touch", b"strlen"], [b"RO"]),
+                                     b"sismember", b"smembers", b"scard", b"smismember", b"sunion", b"sinter", b"sdiff",
+                                     b"zscore", b"zrange", b"zcard", b"zrank", b"zrevrank", b"zrevrange", b"zcount"], [b"RO", b"access"]),
+                    **dict.fromkeys([b"type", b"exists", b"touch", b"strlen", b"hstrlen"], [b"RO"]),
                     **dict.fromkeys([b"del", b"unlink"], [b"RM", b"delete"]),
                     **dict.fromkeys([b"set", b"setex", b"psetex", b"setnx", b"mset"], [b"OW", b"update"]),
                     b"msetnx": [b"OW", b"insert"],
                     **dict.fromkeys([b"getset", b"getex", b"append", b"incr", b"decr", b"incrby", b"decrby",
-                                     b"expire", b"pexpire", b"expireat", b"pexpireat", b"persist", b"hincrby"], [b"RW", b"access", b"update"]),
-                    **dict.fromkeys([b"setrange", b"hset", b"lpush", b"rpush", b"sadd", b"zadd"], [b"RW", b"update"]),
+                                     b"expire", b"pexpire", b"expireat", b"pexpireat", b"persist", b"hincrby", b"zincrby"], [b"RW", b"access", b"update"]),
+                    **dict.fromkeys([b"setrange", b"hset", b"lpush", b"rpush", b"lset", b"sadd", b"zadd"], [b"RW", b"update"]),
+                    b"hsetnx": [b"RW", b"insert"],
+                    **dict.fromkeys([b"ltrim", b"lrem"], [b"RW", b"delete"]),
                     **dict.fromkeys([b"getdel", b"hdel", b"lpop", b"rpop", b"srem", b"zrem"], [b"RW", b"access", b"delete"]),
                 }
                 arities = {
@@ -131,13 +133,34 @@ class Discovery(unittest.TestCase):
                     b"setnx": 3, b"getset": 3, b"append": 3, b"incrby": 3, b"decrby": 3,
                     b"expire": 3, b"pexpire": 3, b"expireat": 3, b"pexpireat": 3,
                     b"hset": -4, b"hget": 3, b"hdel": -3, b"hexists": 3, b"hmget": -3, b"hincrby": 4,
+                    b"hsetnx": 4, b"hstrlen": 3,
                     b"lpush": -3, b"rpush": -3, b"lrange": 4, b"lindex": 3,
+                    b"lset": 4, b"ltrim": 4, b"lrem": 4,
                     b"sadd": -3, b"srem": -3, b"sismember": 3,
+                    b"smismember": -3, b"sunion": -2, b"sinter": -2, b"sdiff": -2,
                     b"zadd": -4, b"zrem": -3, b"zscore": 3, b"zrange": -4,
+                    b"zincrby": 4, b"zrank": 3, b"zrevrank": 3, b"zrevrange": -4, b"zcount": 4,
                 }
-                multi1 = {b"del", b"exists", b"unlink", b"touch", b"mget"}
+                dual = {
+                    b"rename": [b"OW", b"update"],
+                    b"renamenx": [b"OW", b"insert"],
+                }
+                multi1 = {b"del", b"exists", b"unlink", b"touch", b"mget", b"sunion", b"sinter", b"sdiff"}
                 multi2 = {b"mset", b"msetnx"}
-                self.assertEqual({name for name, row in rows.items() if row[3:6] != [0, 0, 0]}, set(flags))
+                self.assertEqual({name for name, row in rows.items() if row[3:6] != [0, 0, 0]}, set(flags) | set(dual))
+                for name, dst_flags in dual.items():
+                    row = rows[name]
+                    self.assertEqual(len(row), 10)
+                    self.assertEqual(row[1], 3)
+                    self.assertEqual(row[3:6], [1, 2, 1])
+                    self.assertEqual(len(row[8]), 2)
+                    self.assertEqual(row[8][0][b"flags"] if mode == 3 else row[8][0][1], [b"RW", b"access", b"delete"])
+                    self.assertEqual(row[8][1][b"flags"] if mode == 3 else row[8][1][1], dst_flags)
+                    if mode == 3:
+                        self.assertEqual(row[8][0][b"begin_search"][b"spec"], {b"index": 1})
+                        self.assertEqual(row[8][1][b"begin_search"][b"spec"], {b"index": 2})
+                        self.assertEqual(row[8][0][b"find_keys"][b"spec"], {b"lastkey": 0, b"keystep": 1, b"limit": 0})
+                        self.assertEqual(row[8][1][b"find_keys"][b"spec"], {b"lastkey": 0, b"keystep": 1, b"limit": 0})
                 for name, keys in flags.items():
                     arity = arities.get(name, 2)
                     row = rows[name]
@@ -156,6 +179,11 @@ class Discovery(unittest.TestCase):
                         self.assertEqual(row[8][0][b"begin_search"][b"spec"], {b"index": 1})
                         self.assertEqual(row[8][0][b"find_keys"][b"spec"],
                                          {b"lastkey": lastkey, b"keystep": keystep, b"limit": 0})
+                for flush_name in (b"flushdb", b"flushall"):
+                    self.assertEqual(rows[flush_name][1], -1)
+                    self.assertEqual(rows[flush_name][2], [b"write"])
+                    self.assertEqual(rows[flush_name][3:6], [0, 0, 0])
+                    self.assertEqual(rows[flush_name][8], [])
                 self.assertIsInstance(c.command("COMMAND", "bad"), Error)
 
     def test_info_storage_and_cluster_sections(self):

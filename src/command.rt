@@ -965,6 +965,10 @@ impl Store {
                     out.extend_from_slice(crate::coll_live::NOT_VOLATILE);
                     return;
                 }
+                if crate::coll_live::is_keyspace(request.args[0]) {
+                    out.extend_from_slice(crate::coll_live::KEYSPACE_NOT_VOLATILE);
+                    return;
+                }
                 session.control(request, &self.topology, &self.journal, now, stats, out);
                 return;
             }

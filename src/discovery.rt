@@ -171,7 +171,9 @@ enum Keys {
     Read,         // RO, access
     Write,        // OW, update
     Modify,       // RW, access, update
-    ModifyUpdate, // RW, update (setrange)
+    ModifyUpdate, // RW, update (setrange, hset, lpush, rpush, lset, sadd, zadd)
+    ModifyInsert, // RW, insert (hsetnx)
+    ModifyDelete, // RW, delete (ltrim, lrem)
     Remove,       // RM, delete
     Take,         // RW, access, delete
     MultiInspect, // RO, multi-key step 1
@@ -179,10 +181,12 @@ enum Keys {
     MultiRemove,  // RM, delete, multi-key step 1
     MultiWrite,   // OW, update, multi-key step 2
     MultiInsert,  // OW, insert, multi-key step 2
+    Rename,       // idx 1 (RW, access, delete), idx 2 (OW, update)
+    RenameNx,     // idx 1 (RW, access, delete), idx 2 (OW, insert)
 }
 
 // Name, arity (negative for a minimum), command flag, and key access.
-const TABLE: [(&[u8], &[u8], &[u8], Keys); 72] = [
+const TABLE: [(&[u8], &[u8], &[u8], Keys); 92] = [
     (b"get", b"2", b"readonly", Keys::Read),
     (b"set", b"-3", b"write", Keys::Write),
     (b"del", b"-2", b"write", Keys::MultiRemove),
@@ -238,6 +242,10 @@ const TABLE: [(&[u8], &[u8], &[u8], Keys); 72] = [
     (b"hgetall", b"2", b"readonly", Keys::Read),
     (b"hmget", b"-3", b"readonly", Keys::Read),
     (b"hincrby", b"4", b"write", Keys::Modify),
+    (b"hkeys", b"2", b"readonly", Keys::Read),
+    (b"hvals", b"2", b"readonly", Keys::Read),
+    (b"hsetnx", b"4", b"write", Keys::ModifyInsert),
+    (b"hstrlen", b"3", b"readonly", Keys::Inspect),
     (b"lpush", b"-3", b"write", Keys::ModifyUpdate),
     (b"rpush", b"-3", b"write", Keys::ModifyUpdate),
     (b"lpop", b"2", b"write", Keys::Take),
@@ -245,16 +253,32 @@ const TABLE: [(&[u8], &[u8], &[u8], Keys); 72] = [
     (b"llen", b"2", b"readonly", Keys::Read),
     (b"lrange", b"4", b"readonly", Keys::Read),
     (b"lindex", b"3", b"readonly", Keys::Read),
+    (b"lset", b"4", b"write", Keys::ModifyUpdate),
+    (b"ltrim", b"4", b"write", Keys::ModifyDelete),
+    (b"lrem", b"4", b"write", Keys::ModifyDelete),
     (b"sadd", b"-3", b"write", Keys::ModifyUpdate),
     (b"srem", b"-3", b"write", Keys::Take),
     (b"sismember", b"3", b"readonly", Keys::Read),
     (b"smembers", b"2", b"readonly", Keys::Read),
     (b"scard", b"2", b"readonly", Keys::Read),
+    (b"smismember", b"-3", b"readonly", Keys::Read),
+    (b"sunion", b"-2", b"readonly", Keys::MultiRead),
+    (b"sinter", b"-2", b"readonly", Keys::MultiRead),
+    (b"sdiff", b"-2", b"readonly", Keys::MultiRead),
     (b"zadd", b"-4", b"write", Keys::ModifyUpdate),
     (b"zrem", b"-3", b"write", Keys::Take),
     (b"zscore", b"3", b"readonly", Keys::Read),
     (b"zrange", b"-4", b"readonly", Keys::Read),
     (b"zcard", b"2", b"readonly", Keys::Read),
+    (b"zincrby", b"4", b"write", Keys::Modify),
+    (b"zrank", b"3", b"readonly", Keys::Read),
+    (b"zrevrank", b"3", b"readonly", Keys::Read),
+    (b"zrevrange", b"-4", b"readonly", Keys::Read),
+    (b"zcount", b"4", b"readonly", Keys::Read),
+    (b"rename", b"3", b"write", Keys::Rename),
+    (b"renamenx", b"3", b"write", Keys::RenameNx),
+    (b"flushdb", b"-1", b"write", Keys::None),
+    (b"flushall", b"-1", b"write", Keys::None),
 ];
 
 #[total]
@@ -290,6 +314,14 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
             resp::bulk(out, b"RW");
             resp::bulk(out, b"update");
         }
+        Keys::ModifyInsert => {
+            resp::bulk(out, b"RW");
+            resp::bulk(out, b"insert");
+        }
+        Keys::ModifyDelete => {
+            resp::bulk(out, b"RW");
+            resp::bulk(out, b"delete");
+        }
         Keys::Remove | Keys::MultiRemove => {
             resp::bulk(out, b"RM");
             resp::bulk(out, b"delete");
@@ -299,12 +331,63 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
             resp::bulk(out, b"access");
             resp::bulk(out, b"delete");
         }
+        Keys::Rename | Keys::RenameNx => {}
     }
 }
 
 #[total]
+fn key_spec(out: &mut Vec<u8>, keys: Keys, index: usize, three: bool) {
+    if three { out.extend_from_slice(b"%3\r\n"); }
+    else { out.extend_from_slice(b"*6\r\n"); }
+    resp::bulk(out, b"flags");
+    flags(out, keys, three);
+    resp::bulk(out, b"begin_search");
+    if three { out.extend_from_slice(b"%2\r\n"); }
+    else { out.extend_from_slice(b"*4\r\n"); }
+    resp::bulk(out, b"type");
+    resp::bulk(out, b"index");
+    resp::bulk(out, b"spec");
+    if three { out.extend_from_slice(b"%1\r\n"); }
+    else { out.extend_from_slice(b"*2\r\n"); }
+    resp::bulk(out, b"index");
+    out.push(b':');
+    resp::decimal(out, index);
+    out.extend_from_slice(b"\r\n");
+    resp::bulk(out, b"find_keys");
+    if three { out.extend_from_slice(b"%2\r\n"); }
+    else { out.extend_from_slice(b"*4\r\n"); }
+    resp::bulk(out, b"type");
+    resp::bulk(out, b"range");
+    resp::bulk(out, b"spec");
+    if three { out.extend_from_slice(b"%3\r\n"); }
+    else { out.extend_from_slice(b"*6\r\n"); }
+    resp::bulk(out, b"lastkey");
+    match keys {
+        Keys::MultiInspect | Keys::MultiRead | Keys::MultiRemove
+        | Keys::MultiWrite | Keys::MultiInsert => {
+            if index == 1 && matches!(keys, Keys::MultiInspect | Keys::MultiRead | Keys::MultiRemove | Keys::MultiWrite | Keys::MultiInsert) {
+                out.extend_from_slice(b":-1\r\n");
+            } else {
+                out.extend_from_slice(b":0\r\n");
+            }
+        }
+        _ => out.extend_from_slice(b":0\r\n"),
+    }
+    resp::bulk(out, b"keystep");
+    match keys {
+        Keys::MultiWrite | Keys::MultiInsert => {
+            if index == 1 { out.extend_from_slice(b":2\r\n"); }
+            else { out.extend_from_slice(b":1\r\n"); }
+        }
+        _ => out.extend_from_slice(b":1\r\n"),
+    }
+    resp::bulk(out, b"limit");
+    out.extend_from_slice(b":0\r\n");
+}
+
+#[total]
 fn entry(out: &mut Vec<u8>, i: usize, three: bool)
-    requires { i < 72 }
+    requires { i < 92 }
 {
     let (name, arity, flag, keys) = TABLE[i];
     out.extend_from_slice(b"*10\r\n");
@@ -323,49 +406,27 @@ fn entry(out: &mut Vec<u8>, i: usize, three: bool)
         Keys::None => out.extend_from_slice(b":0\r\n:0\r\n:0\r\n"),
         Keys::MultiInspect | Keys::MultiRead | Keys::MultiRemove => out.extend_from_slice(b":1\r\n:-1\r\n:1\r\n"),
         Keys::MultiWrite | Keys::MultiInsert => out.extend_from_slice(b":1\r\n:-1\r\n:2\r\n"),
+        Keys::Rename | Keys::RenameNx => out.extend_from_slice(b":1\r\n:2\r\n:1\r\n"),
         _ => out.extend_from_slice(b":1\r\n:1\r\n:1\r\n"),
     }
     if three { out.extend_from_slice(b"~0\r\n~0\r\n"); }
     else { out.extend_from_slice(b"*0\r\n*0\r\n"); }
-    if let Keys::None = keys {
-        out.extend_from_slice(b"*0\r\n");
-    } else {
-        out.extend_from_slice(b"*1\r\n");
-        if three { out.extend_from_slice(b"%3\r\n"); }
-        else { out.extend_from_slice(b"*6\r\n"); }
-        resp::bulk(out, b"flags");
-        flags(out, keys, three);
-        resp::bulk(out, b"begin_search");
-        if three { out.extend_from_slice(b"%2\r\n"); }
-        else { out.extend_from_slice(b"*4\r\n"); }
-        resp::bulk(out, b"type");
-        resp::bulk(out, b"index");
-        resp::bulk(out, b"spec");
-        if three { out.extend_from_slice(b"%1\r\n"); }
-        else { out.extend_from_slice(b"*2\r\n"); }
-        resp::bulk(out, b"index");
-        out.extend_from_slice(b":1\r\n");
-        resp::bulk(out, b"find_keys");
-        if three { out.extend_from_slice(b"%2\r\n"); }
-        else { out.extend_from_slice(b"*4\r\n"); }
-        resp::bulk(out, b"type");
-        resp::bulk(out, b"range");
-        resp::bulk(out, b"spec");
-        if three { out.extend_from_slice(b"%3\r\n"); }
-        else { out.extend_from_slice(b"*6\r\n"); }
-        resp::bulk(out, b"lastkey");
-        match keys {
-            Keys::MultiInspect | Keys::MultiRead | Keys::MultiRemove
-            | Keys::MultiWrite | Keys::MultiInsert => out.extend_from_slice(b":-1\r\n"),
-            _ => out.extend_from_slice(b":0\r\n"),
+    match keys {
+        Keys::None => out.extend_from_slice(b"*0\r\n"),
+        Keys::Rename => {
+            out.extend_from_slice(b"*2\r\n");
+            key_spec(out, Keys::Take, 1, three);
+            key_spec(out, Keys::Write, 2, three);
         }
-        resp::bulk(out, b"keystep");
-        match keys {
-            Keys::MultiWrite | Keys::MultiInsert => out.extend_from_slice(b":2\r\n"),
-            _ => out.extend_from_slice(b":1\r\n"),
+        Keys::RenameNx => {
+            out.extend_from_slice(b"*2\r\n");
+            key_spec(out, Keys::Take, 1, three);
+            key_spec(out, Keys::MultiInsert, 2, three);
         }
-        resp::bulk(out, b"limit");
-        out.extend_from_slice(b":0\r\n");
+        _ => {
+            out.extend_from_slice(b"*1\r\n");
+            key_spec(out, keys, 1, three);
+        }
     }
     out.extend_from_slice(b"*0\r\n");
 }

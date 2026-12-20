@@ -15,8 +15,13 @@ ghost { from native.List use get_elem?, get_or };
 
 pub const WRONGTYPE: &[u8] = b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
 pub const NOT_VOLATILE: &[u8] = b"-ERR collections require volatile mode\r\n";
+pub const KEYSPACE_NOT_VOLATILE: &[u8] = b"-ERR keyspace commands require volatile mode\r\n";
 const HASH_INT: &[u8] = b"-ERR hash value is not an integer\r\n";
 const INVALID_FLOAT: &[u8] = b"-ERR value is not a valid float\r\n";
+const MIN_MAX_FLOAT: &[u8] = b"-ERR min or max is not a float\r\n";
+const NO_SUCH_KEY: &[u8] = b"-ERR no such key\r\n";
+const INDEX_RANGE: &[u8] = b"-ERR index out of range\r\n";
+const LREM_RANGE: &[u8] = b"-ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807\r\n";
 const OOM_FULL: &[u8] = b"-OOM bucket full\r\n";
 const MALFORMED: &[u8] = b"-ERR malformed collection\r\n";
 
@@ -38,13 +43,38 @@ pub fn is_collection(name: &[u8]) -> bool
     word(name, b"HSET") || word(name, b"HGET") || word(name, b"HDEL")
         || word(name, b"HEXISTS") || word(name, b"HLEN") || word(name, b"HGETALL")
         || word(name, b"HMGET") || word(name, b"HINCRBY")
+        || word(name, b"HKEYS") || word(name, b"HVALS") || word(name, b"HSETNX")
+        || word(name, b"HSTRLEN")
         || word(name, b"LPUSH") || word(name, b"RPUSH") || word(name, b"LPOP")
         || word(name, b"RPOP") || word(name, b"LLEN") || word(name, b"LRANGE")
-        || word(name, b"LINDEX")
+        || word(name, b"LINDEX") || word(name, b"LSET") || word(name, b"LTRIM")
+        || word(name, b"LREM")
         || word(name, b"SADD") || word(name, b"SREM") || word(name, b"SISMEMBER")
-        || word(name, b"SMEMBERS") || word(name, b"SCARD")
+        || word(name, b"SMEMBERS") || word(name, b"SCARD") || word(name, b"SMISMEMBER")
+        || word(name, b"SUNION") || word(name, b"SINTER") || word(name, b"SDIFF")
         || word(name, b"ZADD") || word(name, b"ZREM") || word(name, b"ZSCORE")
-        || word(name, b"ZRANGE") || word(name, b"ZCARD")
+        || word(name, b"ZRANGE") || word(name, b"ZCARD") || word(name, b"ZINCRBY")
+        || word(name, b"ZRANK") || word(name, b"ZREVRANK") || word(name, b"ZREVRANGE")
+        || word(name, b"ZCOUNT")
+}
+
+#[total]
+pub fn is_keyspace(name: &[u8]) -> bool
+    ensures not_ctl {
+        result ≡ true →
+            (specs.fold name.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.fold name.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.fold name.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.fold name.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.fold name.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.fold name.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.fold name.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.fold name.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.fold name.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+{
+    word(name, b"RENAME") || word(name, b"RENAMENX")
+        || word(name, b"FLUSHDB") || word(name, b"FLUSHALL")
 }
 
 #[inline]
@@ -166,6 +196,31 @@ fn write_bulks(items: &[Vec<u8>], tag: u8, out: &mut Vec<u8>)
     let mut idx = 0usize;
     while idx < items.len() {
         resp::bulk(out, items[idx].as_slice());
+        idx += 1;
+    }
+}
+
+#[total]
+fn write_bools(flags: &[bool], out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    write_header_byte(b'*', flags.len(), out);
+    let mut idx = 0usize;
+    while idx < flags.len() {
+        if flags[idx] { out.extend_from_slice(b":1\r\n"); }
+        else { out.extend_from_slice(b":0\r\n"); }
+        idx += 1;
+    }
+}
+
+#[total]
+fn write_zeros(n: usize, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    write_header_byte(b'*', n, out);
+    let mut idx = 0usize;
+    while idx < n {
+        out.extend_from_slice(b":0\r\n");
         idx += 1;
     }
 }
@@ -374,6 +429,133 @@ fn apply_hincrby_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool
 }
 
 #[total]
+fn apply_hsetnx_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], i: usize, hit: bool, now: u64,
+    res: Result<(bool, Option<Vec<u8>>), Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, false, out),
+        Ok((true, Some(enc))) => {
+            if store_value(bucket, b, tag, evict, key, enc.as_slice(), TAG_HASH, i, hit, now, out) {
+                out.extend_from_slice(b":1\r\n");
+            }
+        }
+        Ok((false, None)) => out.extend_from_slice(b":0\r\n"),
+        Ok(_) => out.extend_from_slice(MALFORMED),
+    }
+}
+
+#[total]
+fn apply_lset_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], i: usize, hit: bool, now: u64,
+    res: Result<Option<Vec<u8>>, Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, false, out),
+        Ok(Some(enc)) => {
+            if store_value(bucket, b, tag, evict, key, enc.as_slice(), TAG_LIST, i, hit, now, out) {
+                out.extend_from_slice(b"+OK\r\n");
+            }
+        }
+        Ok(None) => out.extend_from_slice(INDEX_RANGE),
+    }
+}
+
+#[total]
+fn apply_ltrim_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], i: usize, hit: bool, now: u64,
+    res: Result<Option<Vec<u8>>, Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, false, out),
+        Ok(Some(enc)) => {
+            if store_value(bucket, b, tag, evict, key, enc.as_slice(), TAG_LIST, i, hit, now, out) {
+                out.extend_from_slice(b"+OK\r\n");
+            }
+        }
+        Ok(None) => {
+            if hit { bucket.erase(i); }
+            out.extend_from_slice(b"+OK\r\n");
+        }
+    }
+}
+
+#[total]
+fn apply_zincrby_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], i: usize, hit: bool, now: u64, three: bool,
+    res: Result<(Score, Vec<u8>), Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, false, out),
+        Ok((score, enc)) => {
+            if store_value(bucket, b, tag, evict, key, enc.as_slice(), TAG_ZSET, i, hit, now, out) {
+                write_score_reply(score, three, out);
+            }
+        }
+    }
+}
+
+#[total]
 fn tail_args<'a>(args: &[&'a [u8]; 7], count: usize) -> [&'a [u8]; 5] {
     let mut items: [&'a [u8]; 5] = [b""; 5];
     if count > 2 { items[0] = args[2]; }
@@ -487,13 +669,42 @@ fn run_hash(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
             }
         }
         // HINCRBY
-        _ => {
+        7 => {
             if let Err(_) = collections::parse_int(request.args[3]) {
                 out.extend_from_slice(command::INTEGER);
                 return;
             }
             let res = collections::hincrby(existing, request.args[2], request.args[3]);
             apply_hincrby_result(bucket, b, tag, evict, key, i, hit, now, res, out);
+        }
+        // HKEYS
+        8 => {
+            if !hit { out.extend_from_slice(b"*0\r\n"); return; }
+            match collections::hkeys(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(keys) => write_bulks(keys.as_slice(), b'*', out),
+            }
+        }
+        // HVALS
+        9 => {
+            if !hit { out.extend_from_slice(b"*0\r\n"); return; }
+            match collections::hvals(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(vals) => write_bulks(vals.as_slice(), b'*', out),
+            }
+        }
+        // HSETNX
+        10 => {
+            let res = collections::hsetnx(existing, request.args[2], request.args[3]);
+            apply_hsetnx_result(bucket, b, tag, evict, key, i, hit, now, res, out);
+        }
+        // HSTRLEN
+        _ => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::hstrlen(existing, request.args[2]) {
+                Err(e) => write_err(e, false, out),
+                Ok(n) => write_int(n, out),
+            }
         }
     }
 }
@@ -573,7 +784,7 @@ fn run_list(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
             }
         }
         // LINDEX
-        _ => {
+        6 => {
             if !hit { write_null(three, out); return; }
             let Ok(index) = collections::parse_int(request.args[2]) else {
                 out.extend_from_slice(command::INTEGER);
@@ -584,6 +795,44 @@ fn run_list(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
                 Ok(Some(elem)) => resp::bulk(out, elem.as_slice()),
                 Ok(None) => write_null(three, out),
             }
+        }
+        // LSET
+        7 => {
+            if !hit { out.extend_from_slice(NO_SUCH_KEY); return; }
+            let Ok(index) = collections::parse_int(request.args[2]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            let res = collections::lset(existing, index, request.args[3]);
+            apply_lset_result(bucket, b, tag, evict, key, i, hit, now, res, out);
+        }
+        // LTRIM
+        8 => {
+            let Ok(start) = collections::parse_int(request.args[2]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            let Ok(stop) = collections::parse_int(request.args[3]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            if !hit { out.extend_from_slice(b"+OK\r\n"); return; }
+            let res = collections::ltrim(existing, start, stop);
+            apply_ltrim_result(bucket, b, tag, evict, key, i, hit, now, res, out);
+        }
+        // LREM
+        _ => {
+            let Ok(cnt) = collections::parse_int(request.args[2]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            if cnt.neg && cnt.mag == 9223372036854775808 {
+                out.extend_from_slice(LREM_RANGE);
+                return;
+            }
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            let res = collections::lrem(existing, cnt, request.args[3]);
+            apply_rem_result(bucket, b, tag, evict, key, TAG_LIST, i, hit, now, res, out);
         }
     }
 }
@@ -658,11 +907,21 @@ fn run_set(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
             }
         }
         // SCARD
-        _ => {
+        4 => {
             if !hit { out.extend_from_slice(b":0\r\n"); return; }
             match collections::scard(existing) {
                 Err(e) => write_err(e, false, out),
                 Ok(n) => write_int(n, out),
+            }
+        }
+        // SMISMEMBER
+        _ => {
+            let n = request.count - 2;
+            if !hit { write_zeros(n, out); return; }
+            let items = tail_args(&request.args, request.count);
+            match collections::smismember(existing, &items[..n]) {
+                Err(e) => write_err(e, false, out),
+                Ok(flags) => write_bools(flags.as_slice(), out),
             }
         }
     }
@@ -755,9 +1014,69 @@ fn run_zset(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
             }
         }
         // ZCARD
-        _ => {
+        4 => {
             if !hit { out.extend_from_slice(b":0\r\n"); return; }
             match collections::zcard(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(n) => write_int(n, out),
+            }
+        }
+        // ZINCRBY
+        5 => {
+            let Ok(delta) = collections::parse_score(request.args[2]) else {
+                out.extend_from_slice(INVALID_FLOAT);
+                return;
+            };
+            let res = collections::zincrby(existing, delta, request.args[3]);
+            apply_zincrby_result(bucket, b, tag, evict, key, i, hit, now, three, res, out);
+        }
+        // ZRANK
+        6 => {
+            if !hit { write_null(three, out); return; }
+            match collections::zrank(existing, request.args[2]) {
+                Err(e) => write_err(e, false, out),
+                Ok(Some(pos)) => write_int(pos, out),
+                Ok(None) => write_null(three, out),
+            }
+        }
+        // ZREVRANK
+        7 => {
+            if !hit { write_null(three, out); return; }
+            match collections::zrevrank(existing, request.args[2]) {
+                Err(e) => write_err(e, false, out),
+                Ok(Some(pos)) => write_int(pos, out),
+                Ok(None) => write_null(three, out),
+            }
+        }
+        // ZREVRANGE
+        8 => {
+            let Ok(start) = collections::parse_int(request.args[2]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            let Ok(stop) = collections::parse_int(request.args[3]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            let withscores = request.count == 5;
+            if !hit { out.extend_from_slice(b"*0\r\n"); return; }
+            match collections::zrevrange(existing, start, stop, withscores) {
+                Err(e) => write_err(e, false, out),
+                Ok(entries) => write_zrange(entries.as_slice(), withscores, three, out),
+            }
+        }
+        // ZCOUNT
+        _ => {
+            let Ok(min) = collections::parse_bound(request.args[2]) else {
+                out.extend_from_slice(MIN_MAX_FLOAT);
+                return;
+            };
+            let Ok(max) = collections::parse_bound(request.args[3]) else {
+                out.extend_from_slice(MIN_MAX_FLOAT);
+                return;
+            };
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::zcount(existing, min, max) {
                 Err(e) => write_err(e, false, out),
                 Ok(n) => write_int(n, out),
             }
@@ -825,6 +1144,22 @@ fn decode_cmd(request: &Frame<'_>) -> Option<(u8, u8, Option<&'static [u8]>)>
         let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'hincrby' command\r\n".as_slice()) } else { None };
         return Some((TAG_HASH, 7, err));
     }
+    if word(name, b"HKEYS") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'hkeys' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 8, err));
+    }
+    if word(name, b"HVALS") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'hvals' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 9, err));
+    }
+    if word(name, b"HSETNX") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'hsetnx' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 10, err));
+    }
+    if word(name, b"HSTRLEN") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'hstrlen' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 11, err));
+    }
     // List
     if word(name, b"LPUSH") {
         let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'lpush' command\r\n".as_slice()) } else { None };
@@ -854,6 +1189,47 @@ fn decode_cmd(request: &Frame<'_>) -> Option<(u8, u8, Option<&'static [u8]>)>
         let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'lindex' command\r\n".as_slice()) } else { None };
         return Some((TAG_LIST, 6, err));
     }
+    if word(name, b"LSET") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'lset' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 7, err));
+    }
+    if word(name, b"LTRIM") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'ltrim' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 8, err));
+    }
+    if word(name, b"LREM") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'lrem' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 9, err));
+    }
+    decode_set_zset(request)
+}
+#[total]
+fn decode_set_zset(request: &Frame<'_>) -> Option<(u8, u8, Option<&'static [u8]>)>
+    requires count { 1 ≤ request.now.count }
+    ensures not_ctl {
+        result ≢ None →
+            (specs.name request.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.name request.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.name request.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.name request.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.name request.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.name request.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.name request.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.name request.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.name request.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+    ensures count_ok {
+        elim result [
+            Some triple ↦ elim triple.2 [
+                None ↦ (2 ≤ request.now.count) × (request.now.count ≤ 7)
+              | Some e ↦ 0 < length e.now
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    let name = request.args[0];
+    let c = request.count;
     // Set
     if word(name, b"SADD") {
         let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'sadd' command\r\n".as_slice()) } else { None };
@@ -874,6 +1250,10 @@ fn decode_cmd(request: &Frame<'_>) -> Option<(u8, u8, Option<&'static [u8]>)>
     if word(name, b"SCARD") {
         let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'scard' command\r\n".as_slice()) } else { None };
         return Some((TAG_SET, 4, err));
+    }
+    if word(name, b"SMISMEMBER") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'smismember' command\r\n".as_slice()) } else { None };
+        return Some((TAG_SET, 5, err));
     }
     // ZSet
     if word(name, b"ZADD") {
@@ -904,7 +1284,462 @@ fn decode_cmd(request: &Frame<'_>) -> Option<(u8, u8, Option<&'static [u8]>)>
         let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'zcard' command\r\n".as_slice()) } else { None };
         return Some((TAG_ZSET, 4, err));
     }
+    if word(name, b"ZINCRBY") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'zincrby' command\r\n".as_slice()) } else { None };
+        return Some((TAG_ZSET, 5, err));
+    }
+    if word(name, b"ZRANK") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'zrank' command\r\n".as_slice()) } else { None };
+        return Some((TAG_ZSET, 6, err));
+    }
+    if word(name, b"ZREVRANK") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'zrevrank' command\r\n".as_slice()) } else { None };
+        return Some((TAG_ZSET, 7, err));
+    }
+    if word(name, b"ZREVRANGE") {
+        let err = if c < 4 {
+            Some(b"-ERR wrong number of arguments for 'zrevrange' command\r\n".as_slice())
+        } else if c > 5 || (c == 5 && !word(request.args[4], b"WITHSCORES")) {
+            Some(command::BAD)
+        } else { None };
+        return Some((TAG_ZSET, 8, err));
+    }
+    if word(name, b"ZCOUNT") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'zcount' command\r\n".as_slice()) } else { None };
+        return Some((TAG_ZSET, 9, err));
+    }
     None
+}
+
+#[total]
+fn decode_set_multi(request: &Frame<'_>) -> Option<(u8, Option<&'static [u8]>)>
+    requires count { 1 ≤ request.now.count }
+    ensures not_ctl {
+        result ≢ None →
+            (specs.name request.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.name request.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.name request.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.name request.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.name request.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.name request.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.name request.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.name request.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.name request.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+    ensures count_ok {
+        elim result [
+            Some pair ↦ elim pair.1 [
+                None ↦ (2 ≤ request.now.count) × (request.now.count ≤ 7)
+              | Some e ↦ 0 < length e.now
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    let name = request.args[0];
+    let c = request.count;
+    if word(name, b"SUNION") {
+        let err = if c < 2 || c > 7 { Some(b"-ERR wrong number of arguments for 'sunion' command\r\n".as_slice()) } else { None };
+        return Some((0, err));
+    }
+    if word(name, b"SINTER") {
+        let err = if c < 2 || c > 7 { Some(b"-ERR wrong number of arguments for 'sinter' command\r\n".as_slice()) } else { None };
+        return Some((1, err));
+    }
+    if word(name, b"SDIFF") {
+        let err = if c < 2 || c > 7 { Some(b"-ERR wrong number of arguments for 'sdiff' command\r\n".as_slice()) } else { None };
+        return Some((2, err));
+    }
+    None
+}
+
+#[total]
+fn decode_rename(request: &Frame<'_>) -> Option<(bool, Option<&'static [u8]>)>
+    requires count { 1 ≤ request.now.count }
+    ensures not_ctl {
+        result ≢ None →
+            (specs.name request.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.name request.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.name request.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.name request.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.name request.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.name request.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.name request.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.name request.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.name request.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+    ensures count_ok {
+        elim result [
+            Some pair ↦ elim pair.1 [
+                None ↦ request.now.count ≡ 3
+              | Some e ↦ 0 < length e.now
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    let name = request.args[0];
+    let c = request.count;
+    if word(name, b"RENAME") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'rename' command\r\n".as_slice()) } else { None };
+        return Some((false, err));
+    }
+    if word(name, b"RENAMENX") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'renamenx' command\r\n".as_slice()) } else { None };
+        return Some((true, err));
+    }
+    None
+}
+
+#[total]
+fn decode_flush(request: &Frame<'_>) -> Option<Option<&'static [u8]>>
+    requires count { 1 ≤ request.now.count }
+    ensures not_ctl {
+        result ≢ None →
+            (specs.name request.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.name request.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.name request.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.name request.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.name request.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.name request.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.name request.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.name request.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.name request.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+    ensures err_ok {
+        elim result [
+            Some o ↦ elim o [
+                Some e ↦ 0 < length e.now
+              | None ↦ ⊤
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    let name = request.args[0];
+    if !word(name, b"FLUSHDB") && !word(name, b"FLUSHALL") {
+        return None;
+    }
+    if request.count == 1 {
+        return Some(None);
+    }
+    if request.count == 2 && (word(request.args[1], b"SYNC") || word(request.args[1], b"ASYNC")) {
+        return Some(None);
+    }
+    Some(Some(command::BAD))
+}
+
+#[total]
+fn all_keys_fit(request: &Frame<'_>) -> bool
+    requires count { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+{
+    let mut k = 1usize;
+    while k < request.count {
+        if request.args[k].len() > MAX_KEY { return false; }
+        k += 1;
+    }
+    true
+}
+
+#[total]
+fn read_set_bucket(bucket: &mut KeyedBucket, b: usize, tag: u8, key: &[u8], now: u64,
+    out: &mut Vec<u8>) -> Option<Vec<Vec<u8>>>
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output {
+        elim result [
+            Some _ ↦ out.new ≡ out.old
+          | None ↦ (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply)
+        ]
+    }
+{
+    bucket.adjust(now);
+    let mask = bucket.mask(tag, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if hit && bucket.kind(i) != TAG_SET {
+        out.extend_from_slice(WRONGTYPE);
+        return None;
+    }
+    if hit {
+        match collections::decode_set(bucket.rows()[i].value.as_slice()) {
+            Ok(ms) => Some(ms),
+            Err(e) => { write_err(e, false, out); None }
+        }
+    } else {
+        Some(Vec::new())
+    }
+}
+
+#[total]
+fn run_set_multi(cache: &mut Cache, request: &Frame<'_>, op: u8, now: u64, three: bool, out: &mut Vec<u8>)
+    requires seed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    requires count_ok { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures preserved {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut decoded: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut k = 1usize;
+    while k < request.count {
+        let key = request.args[k];
+        let loc = cache.locate_any(key);
+        let Some(list) = read_set_bucket(&mut cache.keyed[loc.0], loc.0, loc.1, key, now, out) else {
+            return;
+        };
+        decoded.push(list);
+        k += 1;
+    }
+    let result = if op == 0 {
+        collections::sunion_lists(decoded.as_slice())
+    } else if op == 1 {
+        collections::sinter_lists(decoded.as_slice())
+    } else {
+        collections::sdiff_lists(decoded.as_slice())
+    };
+    write_bulks(result.as_slice(), if three { b'~' } else { b'*' }, out);
+}
+
+#[total]
+fn rename_same(bucket: &mut KeyedBucket, b: usize, src: &[u8], src_tag: u8,
+    dst: &[u8], dst_tag: u8, nx: bool, now: u64, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires src_fp { src_tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 src.now }
+    requires dst_fp { dst_tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 dst.now }
+    requires key_fit { (length src.now ≤ 512) × (length dst.now ≤ 512) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 src.now ≡ b →
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 dst.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    bucket.adjust(now);
+    let src_mask = bucket.mask(src_tag, now);
+    let (src_i, src_hit) = policy::probe(bucket.rows(), src, now, src_mask);
+    if !src_hit {
+        out.extend_from_slice(NO_SUCH_KEY);
+        return;
+    }
+    if policy::same(src, dst) {
+        out.extend_from_slice(if nx { b":0\r\n" } else { b"+OK\r\n" });
+        return;
+    }
+    let val = bucket.rows()[src_i].value.to_vec();
+    let dl = kv::keep_deadline(bucket.rows()[src_i].deadline);
+    let kind = bucket.kind(src_i);
+    if val.len() > MAX_VALUE || (dl > 9223372036854775807 && dl != u64::MAX) {
+        out.extend_from_slice(command::SIZE);
+        return;
+    }
+    let dst_mask = bucket.mask(dst_tag, now);
+    let (dst_i, dst_hit) = policy::probe(bucket.rows(), dst, now, dst_mask);
+    if nx && dst_hit {
+        out.extend_from_slice(b":0\r\n");
+        return;
+    }
+    if dst_i < WAYS {
+        bucket.install(dst_i, dst, val.as_slice(), dl, dst_tag, dst_hit);
+        bucket.set_kind(dst_i, kind);
+        bucket.erase(src_i);
+    } else {
+        bucket.erase(src_i);
+        bucket.install(src_i, dst, val.as_slice(), dl, dst_tag, false);
+        bucket.set_kind(src_i, kind);
+    }
+    out.extend_from_slice(if nx { b":1\r\n" } else { b"+OK\r\n" });
+}
+
+#[total]
+fn rename_install_other(bucket: &mut KeyedBucket, b: usize, evict: bool,
+    dst: &[u8], dst_tag: u8, val: &[u8], dl: u64, kind: u8, nx: bool, now: u64,
+    out: &mut Vec<u8>) -> bool
+    requires address { b < 4096 }
+    requires dst_fp { dst_tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 dst.now }
+    requires key_fit { length dst.now ≤ 512 }
+    requires val_fit { length val.now ≤ 4096 }
+    requires dl_ok { ((dl ≤ 9223372036854775807) ⊎ (dl ≡ 18446744073709551615)) × (0 < dl) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 dst.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    bucket.adjust(now);
+    let dst_mask = bucket.mask(dst_tag, now);
+    let (dst_i, dst_hit) = policy::probe(bucket.rows(), dst, now, dst_mask);
+    if nx && dst_hit {
+        out.extend_from_slice(b":0\r\n");
+        return false;
+    }
+    if dst_i == WAYS {
+        if !evict {
+            out.extend_from_slice(OOM_FULL);
+            return false;
+        }
+        let v = bucket.evict_slot();
+        bucket.install(v, dst, val, dl, dst_tag, false);
+        bucket.set_kind(v, kind);
+    } else {
+        bucket.install(dst_i, dst, val, dl, dst_tag, dst_hit);
+        bucket.set_kind(dst_i, kind);
+    }
+    out.extend_from_slice(if nx { b":1\r\n" } else { b"+OK\r\n" });
+    true
+}
+
+#[total]
+fn rename_read_src(bucket: &mut KeyedBucket, src: &[u8], src_tag: u8, now: u64,
+    out: &mut Vec<u8>) -> Option<(usize, Vec<u8>, u64, u8)>
+    requires src_fp { src_tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 src.now }
+    requires time { now ≤ 9223372036854775807 }
+    ensures unchanged {
+        (bucket.new.cells ≡ bucket.old.cells) × (bucket.new.k0 ≡ bucket.old.k0)
+        × (bucket.new.k1 ≡ bucket.old.k1) × (bucket.new.clock ≡ bucket.old.clock)
+    }
+    ensures found {
+        elim result [
+            Some tup ↦
+                (tup.0 < length bucket.old.cells) × (tup.0 < 16)
+                × (length tup.1 ≤ 4096)
+                × ((tup.2 ≤ 9223372036854775807) ⊎ (tup.2 ≡ 18446744073709551615))
+                × (0 < tup.2)
+                × (out.new ≡ out.old)
+          | None ↦ (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply)
+        ]
+    }
+{
+    bucket.adjust(now);
+    let mask = bucket.mask(src_tag, now);
+    let (src_i, src_hit) = policy::probe(bucket.rows(), src, now, mask);
+    if !src_hit {
+        out.extend_from_slice(NO_SUCH_KEY);
+        return None;
+    }
+    let val = bucket.rows()[src_i].value.to_vec();
+    let dl = kv::keep_deadline(bucket.rows()[src_i].deadline);
+    if val.len() > MAX_VALUE || (dl > 9223372036854775807 && dl != u64::MAX) {
+        out.extend_from_slice(command::SIZE);
+        return None;
+    }
+    let kind = bucket.kind(src_i);
+    Some((src_i, val, dl, kind))
+}
+
+#[total]
+fn rename_erase_src(bucket: &mut KeyedBucket, b: usize, src_i: usize)
+    requires address { b < 4096 }
+    requires bound { src_i < length bucket.old.cells }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+{
+    bucket.erase(src_i);
+}
+
+#[total]
+fn run_rename(cache: &mut Cache, request: &Frame<'_>, nx: bool, now: u64, out: &mut Vec<u8>)
+    requires seed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    requires count_ok { request.now.count ≡ 3 }
+    requires keys_fit {
+        (length (get_or request.now.args 1 record { now = [] }).now ≤ 512)
+        × (length (get_or request.now.args 2 record { now = [] }).now ≤ 512)
+    }
+    requires time { now ≤ 9223372036854775807 }
+    ensures preserved {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let src = request.args[1];
+    let dst = request.args[2];
+    let src_loc = cache.locate_any(src);
+    let dst_loc = cache.locate_any(dst);
+    let evict = cache.evict;
+    if src_loc.0 == dst_loc.0 {
+        rename_same(&mut cache.keyed[src_loc.0], src_loc.0, src, src_loc.1, dst, dst_loc.1, nx, now, out);
+        return;
+    }
+    let Some((src_i, val, dl, kind)) = rename_read_src(&mut cache.keyed[src_loc.0], src, src_loc.1, now, out) else {
+        return;
+    };
+    if rename_install_other(&mut cache.keyed[dst_loc.0], dst_loc.0, evict, dst, dst_loc.1, val.as_slice(), dl, kind, nx, now, out) {
+        rename_erase_src(&mut cache.keyed[src_loc.0], src_loc.0, src_i);
+    }
+}
+
+#[total]
+fn clear_bucket(bucket: &mut KeyedBucket, b: usize)
+    requires address { b < 4096 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+{
+    let n = bucket.cells.len();
+    let mut j = 0usize;
+    while j < n {
+        bucket.erase(j);
+        j += 1;
+    }
+}
+
+#[total]
+fn run_flush(cache: &mut Cache, out: &mut Vec<u8>)
+    requires seed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    ensures preserved {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut b = 0usize;
+    while b < cache.keyed.len() {
+        clear_bucket(&mut cache.keyed[b], b);
+        b += 1;
+    }
+    out.extend_from_slice(b"+OK\r\n");
 }
 
 #[total]
@@ -966,23 +1801,61 @@ pub fn dispatch(cache: &mut Cache, topology: &Topology, request: &Frame<'_>,
         × (result ≡ true → (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply))
     }
 {
-    let Some((kind, op, maybe_err)) = decode_cmd(request) else {
-        return false;
-    };
-    if let Some(err) = maybe_err {
-        out.extend_from_slice(err);
+    if let Some((kind, op, maybe_err)) = decode_cmd(request) {
+        if let Some(err) = maybe_err {
+            out.extend_from_slice(err);
+            return true;
+        }
+        let key = request.args[1];
+        if key.len() > MAX_KEY {
+            out.extend_from_slice(command::SIZE);
+            return true;
+        }
+        if topology.redirect(key, out) {
+            return true;
+        }
+        let loc = cache.locate_any(key);
+        let evict = cache.evict;
+        run_kind(&mut cache.keyed[loc.0], loc.0, loc.1, evict, request, kind, op, now, three, out);
         return true;
     }
-    let key = request.args[1];
-    if key.len() > MAX_KEY {
-        out.extend_from_slice(command::SIZE);
+    if let Some((op, maybe_err)) = decode_set_multi(request) {
+        if let Some(err) = maybe_err {
+            out.extend_from_slice(err);
+            return true;
+        }
+        if !all_keys_fit(request) {
+            out.extend_from_slice(command::SIZE);
+            return true;
+        }
+        if topology.redirect_all(request, 1, out) {
+            return true;
+        }
+        run_set_multi(cache, request, op, now, three, out);
         return true;
     }
-    if topology.redirect(key, out) {
+    if let Some((nx, maybe_err)) = decode_rename(request) {
+        if let Some(err) = maybe_err {
+            out.extend_from_slice(err);
+            return true;
+        }
+        if request.args[1].len() > MAX_KEY || request.args[2].len() > MAX_KEY {
+            out.extend_from_slice(command::SIZE);
+            return true;
+        }
+        if topology.redirect_all(request, 1, out) {
+            return true;
+        }
+        run_rename(cache, request, nx, now, out);
         return true;
     }
-    let loc = cache.locate_any(key);
-    let evict = cache.evict;
-    run_kind(&mut cache.keyed[loc.0], loc.0, loc.1, evict, request, kind, op, now, three, out);
-    true
+    if let Some(maybe_err) = decode_flush(request) {
+        if let Some(err) = maybe_err {
+            out.extend_from_slice(err);
+            return true;
+        }
+        run_flush(cache, out);
+        return true;
+    }
+    false
 }
