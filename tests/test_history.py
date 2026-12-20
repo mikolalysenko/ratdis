@@ -522,7 +522,8 @@ class History(unittest.TestCase):
         rng = random.Random(901)
         oom_seen = 0
         with ExitStack() as stack:
-            port, _ = stack.enter_context(server())
+            d = stack.enter_context(tempfile.TemporaryDirectory())
+            port, _ = stack.enter_context(server("--dir", d, "--init"))
             clients = [stack.enter_context(Client(port)) for _ in range(4)]
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=4))
             clients[0].pipeline([("SET", k, b"pin") for k in pinned])

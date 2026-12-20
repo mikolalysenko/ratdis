@@ -1,7 +1,7 @@
 // One 16-lane control vector beside every bucket. The logical representation
 // remains a list of entries, just like the journal's physical row.
 #![dialect(Rust)]
-use crate::cache::{Entry, WAYS};
+use crate::cache::{Entry, Key, WAYS};
 use core::marker::Model;
 use core::simd::prelude::*;
 ghost { from native.Bits use test_bit };
@@ -144,5 +144,220 @@ impl Bucket {
     {
         self.cells.remove(i);
         self.tags.copy_within(i+1.., i);
+    }
+}
+
+// Volatile-mode bucket keyed by SipHash-2-4 (k0, k1) with a per-bucket clock cursor.
+pub struct KeyedBucket {
+    pub tags: [u8; WAYS],
+    pub until: u64,
+    pub cells: Vec<Entry>,
+    pub k0: u64,
+    pub k1: u64,
+    pub clock: u8,
+    pub ghost indexed: { specs.IndexedFor (Some (k0, k1)) cells tags until },
+}
+
+#[total]
+fn refresh_keyed(k0: u64, k1: u64, cells: &[Entry], tags: &mut [u8; WAYS], now: u64) -> u64
+    requires { specs.IndexedFor (Some (k0, k1)) cells.now tags.old 0 }
+    ensures { specs.IndexedFor (Some (k0, k1)) cells.now tags.new result }
+    ensures next { (now < result) ⊎ (now ≡ 18446744073709551615) }
+{
+    let mut next = u64::MAX;
+    let mut i = 0;
+    while i < cells.len() {
+        let deadline = cells[i].deadline;
+        if deadline <= now { tags[i] = 0; }
+        else { next = next.min(deadline); }
+        i += 1;
+    }
+    next
+}
+
+impl KeyedBucket {
+    #[total]
+    pub fn new(k0: u64, k1: u64) -> Self
+        ensures { (result.cells ≡ []) × (result.k0 ≡ k0) × (result.k1 ≡ k1) × (result.clock < 16) }
+    {
+        Self { tags: [0; WAYS], until: u64::MAX, cells: Vec::new(), k0, k1, clock: 0 }
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn rows(&self) -> &[Entry]
+        ensures { result.now ≡ self.now.cells }
+        ensures bound { length result.now ≤ 16 }
+    {
+        &self.cells
+    }
+
+    #[inline]
+    #[total]
+    pub fn adjust(&mut self, now: u64)
+        ensures {
+            (self.new.cells ≡ self.old.cells) × (self.new.k0 ≡ self.old.k0)
+            × (self.new.k1 ≡ self.old.k1) × (self.new.clock ≡ self.old.clock)
+        }
+    {
+        if now >= self.until {
+            self.until = refresh_keyed(self.k0, self.k1, &self.cells, &mut self.tags, now);
+        }
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn mask(&self, tag: u8, now: u64) -> u64
+        ensures skipped {
+            (j : ℕ) (e : specs.cache-Entry) → j < 16 → get_elem? self.now.cells j ≡ Some e →
+                test_bit result j ≡ false →
+                (now < e.deadline) × (specs.sip_fingerprint self.now.k0 self.now.k1 e.key ≢ tag)
+        }
+    {
+        if now >= self.until { return 65535; }
+        candidate(self.tags, tag)
+    }
+
+    // Advance the round-robin clock cursor and return the victim lane in 0..16.
+    #[total]
+    #[inline(always)]
+    pub fn evict_slot(&mut self) -> usize
+        ensures bound { result < 16 }
+        ensures unchanged {
+            (self.new.cells ≡ self.old.cells) × (self.new.k0 ≡ self.old.k0)
+            × (self.new.k1 ≡ self.old.k1) × (self.new.clock < 16)
+        }
+    {
+        let v = (self.clock & 15) as usize;
+        self.clock = ((v as u8) + 1) & 15;
+        v
+    }
+
+    // Advance the clock cursor skipping up to two protected keys from the same MSET/MSETNX.
+    #[total]
+    pub fn evict_slot_avoiding(&mut self, skip1: Option<&[u8]>, skip2: Option<&[u8]>) -> usize
+        requires full { length self.old.cells ≡ 16 }
+        ensures bound { result < 16 }
+        ensures unchanged {
+            (self.new.cells ≡ self.old.cells) × (self.new.k0 ≡ self.old.k0)
+            × (self.new.k1 ≡ self.old.k1) × (self.new.clock < 16)
+        }
+    {
+        let mut v = (self.clock & 15) as usize;
+        let mut steps = 0usize;
+        while steps < 3 {
+            let k = self.cells[v].key.as_slice();
+            let hit1 = match skip1 { Some(s) => k == s, None => false };
+            let hit2 = match skip2 { Some(s) => k == s, None => false };
+            if !hit1 && !hit2 { break; }
+            v = (v + 1) & 15;
+            steps += 1;
+        }
+        self.clock = ((v as u8) + 1) & 15;
+        v
+    }
+
+    #[total]
+    pub fn install(&mut self, i: usize, key: &[u8], value: &[u8], deadline: u64,
+        tag: u8, hit: bool)
+        requires fingerprint { tag ≡ specs.sip_fingerprint self.old.k0 self.old.k1 key.now }
+        requires reuse {
+            hit ≡ true → (e : specs.cache-Entry) → get_elem? self.old.cells i ≡ Some e → e.key ≡ key.now
+        }
+        requires position { i ≤ length self.old.cells }
+        requires capacity { i < 16 }
+        ensures meta {
+            (self.new.k0 ≡ self.old.k0) × (self.new.k1 ≡ self.old.k1)
+            × (self.new.clock ≡ self.old.clock)
+        }
+        ensures exact { self.new.cells ≡ specs.put self.old.cells i key.now value.now deadline }
+        ensures placement {
+            (b : ℕ) → specs.PlacedFor (Some (self.old.k0, self.old.k1)) self.old.cells b →
+            specs.ResidentFor (Some (self.old.k0, self.old.k1)) b
+                (record { key = key.now; value = value.now; deadline = deadline }) →
+            specs.PlacedFor (Some (self.new.k0, self.new.k1)) self.new.cells b
+        }
+        ensures size { length self.new.cells ≡ max (length self.old.cells) (i + 1) }
+        ensures unique {
+            (now : ℕ) → specs.Unique self.old.cells now →
+            specs.OnlyAt self.old.cells key.now now i → specs.Unique self.new.cells now
+        }
+    {
+        self.tags[i] = control(tag, deadline);
+        self.until = self.until.min(deadline);
+        if i == self.cells.len() {
+            self.cells.push(Entry { key: Key::new(key), value: value.to_vec(), deadline });
+        } else {
+            let e = &mut self.cells[i];
+            if !hit {
+                e.key.replace(key);
+            }
+            if e.value.len() == value.len() {
+                e.value.copy_from_slice(value);
+            } else if e.value.capacity() > value.len().saturating_mul(2) && e.value.capacity() > 64 {
+                e.value = value.to_vec();
+            } else {
+                e.value.clear();
+                e.value.extend_from_slice(value);
+            }
+            e.deadline = deadline;
+        }
+    }
+
+    #[total]
+    pub fn retime(&mut self, i: usize, deadline: u64, tag: u8)
+        requires fingerprint {
+            (e : specs.cache-Entry) → get_elem? self.old.cells i ≡ Some e →
+            tag ≡ specs.sip_fingerprint self.old.k0 self.old.k1 e.key
+        }
+        requires live {
+            (e : specs.cache-Entry) → get_elem? self.old.cells i ≡ Some e → 0 < e.deadline
+        }
+        requires position { i < length self.old.cells }
+        requires capacity { i < 16 }
+        ensures meta {
+            (self.new.k0 ≡ self.old.k0) × (self.new.k1 ≡ self.old.k1)
+            × (self.new.clock ≡ self.old.clock)
+        }
+        ensures exact {
+            (e : specs.cache-Entry) → get_elem? self.old.cells i ≡ Some e →
+            self.new.cells ≡ specs.put self.old.cells i e.key e.value deadline
+        }
+        ensures placement {
+            (b : ℕ) → specs.PlacedFor (Some (self.old.k0, self.old.k1)) self.old.cells b →
+            ((deadline ≤ 9223372036854775807) ⊎ (deadline ≡ 18446744073709551615)) →
+            (0 < deadline) → specs.PlacedFor (Some (self.new.k0, self.new.k1)) self.new.cells b
+        }
+        ensures size { length self.new.cells ≡ length self.old.cells }
+        ensures unique {
+            (now : ℕ) → (e : specs.cache-Entry) → get_elem? self.old.cells i ≡ Some e →
+            specs.Unique self.old.cells now → specs.OnlyAt self.old.cells e.key now i →
+            specs.Unique self.new.cells now
+        }
+    {
+        self.tags[i] = control(tag, deadline);
+        self.until = self.until.min(deadline);
+        self.cells[i].deadline = deadline;
+    }
+
+    #[total]
+    pub fn erase(&mut self, i: usize)
+        requires { i < length self.old.cells }
+        ensures meta {
+            (self.new.k0 ≡ self.old.k0) × (self.new.k1 ≡ self.old.k1)
+            × (self.new.clock ≡ self.old.clock)
+        }
+        ensures exact { self.new.cells ≡ specs.clear self.old.cells i }
+        ensures placement {
+            (b : ℕ) → specs.PlacedFor (Some (self.old.k0, self.old.k1)) self.old.cells b →
+            specs.PlacedFor (Some (self.new.k0, self.new.k1)) self.new.cells b
+        }
+        ensures size { length self.new.cells ≡ length self.old.cells }
+        ensures unique {
+            (now : ℕ) → specs.Unique self.old.cells now → specs.Unique self.new.cells now
+        }
+    {
+        self.tags[i] = 0;
+        self.cells[i] = Entry { key: Key::new(b""), value: Vec::new(), deadline: 0 };
     }
 }

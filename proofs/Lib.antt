@@ -2,6 +2,61 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Guarantee
 from Rattle.ratdis.crate.needs use collections-cmp_bytes-returns-then-a-b-goal, collections-cmp_bytes-returns-then-a-b-2-goal
+from Rattle.ratdis.crate.needs use
+    filter-refresh_keyed-loop-i-preserved-goal,
+    filter-impl-KeyedBucket-install-invariant_of-self-goal,
+    filter-impl-KeyedBucket-install-returns-clause-placement-goal,
+    filter-impl-KeyedBucket-install-returns-clause-unique-goal,
+    filter-impl-KeyedBucket-retime-invariant_of-self-goal,
+    filter-impl-KeyedBucket-retime-returns-clause-placement-goal,
+    filter-impl-KeyedBucket-erase-invariant_of-self-goal,
+    filter-impl-KeyedBucket-erase-returns-clause-placement-goal,
+    net-visit_volatile-returns-else-peers-clause-sockets-goal,
+    net-visit_volatile-io-returns-else-peers-goal,
+    net-serve_volatile-loop-n-init-goal,
+    net-serve_volatile-loop-j-3-preserved-goal,
+    net-serve_volatile-loop-j-4-init-goal,
+    net-serve_volatile-loop-j-4-preserved-goal,
+    volatile-access_retime-returns-clause-placement-goal,
+    volatile-access_retime-returns-clause-preserves-goal,
+    volatile-access_arith-returns-clause-placement-goal,
+    volatile-access_arith-returns-clause-preserves-goal,
+    volatile-access_append-returns-then-hit-clause-placement-goal,
+    volatile-access_append-returns-then-hit-clause-preserves-goal,
+    volatile-access_append-returns-clause-placement-goal,
+    volatile-access_append-returns-clause-preserves-goal,
+    volatile-access_getex-returns-then-target-eq0-clause-placement-goal,
+    volatile-access_getex-returns-then-target-eq0-clause-preserves-goal,
+    volatile-access_getex-returns-clause-placement-goal,
+    volatile-access_getex-returns-clause-preserves-goal,
+    volatile-access_setrange-returns-then-hit-2-clause-placement-goal,
+    volatile-access_setrange-returns-then-hit-2-clause-preserves-goal,
+    volatile-access_setrange-returns-clause-placement-goal,
+    volatile-access_setrange-returns-clause-preserves-goal,
+    volatile-access-returns-clause-placement-goal,
+    volatile-access-returns-clause-preserves-goal,
+    volatile-access-returns-clause-output-goal,
+    volatile-read_exists-loop-k-preserved-goal,
+    volatile-read_mget-probe-i-requires-clause-skipped-goal,
+    volatile-read_mget-loop-m-preserved-goal,
+    volatile-erase_multi-loop-m-preserved-goal,
+    volatile-put_one-returns-then-i-eq16-clause-placement-goal,
+    volatile-put_one-returns-then-i-eq16-clause-preserves-goal,
+    volatile-put_one-returns-clause-placement-goal,
+    volatile-put_one-returns-clause-preserves-goal,
+    volatile-write_multi-probe-hit-requires-clause-skipped-goal,
+    volatile-write_multi-returns-then-hit-clause-preserved-goal,
+    volatile-write_multi-loop-p-preserved-goal,
+    volatile-write_multi-put_one-requires-clause-sizes-goal,
+    volatile-write_multi-loop-s-preserved-goal,
+    volatile-execute-returns-in-Multi-clause-keyed-goal,
+    volatile-execute-returns-clause-keyed-goal,
+    volatile-execute-returns-clause-output-goal
+from Rattle.ratdis.specs.Key use cache-Entry, filter-KeyedBucket
+from Rattle.ratdis.specs.Store use KeyedRow, KeyedSound, PlacedFor
+from Rattle.ratdis.specs.Map use Unique, OnlyAt
+from Rattle.ratdis.specs.SipHash use sip_bucket, sip_fingerprint
+from Rattle.ratdis.specs.View use found as view_found, missing as view_missing
 from Rattle.ratdis.specs.Handles use handles, retain_fd, stable as handles_stable, rearmed
 from Rattle.ratdis.crate.needs use net-serve-loop-j-3-init-goal, net-serve-loop-j-3-preserved-goal,
     net-visit-returns-else-peers-clause-sockets-goal, net-resolve-returns-else-peers-clause-sockets-goal,
@@ -347,7 +402,8 @@ from native.List use set, take, set-eq-take-append-cons-drop, length-take, lengt
     drop_left, drop-drop, drop-append_of_le, drop-append, drop_of_length-le, length, drop
 from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-◌, ◌++◌, ◌≡◌
 
-from Rattle.ratdis.specs.Filter use skipped, remove_indexed
+from Rattle.ratdis.specs.Filter use skipped, remove_indexed, TrackedFor
+from Rattle.ratdis.specs.Store use ResidentFor
 from Rattle.ratdis.crate.needs use filter-impl-Bucket-remove-invariant_of-self-goal
 from Rattle.ratdis.specs.Increment use ready as ready_to_replace
 from Rattle.ratdis.crate.needs use journal-accept-prove-goal
@@ -420,6 +476,21 @@ filter-advance-returns-clause-progress known =
         known.requires.1 known.requires.2 known.rest.is known.first.ensures.value
 
 pub ruleset filter-impl-Bucket-mask-default_tactic = (default_tactic, every)
+pub ruleset filter-impl-KeyedBucket-mask-default_tactic = (default_tactic, every)
+pub ruleset net-visit_volatile-default_tactic = (default_tactic, retain_fd, set-get_or)
+pub ruleset net-consume_volatile-default_tactic = (default_tactic, length-append)
+pub ruleset net-serve_volatile-default_tactic = (default_tactic, initial_slots, handles_stable, rearmed, inventory_after_sweep)
+pub ruleset volatile-access_retime-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-access_arith-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-access_append-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-access_getex-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-access_setrange-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-access-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-read_mget-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-read_exists-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-erase_multi-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-write_multi-default_tactic = (default_tactic, length-append, append_assoc)
+pub ruleset volatile-execute-default_tactic = (default_tactic, length-append, append_assoc, same_bytes)
 pub ruleset filter-impl-Bucket-peers-default_tactic = (default_tactic, every)
 pub ruleset policy-valid_bucket-default_tactic = (default_tactic, length-take)
 
@@ -4919,3 +4990,1152 @@ frontier-page-io-returns-then-not-pread_all-2 known =
         known.borrow-pread_all-2.new known.write_all.io known.pread_all-2.io false
         (grind only (known.pread_all-2.ensures.io, known.if-not-pread_all-2.is, known.requires.plain.extent.2, known.ranges.check-last_length, known.end-check)) in
     record { plain = _; io = (omega only (a.2, b.2, c.2, known.borrow-pread_all.length), λ ok. absurd (grind only ok)) }
+
+pub filter-refresh_keyed-loop-i-preserved {𝓁} : filter-refresh_keyed-loop-i-preserved-goal {𝓁}
+filter-refresh_keyed-loop-i-preserved known =
+    let cur = known.loop-i in
+    let step = known.if-deadline-now in
+    (omega (cur.invariant.0, known.loop-i-test.is, known.len.ensures.value),
+     cur.invariant.1,
+     elim step.branch [
+         inl expired ↦ grind only (cur.invariant.2, expired.next-is)
+       | inr live ↦ grind only (cur.invariant.2, live.if-deadline-now.is, live.min-next.ensures.value, live.next-is)
+     ],
+     λ j e at.
+        elim (same_or_not j cur.i) [
+            inl here ↦
+                let same_e : e ≡ known.element-cells.value = grind only (here, at, known.element-cells.is) in
+                elim step.branch [
+                    inl expired ↦
+                        inl (grind only (here, same_e, expired.tags-is, expired.element-tags.is,
+                            at_set_same cur.tags cur.i 0 (at_bound cur.tags cur.i expired.element-tags.is)))
+                  | inr live ↦
+                        let prev = cur.invariant.3 cur.i known.element-cells.value known.element-cells.is in
+                        let next_ok : (live.min-next.result ≤ e.deadline) ⊎ (get_elem? cur.tags cur.i ≡ Some 0) =
+                            grind only (prev, same_e, live.if-deadline-now.is, live.min-next.ensures.value) in
+                        elim next_ok [
+                            inl le ↦ grind only (here, same_e, live.tags-is, live.next-is, prev, le)
+                          | inr z ↦ inl (grind only (here, live.tags-is, z))
+                        ]
+                ]
+          | inr other ↦
+                let prev = cur.invariant.3 j e at in
+                elim step.branch [
+                    inl expired ↦
+                        let tag_eq : get_elem? step.tags j ≡ get_elem? cur.tags j =
+                            ap (λ xs. get_elem? xs j) expired.tags-is ∙ at_set_other cur.tags cur.i j 0 other in
+                        let idx_eq : ltb j known.i.result ≡ ltb j cur.i = grind only (other, known.i.is) in
+                        subst (λ t. TrackedFor (Some (known.args.k0, known.args.k1)) t e (cond (ltb j known.i.result) step.next 0))
+                            (sym tag_eq)
+                            (subst (λ b. TrackedFor (Some (known.args.k0, known.args.k1)) (get_elem? cur.tags j) e (cond b step.next 0))
+                                (sym idx_eq)
+                                (subst (λ n. TrackedFor (Some (known.args.k0, known.args.k1)) (get_elem? cur.tags j) e (cond (ltb j cur.i) n 0))
+                                    (sym expired.next-is) prev))
+                  | inr live ↦
+                        let idx_eq : ltb j known.i.result ≡ ltb j cur.i = grind only (other, known.i.is) in
+                        let tag_eq : get_elem? step.tags j ≡ get_elem? cur.tags j =
+                            ap (λ xs. get_elem? xs j) live.tags-is in
+                        subst (λ t. TrackedFor (Some (known.args.k0, known.args.k1)) t e (cond (ltb j known.i.result) step.next 0))
+                            (sym tag_eq)
+                            (subst (λ b. TrackedFor (Some (known.args.k0, known.args.k1)) (get_elem? cur.tags j) e (cond b step.next 0))
+                                (sym idx_eq)
+                                (elim prev [
+                                    inl z ↦ inl z
+                                  | inr p ↦ inr (p.0, grind only (p.1, live.next-is, live.min-next.ensures.value))
+                                ]))
+                ]
+        ])
+
+pub filter-impl-KeyedBucket-install-invariant_of-self {𝓁} : filter-impl-KeyedBucket-install-invariant_of-self-goal {𝓁}
+filter-impl-KeyedBucket-install-invariant_of-self known =
+    let a = known.args in
+    let old = known.ranges.self-invariant.indexed in
+    let tags_len : length a.self.old.tags ≡ 16 = known.ranges.self-tags-length in
+    let i_lt : a.i < length a.self.old.tags = omega only (tags_len, known.requires.capacity) in
+    let new_tags = set a.self.old.tags a.i known.control-tags.result in
+    record { indexed = (grind only (known.requires.position, known.requires.capacity, known.if-i-len.branch, known.len.ensures.value, length-set, length-append, old.0),
+     λ j e at.
+        elim (same_or_not j a.i) [
+            inl here ↦
+                let tag_eq : get_elem? new_tags j ≡ Some known.control-tags.result =
+                    grind only (here, at_set_same a.self.old.tags a.i known.control-tags.result i_lt) in
+                let e_ok : (e.key ≡ a.key.now) × (e.deadline ≡ a.deadline) =
+                    elim known.if-i-len.branch [
+                        inl push ↦
+                            let item : _ = record { key = push.new.result; value = push.to_vec.result; deadline = a.deadline } in
+                            grind only (here, at, push.self-cells-is, push.push.ensures.value, push.if-i-len.is, known.len.ensures.value,
+                                at_end a.self.old.cells item, push.new.ensures.value)
+                      | inr upd ↦
+                            let b_i = at_bound upd.deref_mut.result.old a.i upd.element-value.is in
+                            let ek : upd.if-not-hit.e-key ≡ a.key.now =
+                                elim upd.if-not-hit.branch [
+                                    inl miss ↦ grind only (miss.e-key-is, miss.replace.ensures.value)
+                                  | inr hit ↦ grind only (hit.e-key-is, hit.if-not-hit.is, upd.element-value.is, known.requires.reuse, upd.deref_mut.ensures.before)
+                                ] in
+                            grind only (here, at, upd.self-cells-is, upd.deref_mut.ensures.after, upd.end-value, upd.end-e, ek,
+                                at_set_same upd.deref_mut.result.old a.i upd.borrow-e.new b_i)
+                    ] in
+                elim (same_or_not a.deadline 0) [
+                    inl z ↦ inl (grind only (tag_eq, e_ok, z, known.control-tags.ensures.value))
+                  | inr nz ↦ inr (grind only (tag_eq, e_ok, nz, known.control-tags.ensures.value, known.requires.fingerprint),
+                                 grind only (e_ok, known.min-until.ensures.value))
+                ]
+          | inr other ↦
+                let tag_eq : get_elem? new_tags j ≡ get_elem? a.self.old.tags j =
+                    at_set_other a.self.old.tags a.i j known.control-tags.result other in
+                let old_at : get_elem? a.self.old.cells j ≡ Some e =
+                    elim known.if-i-len.branch [
+                        inl push ↦
+                            let item : _ = record { key = push.new.result; value = push.to_vec.result; deadline = a.deadline } in
+                            let len_new : length known.if-i-len.self-cells ≡ length a.self.old.cells + 1 =
+                                grind only (push.self-cells-is, push.push.ensures.value, length-append a.self.old.cells [ item ]) in
+                            let bound : j < length a.self.old.cells =
+                                omega only (other, at_bound _ j at, len_new, push.if-i-len.is, known.len.ensures.value) in
+                            grind only (other, at, push.self-cells-is, push.push.ensures.value,
+                                at_front a.self.old.cells [ item ] j bound)
+                      | inr upd ↦
+                            grind only (other, at, upd.self-cells-is, upd.deref_mut.ensures.after, upd.end-value, upd.deref_mut.ensures.before,
+                                at_set_other upd.deref_mut.result.old a.i j upd.borrow-e.new other)
+                    ] in
+                let prev = old.1 j e old_at in
+                subst (λ t. TrackedFor (Some (a.self.old.k0, a.self.old.k1)) t e known.min-until.result)
+                    (sym tag_eq)
+                    (elim prev [
+                        inl z ↦ inl z
+                      | inr p ↦ inr (p.0, grind only (p.1, known.min-until.ensures.value))
+                    ])
+        ]) }
+
+pub filter-impl-KeyedBucket-install-returns-clause-placement {𝓁} : filter-impl-KeyedBucket-install-returns-clause-placement-goal {𝓁}
+filter-impl-KeyedBucket-install-returns-clause-placement known b placed resident j e at =
+    let a = known.args in
+    elim (same_or_not j a.i) [
+        inl here ↦
+            let e_eq : e ≡ record { key = a.key.now; value = a.value.now; deadline = a.deadline } =
+                elim known.if-i-len.branch [
+                    inl push ↦
+                        let item : _ = record { key = push.new.result; value = push.to_vec.result; deadline = a.deadline } in
+                        let ev : push.to_vec.result ≡ a.value.now = grind only (with_exact_clones, push.to_vec.ensures.value) in
+                        grind only (here, at, known.end-self, push.self-cells-is, push.push.ensures.value, push.if-i-len.is, known.len.ensures.value,
+                            at_end a.self.old.cells item, push.new.ensures.value, ev)
+                  | inr upd ↦
+                        let b_i = at_bound upd.deref_mut.result.old a.i upd.element-value.is in
+                        let ek : upd.if-not-hit.e-key ≡ a.key.now =
+                            elim upd.if-not-hit.branch [
+                                inl miss ↦ grind only (miss.e-key-is, miss.replace.ensures.value)
+                              | inr hit ↦ grind only (hit.e-key-is, hit.if-not-hit.is, upd.element-value.is, known.requires.reuse, upd.deref_mut.ensures.before)
+                            ] in
+                        let ev : upd.if-len-len.e-value ≡ a.value.now =
+                            elim upd.if-len-len.branch [
+                                inl same ↦ grind only (same.e-value-is, same.copy_from_slice.ensures.value, same.deref_mut-then-len-len.ensures.after)
+                              | inr diff ↦
+                                    elim diff.after-if-capacity-saturating_mul.branch [
+                                        inl fresh ↦ grind only (diff.e-value-is, fresh.e-value-is, with_exact_clones, fresh.to_vec-value.ensures.value)
+                                      | inr reuse ↦ grind only (diff.e-value-is, reuse.e-value-is, with_exact_clones, reuse.clear.ensures.empties, reuse.extend_from_slice.ensures.value)
+                                    ]
+                            ] in
+                        grind only (here, at, known.end-self, upd.self-cells-is, upd.deref_mut.ensures.after, upd.end-value, upd.end-e, ek, ev,
+                            at_set_same upd.deref_mut.result.old a.i upd.borrow-e.new b_i)
+                ] in
+            grind only (e_eq, resident, known.end-self)
+      | inr other ↦
+            let old_at : get_elem? a.self.old.cells j ≡ Some e =
+                elim known.if-i-len.branch [
+                    inl push ↦
+                        let item : _ = record { key = push.new.result; value = push.to_vec.result; deadline = a.deadline } in
+                        let len_new : length known.if-i-len.self-cells ≡ length a.self.old.cells + 1 =
+                            grind only (push.self-cells-is, push.push.ensures.value, length-append a.self.old.cells [ item ]) in
+                        let at_new : get_elem? known.if-i-len.self-cells j ≡ Some e = grind only (at, known.end-self) in
+                        let bound : j < length a.self.old.cells =
+                            omega only (other, at_bound known.if-i-len.self-cells j at_new, len_new, push.if-i-len.is, known.len.ensures.value) in
+                        grind only (other, at, known.end-self, push.self-cells-is, push.push.ensures.value,
+                            at_front a.self.old.cells [ item ] j bound)
+                  | inr upd ↦
+                        grind only (other, at, known.end-self, upd.self-cells-is, upd.deref_mut.ensures.after, upd.end-value, upd.deref_mut.ensures.before,
+                            at_set_other upd.deref_mut.result.old a.i j upd.borrow-e.new other)
+                ] in
+            grind only (placed j e old_at, known.end-self)
+    ]
+
+pub filter-impl-KeyedBucket-install-returns-clause-unique {𝓁} : filter-impl-KeyedBucket-install-returns-clause-unique-goal {𝓁}
+filter-impl-KeyedBucket-install-returns-clause-unique known now uniq only_at =
+    let a = known.args in
+    let old_at_other : (j : ℕ) (ej : _) → j ≢ a.i → get_elem? a.self.new.cells j ≡ Some ej →
+        get_elem? a.self.old.cells j ≡ Some ej =
+        λ j ej jn aj. elim known.if-i-len.branch [
+            inl push ↦
+                let item : _ = record { key = push.new.result; value = push.to_vec.result; deadline = a.deadline } in
+                let len_new : length a.self.new.cells ≡ length a.self.old.cells + 1 =
+                    grind only (known.end-self, push.self-cells-is, push.push.ensures.value, length-append a.self.old.cells [ item ]) in
+                let bound : j < length a.self.old.cells =
+                    omega (jn, at_bound a.self.new.cells j aj, len_new, known.len.ensures.value, push.if-i-len.is) in
+                grind only (aj, known.end-self, push.self-cells-is, push.push.ensures.value, at_front a.self.old.cells [ item ] j bound)
+          | inr upd ↦
+                grind only (jn, aj, known.end-self, upd.self-cells-is, upd.deref_mut.ensures.after, upd.end-value, upd.deref_mut.ensures.before,
+                    at_set_other upd.deref_mut.result.old a.i j upd.borrow-e.new jn)
+        ] in
+    let key_at_i : (ej : _) → get_elem? a.self.new.cells a.i ≡ Some ej → ej.key ≡ a.key.now =
+        λ ej aj. elim known.if-i-len.branch [
+            inl push ↦
+                let item : _ = record { key = push.new.result; value = push.to_vec.result; deadline = a.deadline } in
+                grind only (aj, known.end-self, push.self-cells-is, push.push.ensures.value, push.if-i-len.is, known.len.ensures.value,
+                    at_end a.self.old.cells item, push.new.ensures.value)
+          | inr upd ↦
+                let b_i = at_bound upd.deref_mut.result.old a.i upd.element-value.is in
+                let ek : upd.if-not-hit.e-key ≡ a.key.now =
+                    elim upd.if-not-hit.branch [
+                        inl miss ↦ grind only (miss.e-key-is, miss.replace.ensures.value)
+                      | inr hit ↦ grind only (hit.e-key-is, hit.if-not-hit.is, upd.element-value.is, known.requires.reuse, upd.deref_mut.ensures.before)
+                    ] in
+                grind only (aj, known.end-self, upd.self-cells-is, upd.deref_mut.ensures.after, upd.end-value, upd.end-e, ek,
+                    at_set_same upd.deref_mut.result.old a.i upd.borrow-e.new b_i)
+        ] in
+    λ x y ex ey ax ay lx ly same.
+        elim (same_or_not x a.i) [
+            inl xi ↦
+                elim (same_or_not y a.i) [
+                    inl yi ↦ grind only (xi, yi)
+                  | inr yn ↦
+                        let oy = old_at_other y ey yn ay in
+                        let ek = key_at_i ex (grind only (xi, ax)) in
+                        absurd (yn (only_at y ey oy ly (grind only (same, ek))))
+                ]
+          | inr xn ↦
+                elim (same_or_not y a.i) [
+                    inl yi ↦
+                        let ox = old_at_other x ex xn ax in
+                        let ek = key_at_i ey (grind only (yi, ay)) in
+                        absurd (xn (only_at x ex ox lx (grind only (same, ek))))
+                  | inr yn ↦
+                        uniq x y ex ey (old_at_other x ex xn ax) (old_at_other y ey yn ay) lx ly same
+                ]
+        ]
+
+pub filter-impl-KeyedBucket-retime-invariant_of-self {𝓁} : filter-impl-KeyedBucket-retime-invariant_of-self-goal {𝓁}
+filter-impl-KeyedBucket-retime-invariant_of-self known =
+    let a = known.args in
+    let old = known.ranges.self-invariant.indexed in
+    let i_lt : a.i < length a.self.old.tags = omega only (known.ranges.self-tags-length, known.requires.capacity) in
+    let bound_i = at_bound known.deref_mut.result.old a.i known.element-value.is in
+    record { indexed = (grind only (old.0, known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after, length-set),
+     λ j e at.
+        elim (same_or_not j a.i) [
+            inl here ↦
+                let tag_eq : get_elem? (set a.self.old.tags a.i known.control-tags.result) j ≡ Some known.control-tags.result =
+                    grind only (here, at_set_same a.self.old.tags a.i known.control-tags.result i_lt) in
+                let old_at : get_elem? a.self.old.cells a.i ≡ Some known.element-value.value =
+                    grind only (known.deref_mut.ensures.before, known.element-value.is) in
+                let fp = known.requires.fingerprint known.element-value.value old_at in
+                let e_eq : e ≡ record known.element-value.value { deadline = a.deadline } =
+                    grind only (here, at, known.end-value, known.deref_mut.ensures.after,
+                        at_set_same known.deref_mut.result.old a.i (record known.element-value.value { deadline = a.deadline }) bound_i) in
+                elim (same_or_not a.deadline 0) [
+                    inl z ↦ inl (grind only (tag_eq, z, known.control-tags.ensures.value))
+                  | inr nz ↦ inr (grind only (tag_eq, nz, e_eq, fp, known.control-tags.ensures.value),
+                                 grind only (e_eq, known.min-until.ensures.value))
+                ]
+          | inr other ↦
+                let tag_eq = at_set_other a.self.old.tags a.i j known.control-tags.result other in
+                let old_at : get_elem? a.self.old.cells j ≡ Some e =
+                    grind only (other, at, known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after,
+                        at_set_other known.deref_mut.result.old a.i j _ other) in
+                let prev = old.1 j e old_at in
+                subst (λ t. TrackedFor (Some (a.self.old.k0, a.self.old.k1)) t e known.min-until.result)
+                    (sym tag_eq)
+                    (elim prev [
+                        inl z ↦ inl z
+                      | inr p ↦ inr (p.0, grind only (p.1, known.min-until.ensures.value))
+                    ])
+        ]) }
+
+pub filter-impl-KeyedBucket-retime-returns-clause-placement {𝓁} : filter-impl-KeyedBucket-retime-returns-clause-placement-goal {𝓁}
+filter-impl-KeyedBucket-retime-returns-clause-placement known b placed bounded positive j e at =
+    let a = known.args in
+    let res : ResidentFor (Some (a.self.old.k0, a.self.old.k1)) b e =
+        elim (same_or_not j a.i) [
+            inl here ↦
+                let bound_i = at_bound known.deref_mut.result.old a.i known.element-value.is in
+                let old_at : get_elem? a.self.old.cells a.i ≡ Some known.element-value.value =
+                    grind only (known.deref_mut.ensures.before, known.element-value.is) in
+                let was = known.requires.live known.element-value.value old_at in
+                let old = placed a.i known.element-value.value old_at in
+                let same_e = at_set_same known.deref_mut.result.old a.i
+                    (record known.element-value.value { deadline = a.deadline }) bound_i in
+                grind only (here, at, known.end-self, known.end-value, known.deref_mut.ensures.after, same_e, old, was, bounded, positive)
+          | inr other ↦
+                placed j e (grind only (other, at, known.end-self, known.end-value,
+                    known.deref_mut.ensures.before, known.deref_mut.ensures.after,
+                    at_set_other known.deref_mut.result.old a.i j _ other))
+        ] in
+    subst (λ p. ResidentFor (Some p) b e) (grind only known.end-self) res
+
+pub filter-impl-KeyedBucket-erase-invariant_of-self {𝓁} : filter-impl-KeyedBucket-erase-invariant_of-self-goal {𝓁}
+filter-impl-KeyedBucket-erase-invariant_of-self known =
+    let a = known.args in
+    let old = known.ranges.self-invariant.indexed in
+    let i_lt : a.i < length a.self.old.tags = omega only (known.ranges.self-tags-length, old.0, known.requires) in
+    record { indexed = (grind only (old.0, known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after, length-set),
+     λ j e at.
+        elim (same_or_not j a.i) [
+            inl here ↦ inl (grind only (here, at_set_same a.self.old.tags a.i 0 i_lt))
+          | inr other ↦
+                let tag_eq = at_set_other a.self.old.tags a.i j 0 other in
+                let old_at : get_elem? a.self.old.cells j ≡ Some e =
+                    grind only (other, at, known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after,
+                        at_set_other known.deref_mut.result.old a.i j _ other) in
+                subst (λ t. TrackedFor (Some (a.self.old.k0, a.self.old.k1)) t e a.self.old.until)
+                    (sym tag_eq) (old.1 j e old_at)
+        ]) }
+
+pub filter-impl-KeyedBucket-erase-returns-clause-placement {𝓁} : filter-impl-KeyedBucket-erase-returns-clause-placement-goal {𝓁}
+filter-impl-KeyedBucket-erase-returns-clause-placement known b placed j e at =
+    let a = known.args in
+    let res : ResidentFor (Some (a.self.old.k0, a.self.old.k1)) b e =
+        elim (same_or_not j a.i) [
+            inl here ↦
+                let bound_i = at_bound known.deref_mut.result.old a.i known.element-value.is in
+                let blank : _ = record { key = known.new.result; value = known.new-2.result; deadline = 0 } in
+                let same_e = at_set_same known.deref_mut.result.old a.i blank bound_i in
+                grind only (here, at, known.end-self, known.end-value, known.deref_mut.ensures.after,
+                    same_e, known.new.ensures.value, known.new-2.ensures.value)
+          | inr other ↦
+                placed j e (grind only (other, at, known.end-self, known.end-value,
+                    known.deref_mut.ensures.before, known.deref_mut.ensures.after,
+                    at_set_other known.deref_mut.result.old a.i j _ other))
+        ] in
+    subst (λ p. ResidentFor (Some p) b e) (grind only known.end-self) res
+
+pub net-visit_volatile-returns-else-peers-clause-sockets {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-visit_volatile-returns-else-peers-clause-sockets-goal {𝓁}
+net-visit_volatile-returns-else-peers-clause-sockets _ known =
+    let a = known.args in
+    let cell = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old cell.value (at_bound a.peers.old a.token cell.is) in
+    grind only (cell.is, found, known.end-value, known.end-peers, set-get_or a.peers.old a.token cell.value)
+
+pub net-visit_volatile-io-returns-else-peers {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-visit_volatile-io-returns-else-peers-goal {𝓁}
+net-visit_volatile-io-returns-else-peers _ known =
+    let a = known.args in
+    let item = known.element-peers in
+    let found = get_elem?-eq-get_or a.peers.old item.value (at_bound a.peers.old a.token item.is) in
+    grind only (known.requires.plain, item.is, found, known.in-None.is, known.end-peers, known.end-cache,
+        known.end-value, set-get_or a.peers.old a.token item.value)
+
+pub net-serve_volatile-loop-n-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-serve_volatile-loop-n-init-goal {𝓁}
+net-serve_volatile-loop-n-init _ known =
+    (known.requires.none, known.requires.keyed, known.requires.configured,
+     (initial_slots known.capacity-cap.result known.pool-peers.result.0 known.pool-peers.result.1
+         known.pool-peers.ensures.created).1)
+
+pub net-serve_volatile-loop-j-3-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-serve_volatile-loop-j-3-preserved-goal {𝓁}
+net-serve_volatile-loop-j-3-preserved _ known =
+    let cur = known.loop-j-3 in
+    let same : handles known.borrow-deref_mut-2.new ≡ handles cur.peers =
+        grind only (known.deref_mut-2.ensures, with_elements, known.visit_volatile-actions.ensures.sockets) in
+    let valid = handles_stable cur.peers known.borrow-deref_mut-2.new known.loop-j-2.free same cur.invariant.3 in
+    let k = cur.invariant.1 in
+    let kept = known.visit_volatile-actions.ensures.keyed in
+    (cur.invariant.0, (k.0, k.1, grind only (k.2, kept.0), kept.2 k.0 k.1 k.2 k.3), cur.invariant.2, valid)
+
+pub net-serve_volatile-loop-j-4-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-serve_volatile-loop-j-4-init-goal {𝓁}
+net-serve_volatile-loop-j-4-init _ known =
+    let old = known.loop-j-3 in
+    let same : handles known.borrow-deref_mut-3.new ≡ handles old.peers =
+        grind only (known.deref_mut-3.ensures, with_elements, known.settle.ensures.sockets) in
+    let valid = handles_stable old.peers known.borrow-deref_mut-3.new known.loop-j-2.free same old.invariant.3 in
+    (grind only (known.flush-ok.ensures.publication, old.invariant.0), old.invariant.1, old.invariant.2, valid)
+
+pub net-serve_volatile-loop-j-4-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-serve_volatile-loop-j-4-preserved-goal {𝓁}
+net-serve_volatile-loop-j-4-preserved _ known =
+    let cur = known.loop-j-4 in
+    let valid = rearmed known.element-events.value known.element-actions.value cur.peers cur.free
+        known.borrow-deref_mut-4.new known.borrow-rearm.new
+        (grind only (known.deref_mut-4.ensures, with_elements, known.rearm.ensures.change)) cur.invariant.3 in
+    (cur.invariant.0, cur.invariant.1, cur.invariant.2, valid)
+
+keyed_only_at_evict : (es : List cache-Entry) (key : List ℕ) (now v : ℕ) →
+    length es ≤ 16 →
+    ((j : ℕ) (e : cache-Entry) → j < 16 → get_elem? es j ≡ Some e → now < e.deadline) →
+    ((j : ℕ) (e : cache-Entry) → j < 16 → get_elem? es j ≡ Some e → now < e.deadline → e.key ≢ key) →
+    OnlyAt es key 0 v
+keyed_only_at_evict es key now v len16 full miss j e at _ same =
+    let j_lt : j < 16 = omega only (at_bound es j at, len16) in
+    absurd (miss j e j_lt at (full j e j_lt at) same)
+
+keyed_sound_update : (k0 k1 b : ℕ) (rows : List filter-KeyedBucket) (old_kb new_kb : filter-KeyedBucket) →
+    KeyedSound k0 k1 rows →
+    get_elem? rows b ≡ Some old_kb →
+    new_kb.k0 ≡ old_kb.k0 → new_kb.k1 ≡ old_kb.k1 →
+    (length new_kb.cells ≤ 16) → Unique new_kb.cells 0 → PlacedFor (Some (k0, k1)) new_kb.cells b →
+    KeyedSound k0 k1 (set rows b new_kb)
+keyed_sound_update k0 k1 b rows old_kb new_kb sound at same0 same1 len16 uniq placed =
+    let b_lt : b < length rows = at_bound rows b at in
+    let old_row = sound.1 b old_kb at in
+    (grind only (sound.0, length-set),
+     λ j kb at_j. elim (same_or_not j b) [
+         inl here ↦
+             let eq_kb : kb ≡ new_kb = grind only (here, at_j, at_set_same rows b new_kb b_lt) in
+             subst (λ x. KeyedRow k0 k1 j x) (sym eq_kb)
+                 (grind only (here, same0, same1, old_row.0, old_row.1, len16, uniq, placed))
+       | inr other ↦
+             sound.1 j kb (grind only (other, at_j, at_set_other rows b j new_kb other))
+     ])
+
+keyed_sound_preserved_at : (k0 k1 b : ℕ) (rows : List filter-KeyedBucket) (old_kb new_kb : filter-KeyedBucket) →
+    KeyedSound k0 k1 rows →
+    get_elem? rows b ≡ Some old_kb →
+    new_kb.k0 ≡ old_kb.k0 → new_kb.k1 ≡ old_kb.k1 →
+    (PlacedFor (Some (old_kb.k0, old_kb.k1)) old_kb.cells b →
+        PlacedFor (Some (new_kb.k0, new_kb.k1)) new_kb.cells b) →
+    (length old_kb.cells ≤ 16 → Unique old_kb.cells 0 → (length new_kb.cells ≤ 16) × Unique new_kb.cells 0) →
+    KeyedSound k0 k1 (set rows b new_kb)
+keyed_sound_preserved_at k0 k1 b rows old_kb new_kb sound at same0 same1 place pres =
+    let row = sound.1 b old_kb at in
+    let pr = pres row.2 row.3 in
+    let pl : PlacedFor (Some (k0, k1)) new_kb.cells b =
+        grind only (place, row.0, row.1, same0, same1, row.4) in
+    keyed_sound_update k0 k1 b rows old_kb new_kb sound at same0 same1 pr.0 pr.1 pl
+
+view_missing_nonempty : (v : view-View) (three : Bool) → 0 < length (view_missing v three)
+view_missing_nonempty v three = elim v [
+    view-View.Value ↦ elim three [ true ↦ grind | false ↦ grind ]
+  | view-View.Count ↦ grind
+  | view-View.Length ↦ grind
+  | view-View.Kind ↦ grind
+  | view-View.Expiry _ _ ↦ grind
+  | view-View.Range _ _ _ _ ↦ grind
+]
+
+view_found_nonempty : (v : view-View) (val : List ℕ) (dl now : ℕ) → 0 < length (view_found v val dl now)
+view_found_nonempty v val dl now = elim v [
+    view-View.Value ↦ grind only (length-append)
+  | view-View.Count ↦ grind
+  | view-View.Length ↦ grind only (length-append)
+  | view-View.Kind ↦ grind
+  | view-View.Expiry _ _ ↦ grind only (length-append)
+  | view-View.Range _ _ _ _ ↦ grind only (length-append)
+]
+
+pub volatile-access_retime-returns-clause-placement {𝓁} : volatile-access_retime-returns-clause-placement-goal {𝓁}
+volatile-access_retime-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let bound : (a.request.now.deadline ≤ 9223372036854775807) ⊎ (a.request.now.deadline ≡ 18446744073709551615) =
+        known.requires.request.0.4 in
+    known.retime.ensures.placement a.b placed bound known.requires.request.2
+
+pub volatile-access_retime-returns-clause-preserves {𝓁} : volatile-access_retime-returns-clause-preserves-goal {𝓁}
+volatile-access_retime-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    let h = known.requires.selection.2 known.if-not-hit.is in
+    let e = h.1 in
+    let only_at : OnlyAt a.bucket.old.cells e.key 0 a.i =
+        subst (λ k. OnlyAt a.bucket.old.cells k 0 a.i) (sym h.3) (known.requires.selection.6 len16 uniq) in
+    (grind only (known.retime.ensures.size, len16),
+     known.retime.ensures.unique 0 e h.2 uniq only_at)
+
+pub volatile-access_arith-returns-clause-placement {𝓁} : volatile-access_arith-returns-clause-placement-goal {𝓁}
+volatile-access_arith-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let dl = known.if-hit-2.deadline in
+    let dl_ok : ((dl ≤ 9223372036854775807) ⊎ (dl ≡ 18446744073709551615)) × (0 < dl) =
+        elim known.if-hit-2.branch [
+            inl hit ↦
+                let h = known.requires.selection.2 hit.if-hit-2.is in
+                let old_at : get_elem? a.bucket.old.cells a.i ≡ Some hit.element-value.value =
+                    grind only (hit.rows-then-hit.ensures.value, hit.element-value.is) in
+                let old_r = placed a.i hit.element-value.value old_at in
+                let live : a.now < hit.element-value.value.deadline = grind only (h.2, h.4, old_at) in
+                grind only (hit.deadline-is, hit.keep_deadline-deadline.ensures.value, old_r.2, live)
+          | inr miss ↦ grind only (miss.deadline-is)
+        ] in
+    let val_ok : length known.index-val.result.now ≤ 4096 =
+        grind only (known.index-val.ensures.value, known.ranges-returned-buf.buf-length, known.format_int-start.ensures.bound, length-drop, length-take) in
+    let res : ResidentFor (Some (a.bucket.old.k0, a.bucket.old.k1)) a.b
+        (record { key = a.request.now.key.now; value = known.index-val.result.now; deadline = dl }) =
+        (known.requires.request.0.0, val_ok, dl_ok.0, (λ _. same_b), (λ z. absurd (omega only (z, dl_ok.1)))) in
+    elim known.if-i-eq16-2.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            let placed_mid : PlacedFor (Some (ev.borrow-evict_slot.new.k0, ev.borrow-evict_slot.new.k1)) ev.borrow-evict_slot.new.cells a.b =
+                grind only (placed, un) in
+            let res_mid : ResidentFor (Some (ev.borrow-evict_slot.new.k0, ev.borrow-evict_slot.new.k1)) a.b
+                (record { key = a.request.now.key.now; value = known.index-val.result.now; deadline = dl }) =
+                grind only (res, un) in
+            ev.install.ensures.placement a.b placed_mid res_mid
+      | inr keep ↦ keep.install-else-i-eq16.ensures.placement a.b placed res
+    ]
+
+pub volatile-access_arith-returns-clause-preserves {𝓁} : volatile-access_arith-returns-clause-preserves-goal {𝓁}
+volatile-access_arith-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    elim known.if-i-eq16-2.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            let miss = known.requires.selection.3 (grind only (known.requires.selection.2, ev.if-i-eq16-2.is)) in
+            let full = known.requires.selection.4 ev.if-i-eq16-2.is in
+            let only_at = keyed_only_at_evict ev.borrow-evict_slot.new.cells a.request.now.key.now a.now ev.evict_slot-v.result
+                (grind only (len16, un))
+                (grind only (full, un))
+                (grind only (miss, un)) in
+            (grind only (ev.install.ensures.size, ev.evict_slot-v.ensures.bound, len16, un),
+             ev.install.ensures.unique 0 (grind only (uniq, un)) only_at)
+      | inr keep ↦
+            (omega only (keep.install-else-i-eq16.ensures.size, known.requires.selection.1, keep.if-i-eq16-2.is, len16),
+             keep.install-else-i-eq16.ensures.unique 0 uniq (known.requires.selection.6 len16 uniq))
+    ]
+
+pub volatile-access_append-returns-then-hit-clause-placement {𝓁} : volatile-access_append-returns-then-hit-clause-placement-goal {𝓁}
+volatile-access_append-returns-then-hit-clause-placement known same_b placed =
+    let a = known.args in
+    let h = known.requires.selection.2 known.if-hit.is in
+    let old_at : get_elem? a.bucket.old.cells a.i ≡ Some known.element-value-2.value =
+        grind only (known.rows-then-hit.ensures.value, known.element-value-2.is) in
+    let old_r = placed a.i known.element-value-2.value old_at in
+    let live : a.now < known.element-value-2.value.deadline = grind only (h.2, h.4, old_at) in
+    let dl = known.keep_deadline-deadline.result in
+    let dl_ok : ((dl ≤ 9223372036854775807) ⊎ (dl ≡ 18446744073709551615)) × (0 < dl) =
+        grind only (known.keep_deadline-deadline.ensures.value, old_r.2, live) in
+    let merged_len : length known.deref.result.now ≤ 4096 =
+        grind only (with_exact_clones, known.deref.ensures.value, known.with_capacity-merged.ensures.value,
+            known.extend_from_slice-then-hit.ensures.value, known.extend_from_slice-then-hit-2.ensures.value,
+            known.as_slice.ensures.value, known.element-value-3.is, known.rows-then-hit-2.ensures.value,
+            known.rows.ensures.value, known.element-value.is, known.len-old_len.ensures.value,
+            known.len.ensures.value, known.if-old_len-gt4096.is, known.if-len-old_len.is, length-append) in
+    let res : ResidentFor (Some (a.bucket.old.k0, a.bucket.old.k1)) a.b
+        (record { key = a.request.now.key.now; value = known.deref.result.now; deadline = dl }) =
+        (known.requires.request.0.0, merged_len, dl_ok.0, (λ _. same_b), (λ z. absurd (omega only (z, dl_ok.1)))) in
+    known.install.ensures.placement a.b placed res
+
+pub volatile-access_append-returns-then-hit-clause-preserves {𝓁} : volatile-access_append-returns-then-hit-clause-preserves-goal {𝓁}
+volatile-access_append-returns-then-hit-clause-preserves known len16 uniq =
+    let a = known.args in
+    let h = known.requires.selection.2 known.if-hit.is in
+    (omega only (known.install.ensures.size, h.0, len16),
+     known.install.ensures.unique 0 uniq (known.requires.selection.6 len16 uniq))
+
+pub volatile-access_append-returns-clause-placement {𝓁} : volatile-access_append-returns-clause-placement-goal {𝓁}
+volatile-access_append-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let res : ResidentFor (Some (a.bucket.old.k0, a.bucket.old.k1)) a.b
+        (record { key = a.request.now.key.now; value = a.request.now.value.now; deadline = 18446744073709551615 }) =
+        (known.requires.request.0.0, known.requires.request.0.1, inr refl, (λ _. same_b), (λ z. absurd (omega only z))) in
+    elim known.if-i-eq16-2.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            ev.install-then-i-eq16.ensures.placement a.b (grind only (placed, un)) (grind only (res, un))
+      | inr keep ↦ keep.install-else-i-eq16.ensures.placement a.b placed res
+    ]
+
+pub volatile-access_append-returns-clause-preserves {𝓁} : volatile-access_append-returns-clause-preserves-goal {𝓁}
+volatile-access_append-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    elim known.if-i-eq16-2.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            let miss = known.requires.selection.3 known.if-hit.is in
+            let full = known.requires.selection.4 ev.if-i-eq16-2.is in
+            let only_at = keyed_only_at_evict ev.borrow-evict_slot.new.cells a.request.now.key.now a.now ev.evict_slot-v.result
+                (grind only (len16, un)) (grind only (full, un)) (grind only (miss, un)) in
+            (grind only (ev.install-then-i-eq16.ensures.size, ev.evict_slot-v.ensures.bound, len16, un),
+             ev.install-then-i-eq16.ensures.unique 0 (grind only (uniq, un)) only_at)
+      | inr keep ↦
+            (omega only (keep.install-else-i-eq16.ensures.size, known.requires.selection.1, keep.if-i-eq16-2.is, len16),
+             keep.install-else-i-eq16.ensures.unique 0 uniq (known.requires.selection.6 len16 uniq))
+    ]
+
+pub volatile-access_getex-returns-then-target-eq0-clause-placement {𝓁} : volatile-access_getex-returns-then-target-eq0-clause-placement-goal {𝓁}
+volatile-access_getex-returns-then-target-eq0-clause-placement known _ placed =
+    known.erase.ensures.placement known.args.b placed
+
+pub volatile-access_getex-returns-then-target-eq0-clause-preserves {𝓁} : volatile-access_getex-returns-then-target-eq0-clause-preserves-goal {𝓁}
+volatile-access_getex-returns-then-target-eq0-clause-preserves known len16 uniq =
+    (grind only (known.erase.ensures.size, len16), known.erase.ensures.unique 0 uniq)
+
+pub volatile-access_getex-returns-clause-placement {𝓁} : volatile-access_getex-returns-clause-placement-goal {𝓁}
+volatile-access_getex-returns-clause-placement known _ placed =
+    let a = known.args in
+    let wf = known.requires.request.1 in
+    let target_pos : 0 < a.target = omega only known.if-target-eq0-2.is in
+    let bound : (a.target ≤ 9223372036854775807) ⊎ (a.target ≡ 18446744073709551615) =
+        grind only (wf, known.requires.request.2, known.if-err.is, known.if-target-eq0-2.is) in
+    known.retime.ensures.placement a.b placed bound target_pos
+
+pub volatile-access_getex-returns-clause-preserves {𝓁} : volatile-access_getex-returns-clause-preserves-goal {𝓁}
+volatile-access_getex-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    let h = known.requires.selection.2 known.if-not-hit.is in
+    let e = h.1 in
+    let only_at : OnlyAt a.bucket.old.cells e.key 0 a.i =
+        subst (λ k. OnlyAt a.bucket.old.cells k 0 a.i) (sym h.3) (known.requires.selection.6 len16 uniq) in
+    (grind only (known.retime.ensures.size, len16),
+     known.retime.ensures.unique 0 e h.2 uniq only_at)
+
+pub volatile-access_setrange-returns-then-hit-2-clause-placement {𝓁} : volatile-access_setrange-returns-then-hit-2-clause-placement-goal {𝓁}
+volatile-access_setrange-returns-then-hit-2-clause-placement known same_b placed =
+    let a = known.args in
+    let h = known.requires.selection.2 known.if-hit-2.is in
+    let old_at : get_elem? a.bucket.old.cells a.i ≡ Some known.element-value-2.value =
+        grind only (known.rows-then-hit-2.ensures.value, known.element-value-2.is) in
+    let old_r = placed a.i known.element-value-2.value old_at in
+    let live : a.now < known.element-value-2.value.deadline = grind only (h.2, h.4, old_at) in
+    let dl = known.keep_deadline-deadline.result in
+    let dl_ok : ((dl ≤ 9223372036854775807) ⊎ (dl ≡ 18446744073709551615)) × (0 < dl) =
+        grind only (known.keep_deadline-deadline.ensures.value, old_r.2, live) in
+    let merged_len : length known.deref.result.now ≤ 4096 =
+        grind only (known.deref.ensures.value, known.build_setrange-merged.ensures.size) in
+    let res : ResidentFor (Some (a.bucket.old.k0, a.bucket.old.k1)) a.b
+        (record { key = a.request.now.key.now; value = known.deref.result.now; deadline = dl }) =
+        (known.requires.request.0.0, merged_len, dl_ok.0, (λ _. same_b), (λ z. absurd (omega only (z, dl_ok.1)))) in
+    known.install.ensures.placement a.b placed res
+
+pub volatile-access_setrange-returns-then-hit-2-clause-preserves {𝓁} : volatile-access_setrange-returns-then-hit-2-clause-preserves-goal {𝓁}
+volatile-access_setrange-returns-then-hit-2-clause-preserves known len16 uniq =
+    let a = known.args in
+    let h = known.requires.selection.2 known.if-hit-2.is in
+    (omega only (known.install.ensures.size, h.0, len16),
+     known.install.ensures.unique 0 uniq (known.requires.selection.6 len16 uniq))
+
+pub volatile-access_setrange-returns-clause-placement {𝓁} : volatile-access_setrange-returns-clause-placement-goal {𝓁}
+volatile-access_setrange-returns-clause-placement known same_b placed =
+    let a = known.args in
+    elim known.if-i-eq16-2.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            let vlen : length ev.deref-then-i-eq16.result.now ≤ 4096 =
+                grind only (ev.deref-then-i-eq16.ensures.value, known.zeros_plus-merged.ensures.size) in
+            let res : ResidentFor (Some (ev.borrow-evict_slot.new.k0, ev.borrow-evict_slot.new.k1)) a.b
+                (record { key = a.request.now.key.now; value = ev.deref-then-i-eq16.result.now; deadline = 18446744073709551615 }) =
+                (known.requires.request.0.0, vlen, inr refl, (λ _. grind only (same_b, un)), (λ z. absurd (omega only z))) in
+            ev.install-then-i-eq16.ensures.placement a.b (grind only (placed, un)) res
+      | inr keep ↦
+            let vlen : length keep.deref-else-i-eq16.result.now ≤ 4096 =
+                grind only (keep.deref-else-i-eq16.ensures.value, known.zeros_plus-merged.ensures.size) in
+            let res : ResidentFor (Some (a.bucket.old.k0, a.bucket.old.k1)) a.b
+                (record { key = a.request.now.key.now; value = keep.deref-else-i-eq16.result.now; deadline = 18446744073709551615 }) =
+                (known.requires.request.0.0, vlen, inr refl, (λ _. same_b), (λ z. absurd (omega only z))) in
+            keep.install-else-i-eq16.ensures.placement a.b placed res
+    ]
+
+pub volatile-access_setrange-returns-clause-preserves {𝓁} : volatile-access_setrange-returns-clause-preserves-goal {𝓁}
+volatile-access_setrange-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    elim known.if-i-eq16-2.branch [
+        inl ev ↦
+            let un = ev.evict_slot-v.ensures.unchanged in
+            let miss = known.requires.selection.3 known.if-hit-2.is in
+            let full = known.requires.selection.4 ev.if-i-eq16-2.is in
+            let only_at = keyed_only_at_evict ev.borrow-evict_slot.new.cells a.request.now.key.now a.now ev.evict_slot-v.result
+                (grind only (len16, un)) (grind only (full, un)) (grind only (miss, un)) in
+            (grind only (ev.install-then-i-eq16.ensures.size, ev.evict_slot-v.ensures.bound, len16, un),
+             ev.install-then-i-eq16.ensures.unique 0 (grind only (uniq, un)) only_at)
+      | inr keep ↦
+            (omega only (keep.install-else-i-eq16.ensures.size, known.requires.selection.1, keep.if-i-eq16-2.is, len16),
+             keep.install-else-i-eq16.ensures.unique 0 uniq (known.requires.selection.6 len16 uniq))
+    ]
+
+pub volatile-access-returns-clause-placement {𝓁} : volatile-access-returns-clause-placement-goal {𝓁}
+volatile-access-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let old_p : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let q = known.after-if-nx.q.now in
+    let sel : (q.key.now ≡ a.request.now.key.now) × Suitable q a.now =
+        elim known.after-if-nx.branch [
+            inl ch ↦ grind only (ch.q-is, ch.decide-chosen.ensures.key, ch.decide-chosen.ensures.valid)
+          | inr dr ↦ grind only (dr.q-is, known.requires.request.0)
+        ] in
+    elim known.if-set-3.branch [
+        inl wr ↦
+            let pos : 0 < q.deadline = grind only (wr.if-set-3.is, known.set.is) in
+            let res : ResidentFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) a.b
+                (record { key = q.key.now; value = q.value.now; deadline = q.deadline }) =
+                (sel.1.0, sel.1.1, sel.1.4, (λ _. grind only (same_b, adj, sel.0)), (λ z. absurd (omega only (z, pos)))) in
+            elim wr.if-i-eq16-then-set.branch [
+                inl ev ↦
+                    let un = ev.evict_slot-v.ensures.unchanged in
+                    ev.install.ensures.placement a.b (grind only (old_p, un)) (grind only (res, un))
+              | inr keep ↦ keep.install-else-i-eq16.ensures.placement a.b old_p res
+            ]
+      | inr other ↦ elim other.after-if-delete.branch [
+            inl er ↦ er.erase.ensures.placement a.b old_p
+          | inr sm ↦ grind only (old_p, sm.end-bucket)
+        ]
+    ]
+
+pub volatile-access-returns-clause-preserves {𝓁} : volatile-access-returns-clause-preserves-goal {𝓁}
+volatile-access-returns-clause-preserves known len16 uniq =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let len_adj : length known.borrow-adjust.new.cells ≤ 16 = grind only (len16, adj) in
+    let uniq_adj : Unique known.borrow-adjust.new.cells 0 = grind only (uniq, adj) in
+    let q = known.after-if-nx.q.now in
+    let q_key : q.key.now ≡ a.request.now.key.now =
+        elim known.after-if-nx.branch [
+            inl ch ↦ grind only (ch.q-is, ch.decide-chosen.ensures.key)
+          | inr dr ↦ grind only (dr.q-is)
+        ] in
+    let rows_eq : known.rows.result.now ≡ known.borrow-adjust.new.cells = known.rows.ensures.value in
+    let p = known.probe-i.ensures in
+    elim known.if-set-3.branch [
+        inl wr ↦ elim wr.if-i-eq16-then-set.branch [
+            inl ev ↦
+                let un = ev.evict_slot-v.ensures.unchanged in
+                let miss = p.miss (grind only (p.hit_index, ev.if-i-eq16-then-set.is)) in
+                let full = p.full ev.if-i-eq16-then-set.is in
+                let only_at = keyed_only_at_evict ev.borrow-evict_slot.new.cells q.key.now a.now ev.evict_slot-v.result
+                    (grind only (len_adj, un))
+                    (grind only (full, rows_eq, un))
+                    (grind only (miss, rows_eq, un, q_key)) in
+                (grind only (ev.install.ensures.size, ev.evict_slot-v.ensures.bound, len_adj, un),
+                 ev.install.ensures.unique 0 (grind only (uniq_adj, un)) only_at)
+          | inr keep ↦
+                let only_at = subst (λ es. OnlyAt es q.key.now 0 known.probe-i.result.0) rows_eq
+                    (subst (λ k. OnlyAt known.rows.result.now k 0 known.probe-i.result.0) (sym q_key)
+                        (p.durable_target (grind only (len_adj, rows_eq)) (grind only (uniq_adj, rows_eq)))) in
+                (omega only (keep.install-else-i-eq16.ensures.size, p.bound, keep.if-i-eq16-then-set.is, len_adj),
+                 keep.install-else-i-eq16.ensures.unique 0 uniq_adj only_at)
+        ]
+      | inr other ↦ elim other.after-if-delete.branch [
+            inl er ↦ (grind only (er.erase.ensures.size, len_adj), er.erase.ensures.unique 0 uniq_adj)
+          | inr sm ↦ grind only (len_adj, uniq_adj, sm.end-bucket)
+        ]
+    ]
+
+pub volatile-access-returns-clause-output {𝓁} : volatile-access-returns-clause-output-goal {𝓁}
+volatile-access-returns-clause-output known =
+    let a = known.args in
+    elim known.after-if-set-2.branch [
+        inl set_quiet ↦ elim set_quiet.after-match-view.branch [
+            inl cnt ↦ ([ 58, 49, 13, 10 ], grind only (with_exact_clones, cnt.extend_from_slice-in-Count.ensures.value), grind)
+          | inr def ↦ ([ 43, 79, 75, 13, 10 ], grind only (with_exact_clones, def.extend_from_slice-else-view.ensures.value), grind)
+        ]
+      | inr rest ↦ elim rest.after-if-past.branch [
+            inl past ↦ ([ 43, 79, 75, 13, 10 ], grind only (with_exact_clones, past.extend_from_slice-then-not-blocked.ensures.value), grind)
+          | inr rest2 ↦ elim rest2.after-if-not-get.branch [
+                inl blk ↦ (view_missing known.after-if-nx.q.now.view a.three, blk.absent.ensures.value,
+                    view_missing_nonempty known.after-if-nx.q.now.view a.three)
+              | inr rest3 ↦ elim rest3.if-hit.branch [
+                    inl hit ↦ (view_found known.after-if-nx.q.now.view hit.as_slice.result.now hit.element-value.value.deadline a.now,
+                        hit.present.ensures.value,
+                        view_found_nonempty known.after-if-nx.q.now.view hit.as_slice.result.now hit.element-value.value.deadline a.now)
+                  | inr miss ↦ (view_missing known.after-if-nx.q.now.view a.three, miss.absent-else-hit.ensures.value,
+                        view_missing_nonempty known.after-if-nx.q.now.view a.three)
+                ]
+            ]
+        ]
+    ]
+
+pub volatile-read_exists-loop-k-preserved {𝓁} : volatile-read_exists-loop-k-preserved-goal {𝓁}
+volatile-read_exists-loop-k-preserved known =
+    let cur = known.loop-k in
+    let a = known.args in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let adj = known.adjust.ensures.value in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let s_cur = cur.invariant.4 k0 k1 seed_eq s0 in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket.result.old
+                known.element-value.value known.borrow-bucket.new
+                (grind only (s_cur, loc_eq, known.deref_mut-bucket.ensures.before, with_elements))
+                known.element-value.is
+                (grind only (known.end-bucket, adj))
+                (grind only (known.end-bucket, adj))
+                (λ p. grind only (p, known.end-bucket, adj))
+                (λ l u. grind only (l, u, known.end-bucket, adj)) in
+            grind only (s_upd, known.end-value, known.deref_mut-bucket.ensures.after, with_elements) in
+    (omega only (cur.invariant.0, known.loop-k-test.is, known.k.is),
+     omega only (known.loop-k-test.is, known.k.is),
+     grind only (loc_eq, cur.invariant.2),
+     grind only (loc_eq, cur.invariant.3),
+     keyed_pres,
+     elim known.if-hit.branch [
+         inl h ↦ omega only (cur.invariant.0, cur.invariant.5, h.hits-is, h.hits.is, known.k.is)
+       | inr m ↦ omega only (cur.invariant.5, m.hits-is, known.k.is)
+     ])
+
+pub volatile-read_mget-probe-i-requires-clause-skipped {𝓁} : volatile-read_mget-probe-i-requires-clause-skipped-goal {𝓁}
+volatile-read_mget-probe-i-requires-clause-skipped known j e j_lt at bit =
+    let s = known.requires.seed in
+    let k0 = s.0 in
+    let k1 = s.1 in
+    let s_cur = known.loop-m.invariant.4 k0 k1 s.2 s.3 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let b = known.locate_any-loc.result.0 in
+    let row = s_cur.1 b known.element-value.value
+        (grind only (known.element-value.is, known.deref_mut-bucket.ensures.before, loc_eq, with_elements)) in
+    let adj = known.adjust.ensures.value in
+    let sk = known.mask-mask.ensures.skipped j e j_lt (grind only (at, known.rows.ensures.value)) bit in
+    let fp_eq : known.locate_any-loc.result.1 ≡ sip_fingerprint k0 k1 known.element-request-args.value.now =
+        grind only (known.locate_any-loc.ensures.fingerprint, known.loop-m.invariant.2, s.2) in
+    (sk.0, λ same. sk.1 (grind only (same, adj, row.0, row.1, fp_eq)))
+
+pub volatile-read_mget-loop-m-preserved {𝓁} : volatile-read_mget-loop-m-preserved-goal {𝓁}
+volatile-read_mget-loop-m-preserved known =
+    let cur = known.loop-m in
+    let a = known.args in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let adj = known.adjust.ensures.value in
+    let end_b : known.borrow-bucket.new ≡ known.borrow-adjust.new =
+        elim known.if-hit.branch [ inl h ↦ h.end-bucket | inr m ↦ m.end-bucket ] in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let s_cur = cur.invariant.4 k0 k1 seed_eq s0 in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket.result.old
+                known.element-value.value known.borrow-bucket.new
+                (grind only (s_cur, loc_eq, known.deref_mut-bucket.ensures.before, with_elements))
+                known.element-value.is
+                (grind only (end_b, adj))
+                (grind only (end_b, adj))
+                (λ p. grind only (p, end_b, adj))
+                (λ l u. grind only (l, u, end_b, adj)) in
+            grind only (s_upd, known.end-value, known.deref_mut-bucket.ensures.after, with_elements) in
+    let prev = cur.invariant.5 in
+    (omega only (cur.invariant.0, known.loop-m-test.is, known.m.is),
+     omega only (known.loop-m-test.is, known.m.is),
+     grind only (loc_eq, cur.invariant.2),
+     grind only (loc_eq, cur.invariant.3),
+     keyed_pres,
+     elim known.if-hit.branch [
+         inl h ↦ (prev.0 ++ Rattle.ratdis.specs.View.bulk h.element-value-2.value.value,
+             h.out-is ∙ h.bulk.ensures.exact
+                 ∙ ap (λ v. cur.out ++ Rattle.ratdis.specs.View.bulk v) h.as_slice.ensures.value
+                 ∙ ap (λ xs. xs ++ Rattle.ratdis.specs.View.bulk h.element-value-2.value.value) prev.1
+                 ∙ append_assoc a.out.old prev.0 (Rattle.ratdis.specs.View.bulk h.element-value-2.value.value),
+             grind only (prev.2, length-append))
+       | inr m ↦ (prev.0 ++ view_missing view-View.Value a.three,
+             grind only (prev.1, m.out-is, m.absent.ensures.value, append_assoc),
+             grind only (prev.2, length-append))
+     ])
+
+pub volatile-erase_multi-loop-m-preserved {𝓁} : volatile-erase_multi-loop-m-preserved-goal {𝓁}
+volatile-erase_multi-loop-m-preserved known =
+    let cur = known.loop-m in
+    let a = known.args in
+    elim known.if-not-key_dup_before.branch [
+        inl run ↦
+            let b = run.locate_any-loc.result.0 in
+            let loc_eq = run.locate_any-loc.ensures.unchanged in
+            let adj = run.adjust.ensures.value in
+            let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+                KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 run.borrow-deref_mut.new =
+                λ k0 k1 seed_eq s0.
+                    let s_cur = cur.invariant.5 k0 k1 seed_eq s0 in
+                    let s_upd : KeyedSound k0 k1 (set run.deref_mut-bucket.result.old b run.borrow-bucket.new) =
+                        elim run.if-hit.branch [
+                        inl er ↦
+                            keyed_sound_preserved_at k0 k1 b run.deref_mut-bucket.result.old
+                                run.element-value.value run.borrow-bucket.new
+                                (grind only (s_cur, loc_eq, run.deref_mut-bucket.ensures.before, with_elements))
+                                run.element-value.is
+                                (grind only (er.erase.ensures.meta, adj))
+                                (grind only (er.erase.ensures.meta, adj))
+                                (λ p. grind only (er.erase.ensures.placement b (grind only (p, adj)), adj))
+                                (λ l u. (grind only (er.erase.ensures.size, adj, l),
+                                         er.erase.ensures.unique 0 (grind only (u, adj))))
+                      | inr miss ↦
+                            keyed_sound_preserved_at k0 k1 b run.deref_mut-bucket.result.old
+                                run.element-value.value run.borrow-bucket.new
+                                (grind only (s_cur, loc_eq, run.deref_mut-bucket.ensures.before, with_elements))
+                                run.element-value.is
+                                (grind only (miss.end-bucket, adj))
+                                (grind only (miss.end-bucket, adj))
+                                (λ p. grind only (p, miss.end-bucket, adj))
+                                (λ l u. grind only (l, u, miss.end-bucket, adj))
+                    ] in
+                    grind only (s_upd, run.end-value, run.deref_mut-bucket.ensures.after, with_elements) in
+            (omega only (cur.invariant.0, known.loop-m-test.is, known.m.is),
+             omega only (known.loop-m-test.is, known.m.is),
+             elim run.if-hit.branch [
+                 inl er ↦ omega only (cur.invariant.0, cur.invariant.2, run.deleted-is, er.deleted-is, er.deleted.is, known.m.is)
+               | inr miss ↦ omega only (cur.invariant.2, run.deleted-is, miss.deleted-is, known.m.is)
+             ],
+             grind only (run.cache-is, loc_eq, cur.invariant.3),
+             grind only (run.cache-is, loc_eq, cur.invariant.4),
+             grind only (run.cache-is, keyed_pres))
+      | inr skip ↦
+            (omega only (cur.invariant.0, known.loop-m-test.is, known.m.is),
+             omega only (known.loop-m-test.is, known.m.is),
+             omega only (cur.invariant.2, skip.deleted-is, known.m.is),
+             grind only (skip.cache-is, cur.invariant.3),
+             grind only (skip.cache-is, cur.invariant.4),
+             grind only (skip.cache-is, cur.invariant.5))
+    ]
+
+pub volatile-put_one-returns-then-i-eq16-clause-placement {𝓁} : volatile-put_one-returns-then-i-eq16-clause-placement-goal {𝓁}
+volatile-put_one-returns-then-i-eq16-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let old_p : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    elim known.after-if-evict.branch [
+        inl ev ↦
+            let un = ev.evict_slot_avoiding-v.ensures.unchanged in
+            let res : ResidentFor (Some (ev.borrow-evict_slot_avoiding.new.k0, ev.borrow-evict_slot_avoiding.new.k1)) a.b
+                (record { key = a.key.now; value = a.val.now; deadline = 18446744073709551615 }) =
+                (known.requires.sizes.0, known.requires.sizes.1, inr refl,
+                 (λ _. grind only (same_b, adj, un)), (λ z. absurd (omega only z))) in
+            ev.install.ensures.placement a.b (grind only (old_p, un)) res
+      | inr keep ↦ grind only (old_p, keep.end-bucket)
+    ]
+
+pub volatile-put_one-returns-then-i-eq16-clause-preserves {𝓁} : volatile-put_one-returns-then-i-eq16-clause-preserves-goal {𝓁}
+volatile-put_one-returns-then-i-eq16-clause-preserves known len16 uniq =
+    let adj = known.adjust.ensures.value in
+    let len_adj : length known.borrow-adjust.new.cells ≤ 16 = grind only (len16, adj) in
+    let uniq_adj : Unique known.borrow-adjust.new.cells 0 = grind only (uniq, adj) in
+    let rows_eq = known.rows.ensures.value in
+    let p = known.probe-i.ensures in
+    elim known.after-if-evict.branch [
+        inl ev ↦
+            let un = ev.evict_slot_avoiding-v.ensures.unchanged in
+            let miss = p.miss (grind only (p.hit_index, known.if-i-eq16.is)) in
+            let full = p.full known.if-i-eq16.is in
+            let only_at = keyed_only_at_evict ev.borrow-evict_slot_avoiding.new.cells known.args.key.now known.args.now ev.evict_slot_avoiding-v.result
+                (grind only (len_adj, un))
+                (grind only (full, rows_eq, un))
+                (grind only (miss, rows_eq, un)) in
+            (grind only (ev.install.ensures.size, ev.evict_slot_avoiding-v.ensures.bound, len_adj, un),
+             ev.install.ensures.unique 0 (grind only (uniq_adj, un)) only_at)
+      | inr keep ↦ grind only (len_adj, uniq_adj, keep.end-bucket)
+    ]
+
+pub volatile-put_one-returns-clause-placement {𝓁} : volatile-put_one-returns-clause-placement-goal {𝓁}
+volatile-put_one-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let old_p : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let res : ResidentFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) a.b
+        (record { key = a.key.now; value = a.val.now; deadline = 18446744073709551615 }) =
+        (known.requires.sizes.0, known.requires.sizes.1, inr refl,
+         (λ _. grind only (same_b, adj)), (λ z. absurd (omega only z))) in
+    known.install-2.ensures.placement a.b old_p res
+
+pub volatile-put_one-returns-clause-preserves {𝓁} : volatile-put_one-returns-clause-preserves-goal {𝓁}
+volatile-put_one-returns-clause-preserves known len16 uniq =
+    let adj = known.adjust.ensures.value in
+    let len_adj : length known.borrow-adjust.new.cells ≤ 16 = grind only (len16, adj) in
+    let uniq_adj : Unique known.borrow-adjust.new.cells 0 = grind only (uniq, adj) in
+    let rows_eq = known.rows.ensures.value in
+    let p = known.probe-i.ensures in
+    let only_at = subst (λ es. OnlyAt es known.args.key.now 0 known.probe-i.result.0) rows_eq
+        (p.durable_target (grind only (len_adj, rows_eq)) (grind only (uniq_adj, rows_eq))) in
+    (omega only (known.install-2.ensures.size, p.bound, known.if-i-eq16.is, len_adj),
+     known.install-2.ensures.unique 0 uniq_adj only_at)
+
+pub volatile-write_multi-probe-hit-requires-clause-skipped {𝓁} : volatile-write_multi-probe-hit-requires-clause-skipped-goal {𝓁}
+volatile-write_multi-probe-hit-requires-clause-skipped known j e j_lt at bit =
+    let s = known.requires.seed in
+    let k0 = s.0 in
+    let k1 = s.1 in
+    let s_cur = known.loop-p.invariant.4 k0 k1 s.2 s.3 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let b = known.locate_any-loc.result.0 in
+    let row = s_cur.1 b known.element-value.value
+        (grind only (known.element-value.is, known.deref_mut-bucket.ensures.before, loc_eq, with_elements)) in
+    let adj = known.adjust.ensures.value in
+    let sk = known.mask-mask.ensures.skipped j e j_lt (grind only (at, known.rows.ensures.value)) bit in
+    let fp_eq : known.locate_any-loc.result.1 ≡ sip_fingerprint k0 k1 known.element-request-args-3.value.now =
+        grind only (known.locate_any-loc.ensures.fingerprint, known.loop-p.invariant.2, s.2) in
+    (sk.0, λ same. sk.1 (grind only (same, adj, row.0, row.1, fp_eq)))
+
+pub volatile-write_multi-returns-then-hit-clause-preserved {𝓁} : volatile-write_multi-returns-then-hit-clause-preserved-goal {𝓁}
+volatile-write_multi-returns-then-hit-clause-preserved known =
+    let cur = known.loop-p in
+    let a = known.args in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let adj = known.adjust.ensures.value in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let s_cur = cur.invariant.4 k0 k1 seed_eq s0 in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket.result.old
+                known.element-value.value known.borrow-bucket.new
+                (grind only (s_cur, loc_eq, known.deref_mut-bucket.ensures.before, with_elements))
+                known.element-value.is
+                (grind only (known.end-bucket, adj))
+                (grind only (known.end-bucket, adj))
+                (λ p. grind only (p, known.end-bucket, adj))
+                (λ l u. grind only (l, u, known.end-bucket, adj)) in
+            grind only (s_upd, known.end-value, known.deref_mut-bucket.ensures.after, with_elements) in
+    (grind only (known.end-cache, loc_eq, cur.invariant.2),
+     grind only (known.end-cache, loc_eq, cur.invariant.3),
+     grind only (known.end-cache, keyed_pres))
+
+pub volatile-write_multi-loop-p-preserved {𝓁} : volatile-write_multi-loop-p-preserved-goal {𝓁}
+volatile-write_multi-loop-p-preserved known =
+    let cur = known.loop-p in
+    let a = known.args in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let adj = known.adjust.ensures.value in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let s_cur = cur.invariant.4 k0 k1 seed_eq s0 in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut-bucket.result.old
+                known.element-value.value known.borrow-bucket.new
+                (grind only (s_cur, loc_eq, known.deref_mut-bucket.ensures.before, with_elements))
+                known.element-value.is
+                (grind only (known.end-bucket, adj))
+                (grind only (known.end-bucket, adj))
+                (λ p. grind only (p, known.end-bucket, adj))
+                (λ l u. grind only (l, u, known.end-bucket, adj)) in
+            grind only (s_upd, known.end-value, known.deref_mut-bucket.ensures.after, with_elements) in
+    let p_lt : cur.p < 3 =
+        elim known.requires.count_ok [
+            inl c3 ↦ omega only (c3, known.loop-p-test.is)
+          | inr r ↦ elim r [
+                inl c5 ↦ omega only (c5, known.loop-p-test.is)
+              | inr c7 ↦ omega only (c7, known.loop-p-test.is)
+            ]
+        ] in
+    let buckets_ok : (j : ℕ) → j < 3 → get_or known.if-not-key_dup_after.buckets j 0 < 4096 =
+        elim known.if-not-key_dup_after.branch [
+            inl upd ↦ λ j j_lt. elim (same_or_not j cur.p) [
+                inl here ↦
+                    let bl : cur.p < length cur.buckets = grind only (known.ranges-loop-p.buckets-length, p_lt) in
+                    grind only (here, upd.buckets-is, get_or-set_same cur.buckets cur.p b 0 bl,
+                        known.locate_any-loc.ensures.bound)
+              | inr other ↦
+                    grind only (other, upd.buckets-is, get_or-set-ne cur.buckets cur.p j b 0 (λ eq. other (sym eq)),
+                        cur.invariant.5 j j_lt)
+            ]
+          | inr same ↦ λ j j_lt. grind only (same.buckets-is, cur.invariant.5 j j_lt)
+        ] in
+    (omega only (p_lt, known.p.is),
+     omega only (known.loop-p-test.is, known.p.is),
+     grind only (loc_eq, cur.invariant.2),
+     grind only (loc_eq, cur.invariant.3),
+     keyed_pres,
+     buckets_ok)
+
+pub volatile-write_multi-put_one-requires-clause-sizes {𝓁} : volatile-write_multi-put_one-requires-clause-sizes-goal {𝓁}
+volatile-write_multi-put_one-requires-clause-sizes known =
+    let c = known.requires.count_ok in
+    let p_bound = known.loop-p.invariant.1 in
+    let s_lt = known.loop-s-test.is in
+    let ok : 1 + 2 * known.loop-s.s < known.args.request.now.count =
+        elim c [
+            inl c3 ↦ omega only (c3, p_bound, s_lt)
+          | inr r ↦ elim r [
+                inl c5 ↦ omega only (c5, p_bound, s_lt)
+              | inr c7 ↦ omega only (c7, p_bound, s_lt)
+            ]
+        ] in
+    let p_ok = known.requires.pairs_ok known.loop-s.s ok in
+    let eq1 = get_elem?-eq-get_or known.args.request.now.args record { now = [] }
+        (at_bound known.args.request.now.args (1 + 2 * known.loop-s.s) known.element-request-args-3.is) in
+    let eq2 = get_elem?-eq-get_or known.args.request.now.args record { now = [] }
+        (at_bound known.args.request.now.args (2 + 2 * known.loop-s.s) known.element-request-args-4.is) in
+    grind only (p_ok, eq1, eq2, known.element-request-args-3.is, known.element-request-args-4.is)
+
+pub volatile-write_multi-loop-s-preserved {𝓁} : volatile-write_multi-loop-s-preserved-goal {𝓁}
+volatile-write_multi-loop-s-preserved known =
+    let cur = known.loop-s in
+    let a = known.args in
+    elim known.if-active-2.branch [
+        inl act ↦
+            let b = act.locate_any-loc-then-active.result.0 in
+            let loc_eq = act.locate_any-loc-then-active.ensures.unchanged in
+            let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+                KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 act.borrow-deref_mut-then-active.new =
+                λ k0 k1 seed_eq s0.
+                    let s_cur = cur.invariant.4 k0 k1 seed_eq s0 in
+                    let same_b : sip_bucket act.element-value.value.k0 act.element-value.value.k1 act.element-request-args-3.value.now ≡ b =
+                        let row = s_cur.1 b act.element-value.value
+                            (grind only (act.element-value.is, act.deref_mut.ensures.before, loc_eq, with_elements)) in
+                        grind only (act.locate_any-loc-then-active.ensures.value, cur.invariant.2, seed_eq, row.0, row.1) in
+                    let s_upd = keyed_sound_preserved_at k0 k1 b act.deref_mut.result.old
+                        act.element-value.value act.borrow-put_one.new
+                        (grind only (s_cur, loc_eq, act.deref_mut.ensures.before, with_elements))
+                        act.element-value.is
+                        act.put_one.ensures.meta.0
+                        act.put_one.ensures.meta.1
+                        (act.put_one.ensures.placement same_b)
+                        act.put_one.ensures.preserves in
+                    grind only (s_upd, act.end-value, act.deref_mut.ensures.after, with_elements) in
+            (omega only (cur.invariant.0, known.loop-s-test.is, known.s.is),
+             cur.invariant.1,
+             grind only (act.cache-is, loc_eq, cur.invariant.2),
+             grind only (act.cache-is, loc_eq, cur.invariant.3),
+             grind only (act.cache-is, keyed_pres))
+      | inr idle ↦
+            (omega only (cur.invariant.0, known.loop-s-test.is, known.s.is),
+             cur.invariant.1,
+             grind only (idle.cache-is, cur.invariant.2),
+             grind only (idle.cache-is, cur.invariant.3),
+             grind only (idle.cache-is, cur.invariant.4))
+    ]
+
+pub volatile-execute-returns-in-Multi-clause-keyed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-in-Multi-clause-keyed-goal {𝓁}
+volatile-execute-returns-in-Multi-clause-keyed _ known =
+    elim known.match-mk-in-Multi.branch [
+        inl h ↦ h.read_mget.ensures.preserved
+      | inr r1 ↦ elim r1 [
+            inl h ↦ h.read_exists.ensures.preserved
+          | inr r2 ↦ elim r2 [
+                inl h ↦ h.erase_multi.ensures.preserved
+              | inr r3 ↦ elim r3 [
+                    inl h ↦ h.write_multi.ensures.preserved
+                  | inr h ↦ h.write_multi-in-MsetNx.ensures.preserved
+                ]
+            ]
+        ]
+    ]
+
+pub volatile-execute-returns-clause-keyed {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-clause-keyed-goal {𝓁}
+volatile-execute-returns-clause-keyed _ known =
+    let a = known.args in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let row = s0.1 b known.element-value.value
+                (grind only (known.element-value.is, known.deref_mut.ensures.before, loc_eq, with_elements)) in
+            let same_b : sip_bucket known.element-value.value.k0 known.element-value.value.k1 known.in-Data.field-0.key.now ≡ b =
+                grind only (known.locate_any-loc.ensures.value, seed_eq, row.0, row.1) in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut.result.old
+                known.element-value.value known.borrow-access.new
+                (grind only (s0, loc_eq, known.deref_mut.ensures.before, with_elements))
+                known.element-value.is
+                known.access.ensures.meta.0
+                known.access.ensures.meta.1
+                (known.access.ensures.placement same_b)
+                known.access.ensures.preserves in
+            grind only (s_upd, known.end-value, known.deref_mut.ensures.after, with_elements) in
+    (grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, keyed_pres))
+
+pub volatile-execute-returns-clause-output {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-clause-output-goal {𝓁}
+volatile-execute-returns-clause-output _ known =
+    let out = known.access.ensures.output in
+    let local = known.redirect.ensures.local known.if-redirect.is in
+    let dw : DataWord known.args.request.now = grind only (known.in-Data.is, known.plan.ensures.controls) in
+    let nc = data_not_ctl known.args.request.now dw in
+    (out.0, subst (λ p. known.args.out.new ≡ p ++ out.0) local.1 out.1,
+        (λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.0 h),
+         λ h _. absurd (nc.1 h),
+         λ h _. absurd (nc.2 h),
+         λ h _ _. absurd (nc.3 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _ _ _. absurd (nc.4 h),
+         λ h _. absurd (nc.5 h),
+         λ h _ _ _. absurd (nc.4 h)))

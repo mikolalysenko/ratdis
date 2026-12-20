@@ -245,7 +245,7 @@ fn extra(name: &[u8]) -> Option<(View, bool, &'static [u8])>
 }
 
 #[derive(Clone, Copy)]
-enum MultiKind {
+pub(crate) enum MultiKind {
     Mget,
     Exists,
     Del,
@@ -254,7 +254,7 @@ enum MultiKind {
 }
 
 #[derive(Clone, Copy)]
-enum Plan<'a> {
+pub(crate) enum Plan<'a> {
     Reply(&'static [u8]),
     Control,
     Data(Action<'a>),
@@ -711,7 +711,7 @@ fn multi_plan<'a>(request: &Frame<'a>) -> Option<Plan<'a>>
 ghost { from native.List use get_or };
 
 #[total]
-fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
+pub(crate) fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     requires time { now ≤ 9223372036854775807 }
     requires count { 1 ≤ request.now.count }
     ensures space {

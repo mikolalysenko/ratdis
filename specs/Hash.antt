@@ -6,7 +6,8 @@ from native.Bool use ltb
 from native.List use take-append-drop, length-take, get_or-append
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back
 from std.Path use ap, sym, refl, ◌∙◌
-from RattleGenerated.Prelude use Some, ◌≡◌, ◌≢◌
+from Rattle.ratdis.specs.SipHash use siphash24, sip_bucket
+from RattleGenerated.Prelude use Some, None, Option, ◌≡◌, ◌≢◌
 from std.List use List
 from std.Bool use cond
 
@@ -65,6 +66,14 @@ abbrev pub bucket : List ℕ → ℕ
 bucket key =
     let h = fnv key (length key) in
     bit_and (bit_xor h (h / 4294967296)) 4095
+
+abbrev pub hash_with : Option (ℕ × ℕ) → List ℕ → ℕ
+hash_with None key = fnv key (length key)
+hash_with (Some s) key = siphash24 s.0 s.1 key
+
+abbrev pub bucket_with : Option (ℕ × ℕ) → List ℕ → ℕ
+bucket_with None key = bucket key
+bucket_with (Some s) key = sip_bucket s.0 s.1 key
 
 -- CRC32C, reflected Castagnoli polynomial 0x82f63b78 and all-one xorout.
 abbrev pub bits32 : ℕ → ℕ → ℕ

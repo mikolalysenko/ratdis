@@ -860,3 +860,201 @@ pub fn serve(listener: TcpListener, store: &mut Store, idle: u64, clock: Clock, 
         }
     }
 }
+
+#[total]
+fn consume_volatile(cache: &mut crate::cache::Cache, topology: &Topology,
+    journal: &Option<crate::journal::Journal>, session: &mut Session,
+    bytes: &[u8], now: u64, stats: &mut Stats, out: &mut Vec<u8>) -> (usize, bool, bool, bool)
+    requires time { now ≤ 9223372036854775807 }
+    requires open { session.old.close ≡ false }
+    requires bound { length bytes.now ≤ 8192 }
+    requires configured { specs.Configured topology.now }
+    requires none { journal.now ≡ None }
+    requires keyed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    ensures keyed {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures consumed { result.0 ≤ length bytes.now }
+    ensures more {
+        result.3 ≡ true → (result.0 < length bytes.now) × (result.2 ≡ false) × (0 < length out.new)
+    }
+    ensures shared {
+        result.2 ≡ true → (length out.new < 65536) × (0 < length topology.now.slots)
+            × ((65536 ≤ length out.new + length topology.now.slots) ⊎ (result.0 ≡ length bytes.now))
+    }
+{
+    let mut request = Frame::blank();
+    let mut pos = 0;
+    while pos < bytes.len() && out.len() < OUTPUT && !session.close {
+        match resp::parse(&bytes[pos..], &mut request) {
+            Ok(()) => {
+                if deferred(topology, &request, out.len(), bytes.len() - pos) {
+                    stats.total_commands_processed = stats.total_commands_processed.saturating_add(1);
+                    return (pos + request.used, false, true, false);
+                }
+                let mark = out.len();
+                crate::volatile::execute(cache, topology, journal, &request, session, now, stats, out);
+                if mark <= out.len() {
+                    stats.record(&request, &out[mark..]);
+                }
+                pos += request.used;
+            }
+            Err(Fault::Partial) if bytes.len() - pos < INPUT => return (pos, false, false, false),
+            Err(_) => {
+                out.extend_from_slice(b"-ERR Protocol error\r\n");
+                return (pos, true, false, false);
+            }
+        }
+    }
+    (pos, false, false, false)
+}
+
+#[total]
+fn process_volatile(peer: &mut Peer, cache: &mut crate::cache::Cache, topology: &Topology,
+    journal: &Option<crate::journal::Journal>, now: u64, stats: &mut Stats) -> u8
+    requires time { now ≤ 9223372036854775807 }
+    requires configured { specs.Configured topology.now }
+    requires none { journal.now ≡ None }
+    requires drained { peer.old.shared ≡ false }
+    requires input {
+        (peer.old.session.close ≡ false) × (peer.old.used ≤ 8192) × (peer.old.used ≤ length peer.old.input)
+    }
+    requires keyed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    ensures keyed {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures descriptor { peer.new.fd ≡ peer.old.fd }
+    ensures action {
+        (peer.new.sent ≡ peer.old.sent)
+        × ((result ≡ 1 × length peer.new.output ≡ 0 × peer.new.shared ≡ false)
+          ⊎ (result ≡ 2 × 0 < length (specs.queue peer.new.output topology.now.slots peer.new.shared)))
+    }
+{
+    let (pos, close, shared, more) = consume_volatile(cache, topology, journal, &mut peer.session, &peer.input[..peer.used], now, stats, &mut peer.output);
+    if pos != 0 { peer.active = now; }
+    peer.shared = shared;
+    peer.more = more;
+    peer.closing = close || peer.session.close;
+    shift(&mut peer.input, peer.used, pos);
+    peer.used -= pos;
+    if !shared && peer.output.is_empty() { READ } else { FLUSH }
+}
+
+#[never_panics]
+#[unconfined]
+fn visit_volatile(peers: &mut [Option<Peer>], token: usize, cache: &mut crate::cache::Cache,
+    topology: &Topology, journal: &Option<crate::journal::Journal>, now: u64, stats: &mut Stats) -> u8
+    requires time { now ≤ 9223372036854775807 }
+    requires configured { specs.Configured topology.now }
+    requires none { journal.now ≡ None }
+    requires keyed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    ensures keyed {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures sockets { specs.handles peers.new ≡ specs.handles peers.old }
+    always io { specs.Own (specs.Visiting peers.old token io.old) io.log }
+{
+    if token >= peers.len() { return CLOSE; }
+    let Some(peer) = &mut peers[token] else { return CLOSE; };
+    if peer.sent < peer.output.len() { return FLUSH; }
+    if peer.shared {
+        if peer.sent < peer.queued(topology) { return FLUSH; }
+        return CLOSE;
+    }
+    if peer.sent != 0 { return CLOSE; }
+    if peer.session.close || peer.used > peer.input.len() || peer.input.len() != INPUT { return CLOSE; }
+    if peer.interest == READ {
+        let n = receive(peer.fd, &mut peer.input, peer.used);
+        if n == -4 || n == -11 { return READ; }
+        if n <= 0 || n as usize > INPUT - peer.used { return CLOSE; }
+        peer.used += n as usize;
+    }
+    process_volatile(peer, cache, topology, journal, now, stats)
+}
+
+#[unconfined]
+pub fn serve_volatile(listener: TcpListener, cache: &mut crate::cache::Cache, topology: &Topology,
+    none: &mut Option<crate::journal::Journal>, idle: u64, clock: Clock, clients: usize) -> io::Result<()>
+    requires configured { specs.Configured topology.now }
+    requires none { none.old ≡ None }
+    requires keyed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+{
+    let stop = Signals::new(&[Signal::Interrupt, Signal::Terminate])?;
+    listener.set_nonblocking(true)?;
+    let epoll = linux::epoll_create1(0x80000); // EPOLL_CLOEXEC
+    if epoll < 0 || !interest(epoll as u32, listener.as_raw_fd(), CLIENTS, READ, true)
+        || !interest(epoll as u32, stop.as_raw_fd(), STOP, READ, true) {
+        return Err(ErrorKind::Other.into());
+    }
+    let ep = epoll as u32;
+    let mut limits = [0u8; 16];
+    if linux::prlimit64(0, 7, 0, &mut limits) != 0 || clients > CLIENTS {
+        return Err(ErrorKind::Other.into());
+    }
+    let cap = mux::capacity(clients, crate::journal::read_u64(&limits, 0));
+    if cap == 0 { return Err(ErrorKind::Other.into()); }
+    let (mut peers, mut free) = pool(cap);
+    let mut events = [0usize; EVENTS];
+    let mut actions = [CLOSE; EVENTS];
+    let timeout = if idle == 0 { u32::MAX } else { 1000 };
+    let mut clock = clock;
+    let mut sweep = clock.epoch;
+    let mut next_id = 1u64;
+    let mut stats = Stats::new();
+    let mut retry = None;
+    loop {
+        let wait = if retry.is_some() { timeout.min(200) } else { timeout };
+        let n = mux::wait(ep, &mut events, wait);
+        if n == -4 { continue; }
+        if n < 0 || n as usize > EVENTS { return Err(ErrorKind::Other.into()); }
+        let n = n as usize;
+        let now = clock.now()?;
+        if let Some(since) = retry {
+            if now.saturating_sub(since) >= 200 {
+                if !interest(ep, listener.as_raw_fd(), CLIENTS, READ, true) {
+                    return Err(ErrorKind::Other.into());
+                }
+                retry = None;
+            }
+        }
+        for j in 0..n {
+            if events[j] == STOP {
+                let _ = stop.wait()?;
+                return Ok(());
+            }
+        }
+        for j in 0..n {
+            let token = events[j];
+            if token == CLIENTS {
+                if !admit(&listener, ep, &mut peers, &mut free, now, &mut next_id)? {
+                    retry = Some(now);
+                }
+            }
+        }
+        stats.connected_clients = peers.len().saturating_sub(free.len()) as u64;
+        let mut j = 0;
+        while j < n {
+            let token = events[j];
+            actions[j] = visit_volatile(&mut peers, token, cache, topology, none, now, &mut stats);
+            j += 1;
+        }
+        let mut results = [0isize; EVENTS];
+        let mut positions = [EVENTS as u8; EVENTS];
+        let ok = flush(none, &peers, &topology.slots, &events, &actions, n, &mut positions, &mut results);
+        if !ok { return Err(ErrorKind::Other.into()); }
+        settle(&events, n, &mut actions, &mut peers, now, &positions, &results, none, topology);
+        for j in 0..n {
+            rearm(ep, &mut peers, &mut free, events[j], actions[j]);
+        }
+        if idle != 0 && now.saturating_sub(sweep) >= 1000 {
+            sweep = now;
+            reclaim(&mut peers, &mut free, now, idle);
+        }
+    }
+}

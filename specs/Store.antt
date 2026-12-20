@@ -1,6 +1,6 @@
 -- The public operation is atomic even at the last byte of the journal.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌, min
-from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry, filter-KeyedBucket
 from Rattle.ratdis.types use journal-Journal, kv-Action, kv-Kind, setopt-Flags, view-View
 from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
 pub from Rattle.ratdis.specs.View use bulk, number_reply, of_signed, signed_reply, valid_int, add_int, parse_signed
@@ -9,7 +9,7 @@ from Rattle.ratdis.specs.Recovery use Mutation, encoded, width
 from Rattle.ratdis.specs.Codec use Legal, exact_width
 from Rattle.ratdis.specs.Map use Unique, OnlyAt
 from Rattle.ratdis.specs.Transition use clear, put, Table
-from Rattle.ratdis.specs.Hash use bucket
+from Rattle.ratdis.specs.Hash use bucket, bucket_with
 from native.Bool use ltb, leb, eqb
 from native.List use set, set-get_or, length-append, length, get_or, get_elem?, get_elem?-eq-get_or, take, drop, replicate
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_end
@@ -495,6 +495,30 @@ Placed es b = (i : ℕ) (e : cache-Entry) → get_elem? es i ≡ Some e → Resi
 abbrev pub Sound : Table → Type 0
 Sound table = (j : ℕ) (es : List cache-Entry) → get_elem? table j ≡ Some es →
     (length es ≤ 16) × Unique es 0 × Placed es j
+
+abbrev pub ResidentFor : Option (ℕ × ℕ) → ℕ → cache-Entry → Type 0
+ResidentFor seed b e =
+    (length e.key ≤ 512) × (length e.value ≤ 4096)
+    × ((e.deadline ≤ 9223372036854775807) ⊎ (e.deadline ≡ 18446744073709551615))
+    × (0 < e.deadline → bucket_with seed e.key ≡ b)
+    × (e.deadline ≡ 0 → (length e.key ≡ 0) × (length e.value ≡ 0))
+
+abbrev pub PlacedFor : Option (ℕ × ℕ) → List cache-Entry → ℕ → Type 0
+PlacedFor seed es b = (i : ℕ) (e : cache-Entry) → get_elem? es i ≡ Some e → ResidentFor seed b e
+
+abbrev pub SoundFor : Option (ℕ × ℕ) → Table → Type 0
+SoundFor seed table = (j : ℕ) (es : List cache-Entry) → get_elem? table j ≡ Some es →
+    (length es ≤ 16) × Unique es 0 × PlacedFor seed es j
+
+abbrev pub KeyedRow : ℕ → ℕ → ℕ → filter-KeyedBucket → Type 0
+KeyedRow k0 k1 b kb =
+    (kb.k0 ≡ k0) × (kb.k1 ≡ k1) × (length kb.cells ≤ 16)
+    × Unique kb.cells 0 × PlacedFor (Some (k0, k1)) kb.cells b
+
+abbrev pub KeyedSound : ℕ → ℕ → List filter-KeyedBucket → Type 0
+KeyedSound k0 k1 rows =
+    (length rows ≡ 4096)
+    × ((b : ℕ) (kb : filter-KeyedBucket) → get_elem? rows b ≡ Some kb → KeyedRow k0 k1 b kb)
 
 abbrev pub Cell : Table → ℕ → ℕ → cache-Entry → Type 0
 Cell table b i e = (es : List cache-Entry) × (get_elem? table b ≡ Some es) × (get_elem? es i ≡ Some e)

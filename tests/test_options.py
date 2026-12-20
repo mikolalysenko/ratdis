@@ -133,7 +133,7 @@ class SetOptions(unittest.TestCase):
 
     def test_condition_before_capacity_and_after_routing(self):
         keys = colliders(17)
-        with server() as (port, _), Client(port) as c:
+        with tempfile.TemporaryDirectory() as d, server("--dir", d, "--init") as (port, _), Client(port) as c:
             self.assertEqual(c.pipeline([("SET", k, k) for k in keys[:16]]), [b"OK"] * 16)
             self.assertIsNone(c.command("SET", keys[-1], "no", "XX"))
             self.assertIsNone(c.command("SET", keys[-1], "no", "XX", "GET"))

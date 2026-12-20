@@ -181,14 +181,16 @@ class ServerApi(unittest.TestCase):
             clients_after = parse_info(a.command("INFO", "CLIENTS"))
             self.assertEqual(int(clients_after["connected_clients"]), 1)
 
-            # Collide 17 distinct keys into bucket 0 to trigger -OOM bucket full.
+            # Volatile mode uses random SipHash-2-4 seeds, so run the
+            # deterministic FNV-1a bucket-0 collision check in durable mode.
             keys = colliding_keys(17)
-            replies = a.pipeline([("SET", k, "1") for k in keys])
-            self.assertEqual(replies[:16], [b"OK"] * 16)
-            self.assertIsInstance(replies[16], Error)
-            self.assertTrue(replies[16].startswith(b"OOM "))
-            stats_oom = parse_info(a.command("INFO", "STATS"))
-            self.assertEqual(int(stats_oom["rejected_writes"]), 1)
+            with tempfile.TemporaryDirectory() as d, server("--dir", d, "--init") as (dport, _), Client(dport) as dc:
+                replies = dc.pipeline([("SET", k, "1") for k in keys])
+                self.assertEqual(replies[:16], [b"OK"] * 16)
+                self.assertIsInstance(replies[16], Error)
+                self.assertTrue(replies[16].startswith(b"OOM "))
+                stats_oom = parse_info(dc.command("INFO", "STATS"))
+                self.assertEqual(int(stats_oom["rejected_writes"]), 1)
 
     def test_cluster_myid_nodes_shards_and_dbsize(self):
         keys = slot_keys()

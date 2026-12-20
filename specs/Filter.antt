@@ -4,10 +4,11 @@ from Prim.Native.Nat use ℕ, max, bit_xor, ◌%◌, ◌/◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.types use command-Store as Store, voter-Voter as Voter
 from Rattle.ratdis.specs.Hash use fnv
+from Rattle.ratdis.specs.SipHash use sip_fingerprint
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, test_bit-bitmask
 from Rattle.core.specs.Numbers.Simd use bitmask, either, zip_with
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_take, at_back, at_drop, at_bound
-from RattleGenerated.Prelude use Option, Some, ◌≡◌
+from RattleGenerated.Prelude use Option, Some, None, ◌≡◌
 from native.Bits use test_bit
 from native.Bool use eqb
 from native.List use get_or, replicate, get_or-replicate, length-replicate, length-zip_with, get_elem?, length,
@@ -22,12 +23,16 @@ abbrev pub command-Store : Type 0
 command-Store = Store (List ℕ) (List cache-Entry) Unit
 
 abbrev pub voter-Voter : Type 0
-voter-Voter = Voter (List cache-Entry) Unit
+voter-Voter = Voter (List ℕ) (List cache-Entry) Unit
 
 abbrev pub fingerprint : List ℕ → ℕ
 fingerprint key =
     let h = fnv key (length key) in
     max ((bit_xor h (h / 4294967296) / 65536) % 256) 1
+
+abbrev pub fingerprint_with : Option (ℕ × ℕ) → List ℕ → ℕ
+fingerprint_with None key = fingerprint key
+fingerprint_with (Some s) key = sip_fingerprint s.0 s.1 key
 
 abbrev pub control_tag : ℕ → ℕ → ℕ
 control_tag tag deadline = cond (eqb deadline 0) 0 tag
@@ -36,11 +41,21 @@ abbrev pub Tracked : Option ℕ → cache-Entry → ℕ → Type 0
 Tracked lane e until =
     (lane ≡ Some 0) ⊎ ((lane ≡ Some (fingerprint e.key)) × (until ≤ e.deadline))
 
+abbrev pub TrackedFor : Option (ℕ × ℕ) → Option ℕ → cache-Entry → ℕ → Type 0
+TrackedFor seed lane e until =
+    (lane ≡ Some 0) ⊎ ((lane ≡ Some (fingerprint_with seed e.key)) × (until ≤ e.deadline))
+
 abbrev pub Indexed : List cache-Entry → List ℕ → ℕ → Type 0
 Indexed cells tags until =
     (length cells ≤ 16)
     × ((i : ℕ) (e : cache-Entry) → get_elem? cells i ≡ Some e →
         Tracked (get_elem? tags i) e until)
+
+abbrev pub IndexedFor : Option (ℕ × ℕ) → List cache-Entry → List ℕ → ℕ → Type 0
+IndexedFor seed cells tags until =
+    (length cells ≤ 16)
+    × ((i : ℕ) (e : cache-Entry) → get_elem? cells i ≡ Some e →
+        TrackedFor seed (get_elem? tags i) e until)
 
 abbrev pub matches : List ℕ → ℕ → List Bool
 matches tags tag = zip_with eqb tags (replicate 16 tag)
