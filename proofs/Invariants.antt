@@ -34,7 +34,7 @@ from Rattle.ratdis.crate.given use
     collections-zrange-given,
     cluster-impl-Topology-new-given, cluster-impl-Topology-append_nodes-given, cluster-impl-Topology-append_shards-given, command-live_count-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
     setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-format_int-given, resp-number-given, resp-parse-given
-from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
+from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, storage-segment-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.specs.Key use cache-Entry
 from native.Bits use test_bit
@@ -502,6 +502,12 @@ frontier-copy-io = record {
 
 abbrev pub storage-component {𝓁} : storage-component-given {𝓁, _}
 storage-component = record {
+  loop-i = λ now. (now.i ≤ length now.name.now) × Component now.name.now now.i;
+  loop-i-measure = λ now. length now.name - now.i;
+}
+
+abbrev pub storage-segment {𝓁} : storage-segment-given {𝓁, _}
+storage-segment = record {
   loop-i = λ now. (now.i ≤ length now.name.now) × Component now.name.now now.i;
   loop-i-measure = λ now. length now.name - now.i;
 }
