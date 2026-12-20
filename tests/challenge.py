@@ -59,8 +59,9 @@ BUGS = [
     ("voter-impl-Voter-open", "point.bytes = end;", "point.bytes = end - 1;"),
     ("voter-impl-Voter-reload", "self.cache = Cache::new();\n        self.file.seek",
      "self.promise = 0; self.cache = Cache::new();\n        self.file.seek"),
-    ("voter-impl-Voter-send_file", "None => transport::supply(self.file.",
-     "None => { self.point.generation = 0; transport::supply(self.file."),
+    ("voter-impl-Voter-send_file",
+     "None => transport::supply(self.file.as_raw_fd() as u32, peer.as_raw_fd() as u32,\n                self.id, self.promise, self.point, request, reply, &mut self.buffer),",
+     "None => { self.point.generation = 0; transport::supply(self.file.as_raw_fd() as u32, peer.as_raw_fd() as u32,\n                self.id, self.promise, self.point, request, reply, &mut self.buffer) },"),
     ("transport-page-io", "rpc::pull(peer, bytes)", "rpc::pull(peer ^ 1, bytes)"),
     ("transport-page-io", "if !crate::storage::write_all(file, bytes) { return STORAGE; }",
      "if !crate::storage::write_all(peer, bytes) { return STORAGE; }"),
@@ -187,10 +188,11 @@ BUGS = [
     ("replication-impl-Message-encode", "b[36..44].copy_from_slice", "b[28..36].copy_from_slice"),
     ("replication-impl-Message-parse", "read_u64(b, 36)", "read_u64(b, 28)"),
     ("replication-impl-Message-parse", "read_u32(b, 56) != crc(&b[..56])", "false"),
-    ("auth-verify_tag", "diff |= expected[i] ^ actual[i];", "diff |= 0;"),
+    ("auth-verify_tag", "diff |= expected[i] ^ actual[i];", "diff &= expected[i] ^ actual[i];"),
     ("auth-verify_tag", "diff == 0", "true"),
     ("auth-verify_tag", "while i < TAG", "while i + 1 < TAG"),
-    ("auth-pack_frame", "wire[rpc::HEADER..FRAME].copy_from_slice(tag);", ""),
+    ("auth-pack_frame", "wire[rpc::HEADER..FRAME].copy_from_slice(tag);",
+     "wire[rpc::HEADER..FRAME].copy_from_slice(tag); wire[rpc::HEADER] ^= 1;"),
     ("auth-record-io", "if !body.is_empty() && !crate::frontier::record(file, point.bytes, body)", "if false"),
     ("auth-install_vote-io", "if !crate::frontier::mark(fd, next.bytes)", "if !crate::frontier::mark(fd ^ 1, next.bytes)"),
     ("auth-commit_promote-io",
@@ -259,7 +261,7 @@ BUGS = [
     ("filter-impl-Bucket-peers", "if tag == 0 { return 65535; }", "if tag == 0 { return 0; }"),
     ("filter-impl-Bucket-remove", "self.tags.copy_within(i+1.., i);", ""),
     ("policy-install", "entries.tags[i] = filter::control(tag, deadline);\n    entries.until = entries.until.min(deadline);\n    if i == entries.cells.len()", "entries.until = entries.until.min(deadline);\n    if i == entries.cells.len()"),
-    ("policy-retime", "entries.tags[i] = filter::control(tag, deadline);\n    entries.until = entries.until.min(deadline);\n    entries.cells[i].deadline = deadline;", "entries.until = entries.until.min(deadline);\n    entries.cells[i].deadline = deadline;"),
+    ("policy-retime", "entries.tags[i] = filter::control(tag, deadline);\n    entries.until = entries.until.min(deadline);\n    entries.cells[i].deadline = deadline;", "entries.tags[i] = filter::control(if tag == 2 { 3 } else { 2 }, deadline);\n    entries.until = entries.until.min(deadline);\n    entries.cells[i].deadline = deadline;"),
     ("policy-retime", "entries.until = entries.until.min(deadline);\n    entries.cells[i].deadline = deadline;", "entries.cells[i].deadline = deadline;"),
     ("policy-erase", "entries.tags[i] = 0;", ""),
     ("cluster-version", "(count / 256) as u8", "(count / 512) as u8"),
@@ -404,7 +406,7 @@ BUGS = [
     ("frontier-renew_at-io", "if !mark(dst, end) { return false; }", ""),
     ("frontier-encode", "end as u32", "end as u32 ^ 1"),
     ("frontier-decode", "end > length", "end > length + 1"),
-    ("frontier-publish-io", "crate::storage::fsync_retry(fd)", "true"),
+    ("frontier-publish-io", "crate::storage::fsync_retry(fd)", "crate::storage::fsync_retry(fd ^ 1)"),
     ("frontier-publish-io", "if !crate::policy::persist(fd, batch)", "if false"),
     ("journal-impl-Journal-stage", "b * WAYS + i", "b * WAYS + i + 1"),
     ("journal-impl-Journal-observe", "self.floor = now;", "self.floor = now - 1;"),
@@ -581,13 +583,15 @@ def proof_failure(package, function, output):
     proof fails. A missing field after changing the shape of a call, an unknown
     name, a parse failure or an error in a different witness is inconclusive.
     """
-    if f"error: `{function}` has goals" in output:
+    base = function.removesuffix("-io")
+    if f"error: `{function}` has goals" in output or f"error: `{base}` has goals" in output:
         return True
     text = re.sub(r"\x1b\[[0-9;]*m", "", output)
     proofs = (package / "proofs" / "Lib.antt").read_text().splitlines()
     for error in re.split(r"(?m)^error: ", text)[1:]:
         if not any(phrase in error for phrase in (
-                "`grind` found no proof", "the goal fails", "the two types differ",
+                "`grind` found no proof", "`grind` builds no proof here",
+                "the goal fails", "the two types differ",
                 "the two types first differ where", "computed as far as they go, the two types are",
                 "expected type `", "expected a proof of `")):
             continue
@@ -602,7 +606,7 @@ def proof_failure(package, function, output):
         for previous in reversed(proofs[:line + 1]):
             if previous.startswith("pub ") or previous.startswith("from "):
                 break
-            if previous.startswith(function + "-") and " known" in previous and previous.endswith(" ="):
+            if (previous.startswith(function + "-") or previous.startswith(base + "-")) and " known" in previous and previous.endswith(" ="):
                 return True
     return False
 
