@@ -356,7 +356,7 @@ BUGS = [
     ("split-select", "if ids[i] == child", "if ids[i] != child"),
     ("split-append", "&e.value, e.deadline, tag, false", "&e.value, u64::MAX, tag, false"),
     ("split-same_row", "!policy::same(&x.value, &y.value)", "false"),
-    ("split-install-io", "origin.end() != end ||", ""),
+    ("split-install", "origin.end() != end ||", ""),
     ("split-install-io", r'b"ratdis.wal\0", mode)', r'b"ratdis.wal\0", 0)'),
     ("reshape-parents", "let b = policy::owner(hi as u16, old);", "let b = policy::owner(lo as u16, old);"),
     ("reshape-parents", "old >= new ||", "old > new ||"),
@@ -583,8 +583,7 @@ def proof_failure(package, function, output):
     proof fails. A missing field after changing the shape of a call, an unknown
     name, a parse failure or an error in a different witness is inconclusive.
     """
-    base = function.removesuffix("-io")
-    if f"error: `{function}` has goals" in output or f"error: `{base}` has goals" in output:
+    if f"error: `{function}` has goals" in output:
         return True
     text = re.sub(r"\x1b\[[0-9;]*m", "", output)
     proofs = (package / "proofs" / "Lib.antt").read_text().splitlines()
@@ -606,7 +605,7 @@ def proof_failure(package, function, output):
         for previous in reversed(proofs[:line + 1]):
             if previous.startswith("pub ") or previous.startswith("from "):
                 break
-            if (previous.startswith(function + "-") or previous.startswith(base + "-")) and " known" in previous and previous.endswith(" ="):
+            if previous.startswith(function + "-") and " known" in previous and previous.endswith(" ="):
                 return True
     return False
 
