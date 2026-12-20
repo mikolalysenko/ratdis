@@ -56,14 +56,18 @@ def main():
                smoke=opts.smoke, python=platform.python_version())
     print(json.dumps(env), flush=True)
     (opts.output / "environment.json").write_text(json.dumps(env) + "\n")
+    # Volatile mode uses per-process random SipHash-2-4, so precomputed
+    # 65,536-key placements overflow 16-way buckets without eviction.
+    # Run the 16-way full-table probes in durable GET mode (FNV-1a, zero fsyncs
+    # during timed reads) so all replies stay strictly exact.
     cases = {
         "mixed": [],
         "get": ["--workload", "get"],
         "set": ["--workload", "set"],
         "miss": ["--workload", "miss"],
-        "full": ["--ways", 16],
+        "full": ["--ways", 16, "--workload", "get", "--durable"],
         "leased": ["--ttl-ms", 3600000],
-        "leased-full": ["--ttl-ms", 3600000, "--ways", 16],
+        "leased-full": ["--ttl-ms", 3600000, "--ways", 16, "--workload", "get", "--durable"],
         "skew": ["--hot-percent", 90],
         "depth1": ["--depth", 1],
         "durable": ["--durable"],

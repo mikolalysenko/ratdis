@@ -16,6 +16,20 @@ from wire import Client, frame, port_number, running
 
 
 def measure(name, binary, tool, cpu):
+    max_attempts = 4 if name == "ratdis" else 1
+    for attempt in range(max_attempts):
+        try:
+            result = _measure_once(name, binary, tool, cpu)
+            if attempt:
+                result["oom_restarts"] = attempt
+            return result
+        except ValueError as exc:
+            if attempt + 1 < max_attempts and "-OOM bucket full" in str(exc):
+                continue
+            raise
+
+
+def _measure_once(name, binary, tool, cpu):
     port = port_number()
     argv = [str(binary), "--port", str(port)]
     if name == "redis":

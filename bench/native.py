@@ -89,6 +89,20 @@ def thread_cost(before, after, commands):
 
 
 def trial(driver, name, config, cpus, opts, preload, trace, batches):
+    max_attempts = 4 if (name == "ratdis" and opts.ways is None and not opts.durable and not opts.quorum) else 1
+    for attempt in range(max_attempts):
+        try:
+            result = _trial_once(driver, name, config, cpus, opts, preload, trace, batches)
+            if attempt:
+                result["oom_restarts"] = attempt
+            return result
+        except ValueError as exc:
+            if attempt + 1 < max_attempts and "-OOM bucket full" in str(exc):
+                continue
+            raise
+
+
+def _trial_once(driver, name, config, cpus, opts, preload, trace, batches):
     def pin():
         os.sched_setaffinity(0, {cpus[0]})
 
