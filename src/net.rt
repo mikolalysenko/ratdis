@@ -310,13 +310,11 @@ fn consume(store: &mut Store, session: &mut Session, bytes: &[u8], now: u64, sta
                     stats.total_commands_processed = stats.total_commands_processed.saturating_add(1);
                     return (pos + request.used, false, true, false);
                 }
-                let need = crate::command::cost(&request);
-                let cur = match &store.journal {
-                    None => 0,
-                    Some(j) => j.charge(now),
-                };
-                if cur.saturating_sub(start) > 12072 - need {
-                    return (pos, false, false, true);
+                if let Some(j) = &store.journal {
+                    let need = crate::command::cost(&request);
+                    if j.charge(now).saturating_sub(start) > 12072 - need {
+                        return (pos, false, false, true);
+                    }
                 }
                 let mark = out.len();
                 store.execute(&request, session, now, stats, out);
