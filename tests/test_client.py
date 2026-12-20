@@ -110,32 +110,44 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(c.command("COMMAND", "INFO", "get", "unknown", "SeT"),
                                  [rows[b"get"], None, rows[b"set"]])
                 flags = {
-                    **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime", b"getrange"], [b"RO", b"access"]),
-                    **dict.fromkeys([b"type", b"exists", b"strlen"], [b"RO"]),
+                    **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime", b"getrange", b"substr", b"mget"], [b"RO", b"access"]),
+                    **dict.fromkeys([b"type", b"exists", b"touch", b"strlen"], [b"RO"]),
                     **dict.fromkeys([b"del", b"unlink"], [b"RM", b"delete"]),
-                    **dict.fromkeys([b"set", b"setex", b"psetex", b"setnx"], [b"OW", b"update"]),
-                    **dict.fromkeys([b"getset", b"append", b"incr", b"decr", b"incrby", b"decrby",
+                    **dict.fromkeys([b"set", b"setex", b"psetex", b"setnx", b"mset"], [b"OW", b"update"]),
+                    b"msetnx": [b"OW", b"insert"],
+                    **dict.fromkeys([b"getset", b"getex", b"append", b"incr", b"decr", b"incrby", b"decrby",
                                      b"expire", b"pexpire", b"expireat", b"pexpireat", b"persist"], [b"RW", b"access", b"update"]),
+                    b"setrange": [b"RW", b"update"],
                     b"getdel": [b"RW", b"access", b"delete"],
                 }
                 arities = {
-                    b"set": -3, b"setex": 4, b"psetex": 4, b"getrange": 4,
+                    b"set": -3, b"setex": 4, b"psetex": 4, b"getrange": 4, b"substr": 4,
+                    b"getex": -2, b"setrange": 4, b"del": -2, b"exists": -2, b"unlink": -2,
+                    b"touch": -2, b"mget": -2, b"mset": -3, b"msetnx": -3,
                     b"setnx": 3, b"getset": 3, b"append": 3, b"incrby": 3, b"decrby": 3,
                     b"expire": 3, b"pexpire": 3, b"expireat": 3, b"pexpireat": 3,
                 }
+                multi1 = {b"del", b"exists", b"unlink", b"touch", b"mget"}
+                multi2 = {b"mset", b"msetnx"}
                 self.assertEqual({name for name, row in rows.items() if row[3:6] != [0, 0, 0]}, set(flags))
                 for name, keys in flags.items():
                     arity = arities.get(name, 2)
                     row = rows[name]
                     self.assertEqual(len(row), 10)
                     self.assertEqual(row[1], arity)
-                    self.assertEqual(row[3:6], [1, 1, 1])
+                    if name in multi1:
+                        pos, lastkey, keystep = [1, -1, 1], -1, 1
+                    elif name in multi2:
+                        pos, lastkey, keystep = [1, -1, 2], -1, 2
+                    else:
+                        pos, lastkey, keystep = [1, 1, 1], 0, 1
+                    self.assertEqual(row[3:6], pos)
                     self.assertEqual(len(row[8]), 1)
                     self.assertEqual(row[8][0][b"flags"] if mode == 3 else row[8][0][1], keys)
                     if mode == 3:
                         self.assertEqual(row[8][0][b"begin_search"][b"spec"], {b"index": 1})
                         self.assertEqual(row[8][0][b"find_keys"][b"spec"],
-                                         {b"lastkey": 0, b"keystep": 1, b"limit": 0})
+                                         {b"lastkey": lastkey, b"keystep": keystep, b"limit": 0})
                 self.assertIsInstance(c.command("COMMAND", "bad"), Error)
 
     def test_info_storage_and_cluster_sections(self):

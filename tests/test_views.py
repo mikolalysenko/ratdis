@@ -62,10 +62,11 @@ class Views(unittest.TestCase):
             destination = base + slot(k) * 3 // 16384
             self.assertNotEqual(base, destination)
             for name in COMMANDS:
+                bad = () if name.lower() in ("exists", "unlink") else (k, k)
                 for args, message in [
                         ((k,), moved(slot(k), destination)),
                         ((b"k" * 513,), b"ERR item too large"),
-                        ((k, k), b"ERR wrong number of arguments for '%s' command" % name.lower().encode())]:
+                        (bad, b"ERR wrong number of arguments for '%s' command" % name.lower().encode())]:
                     answer = c.command(name, *args)
                     self.assertIsInstance(answer, Error)
                     self.assertEqual(answer, message)

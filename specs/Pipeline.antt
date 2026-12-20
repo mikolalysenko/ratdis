@@ -4,17 +4,42 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, �
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.types use resp-Frame, client-Session, kv-Action, journal-Journal
 from Rattle.ratdis.specs.Key use cluster-Topology
-from Rattle.ratdis.specs.Store use Sound
+from Rattle.ratdis.specs.Store use Sound, SameTarget
+from Rattle.ratdis.specs.ValidatedTrace use Certified, quiet
+from Rattle.ratdis.specs.Transition use Table, start
 from Rattle.ratdis.specs.Client use Protocol, Control
-from Rattle.ratdis.specs.Dispatch use Command, Handled, name, fold, arg
+from Rattle.ratdis.specs.Dispatch use Command, Handled, MultiFrame, name, fold, arg
 from Rattle.ratdis.specs.Request use Header, Prefix, Frame, Layout
 from Rattle.ratdis.specs.Routing use Local
 from RattleGenerated.Prelude use Option, Some, None, ⊤
 from native.List use length, take, drop, length-append
-from std.List use List, [], ◌∷◌, ◌++◌
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
 from std.Bool use Bool, true, false, cond
 from std.Logic use ◌⊎◌, inl, ◌≢◌
-from std.Path use ◌≡◌, refl
+from std.Path use ◌≡◌, refl, sym
+
+abbrev pub end : journal-Journal → ℕ
+end j = j.synced + length j.pending
+
+-- Unlike an offline snapshot, a command suffix must pass the receiver's
+-- ownership and overwrite checks and preserve validity after every record.
+abbrev pub Suffix : cluster-Topology → Table → Table → Option journal-Journal → Option journal-Journal → Type 0
+Suffix top t u old new = elim old [
+    None ↦ new ≡ None
+  | Some j ↦ (k : journal-Journal) × (new ≡ Some k) × (k.synced ≡ j.synced)
+      × (xs : List ℕ) × (k.pending ≡ j.pending ++ xs)
+      × Certified top.count top.owner (end j) (start t j.floor) xs (start u k.floor) × SameTarget j k
+]
+
+abbrev pub Recorded : command-Store → command-Store → Type 0
+Recorded a b = (a.topology ≡ b.topology)
+    × Suffix a.topology a.cache.buckets b.cache.buckets a.journal b.journal
+
+pub steady : (top : cluster-Topology) (t : Table) (log : Option journal-Journal) → Suffix top t t log log
+steady _ _ None = refl
+steady top t (Some j) =
+    (j, refl, refl, [], sym (append-nil j.pending), quiet top.count top.owner (end j) (start t j.floor),
+        (refl, refl, refl, refl, refl))
 
 abbrev pub Settled : Option journal-Journal → Type 0
 Settled log = elim log [ None ↦ ⊤ | Some j ↦ length j.pending ≡ 0 ]
@@ -29,7 +54,9 @@ abbrev pub Effect : resp-Frame → ℕ → command-Store → command-Store → c
 Effect f now before after first last prefix output =
     (before.topology ≡ after.topology)
     × ((q : kv-Action) → Command f now q → Handled before after q now first.three prefix output)
-    × ((before ≡ after) ⊎ ((q : kv-Action) × Command f now q × Local before.topology q.key.now))
+    × ((before ≡ after)
+        ⊎ ((q : kv-Action) × Command f now q × Local before.topology q.key.now)
+        ⊎ (MultiFrame f × Recorded before after × (length prefix < length output)))
     × (first.close ≡ false) × Protocol f first last
     × ((reply : List ℕ) × (output ≡ prefix ++ reply) × Control f before.topology reply)
     × (Sound before.cache.buckets → Sound after.cache.buckets)

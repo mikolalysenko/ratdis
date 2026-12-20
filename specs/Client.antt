@@ -2,7 +2,7 @@
 from Prim.Native.Nat use ℕ, ◌≤◌, ◌%◌, ◌+◌
 from Rattle.ratdis.types use resp-Frame, client-Session
 from Rattle.ratdis.specs.Key use cluster-Topology
-from Rattle.ratdis.specs.Dispatch use name, arg, fold, ExtraWord, StringWord
+from Rattle.ratdis.specs.Dispatch use name, arg, fold, ExtraWord, StringWord, MultiWord
 from Rattle.ratdis.specs.Store use bulk
 from Rattle.ratdis.specs.View use number_reply
 from Rattle.ratdis.specs.Hash use Tag, xmodem
@@ -17,7 +17,7 @@ from RattleGenerated.Prelude use Some
 abbrev pub DataWord : resp-Frame → Type 0
 DataWord f =
     (name f ≡ [ 103, 101, 116 ]) ⊎ (name f ≡ [ 115, 101, 116 ]) ⊎ (name f ≡ [ 100, 101, 108 ])
-    ⊎ ExtraWord (name f) ⊎ StringWord (name f)
+    ⊎ ExtraWord (name f) ⊎ StringWord (name f) ⊎ MultiWord (name f)
 
 abbrev pub Printable : List ℕ → Type 0
 Printable bytes = (i c : ℕ) → get_elem? bytes i ≡ Some c → (33 ≤ c) × (c ≤ 126)

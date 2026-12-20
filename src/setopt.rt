@@ -10,6 +10,7 @@ pub struct Flags {
     pub xx: bool,
     pub get: bool,
     pub keep: bool,
+    pub past: bool,
 }
 
 #[inline]
@@ -17,7 +18,7 @@ pub struct Flags {
 pub fn plain() -> Flags
     ensures { result ≡ specs.plain_flags }
 {
-    Flags { nx: false, xx: false, get: false, keep: false }
+    Flags { nx: false, xx: false, get: false, keep: false, past: false }
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +26,8 @@ pub struct Tail {
     pub flags: Flags,
     pub seconds: bool,
     pub millis: bool,
+    pub exat: bool,
+    pub pxat: bool,
     pub index: usize,
 }
 
@@ -41,7 +44,7 @@ fn step(mut state: Tail, item: &[u8], i: usize) -> Option<Tail>
     requires { i < 7 }
     ensures { result ≡ specs.set_token state item.now i }
 {
-    // The operand following EX/PX is data even if it looks like a flag.
+    // The operand following EX/PX/EXAT/PXAT is data even if it looks like a flag.
     if state.index == i { return Some(state); }
     if keyword(item, b"NX") {
         if state.flags.xx { return None; }
@@ -52,15 +55,23 @@ fn step(mut state: Tail, item: &[u8], i: usize) -> Option<Tail>
     } else if keyword(item, b"GET") {
         state.flags.get = true;
     } else if keyword(item, b"KEEPTTL") {
-        if state.seconds || state.millis { return None; }
+        if state.seconds || state.millis || state.exat || state.pxat { return None; }
         state.flags.keep = true;
     } else if keyword(item, b"EX") {
-        if state.flags.keep || state.millis { return None; }
+        if state.flags.keep || state.millis || state.exat || state.pxat { return None; }
         state.seconds = true;
         state.index = i + 1;
     } else if keyword(item, b"PX") {
-        if state.flags.keep || state.seconds { return None; }
+        if state.flags.keep || state.seconds || state.exat || state.pxat { return None; }
         state.millis = true;
+        state.index = i + 1;
+    } else if keyword(item, b"EXAT") {
+        if state.flags.keep || state.seconds || state.millis || state.pxat { return None; }
+        state.exat = true;
+        state.index = i + 1;
+    } else if keyword(item, b"PXAT") {
+        if state.flags.keep || state.seconds || state.millis || state.exat { return None; }
+        state.pxat = true;
         state.index = i + 1;
     } else { return None; }
     Some(state)
@@ -71,11 +82,17 @@ fn parse(f: &Frame<'_>) -> Option<Tail>
     requires { 3 ≤ f.now.count }
     ensures { result ≡ specs.set_tail f.now }
     ensures index {
-        elim result [ Some s ↦ (s.index < f.now.count) × (s.index < 7) | None ↦ ⊤ ]
+        elim result [
+            Some s ↦ (s.index < f.now.count) × (s.index < 7) × (s.flags.past ≡ false)
+                × (((s.exat ≡ true) ⊎ (s.pxat ≡ true)) → 0 < s.index)
+          | None ↦ ⊤
+        ]
     }
 {
     if f.count > 7 { return None; }
-    let mut state = Some(Tail { flags: plain(), seconds: false, millis: false, index: 0 });
+    let mut state = Some(Tail {
+        flags: plain(), seconds: false, millis: false, exat: false, pxat: false, index: 0,
+    });
     let mut n = 0usize;
     while 3 + n < f.count {
         if let Some(p) = state {
@@ -94,8 +111,10 @@ pub fn settings(f: &Frame<'_>, now: u64) -> Result<(Flags, u64), &'static [u8]>
     requires time { now ≤ 9223372036854775807 }
     ensures sound {
         elim result [
-            Ok p ↦ specs.SetOptions f.now now p.0 p.1 × (now < p.1)
-                × ((p.1 ≤ 9223372036854775807) ⊎ (p.1 ≡ 18446744073709551615))
+            Ok p ↦ specs.SetOptions f.now now p.0 p.1
+                × (((p.0.past ≡ true) × (p.1 ≡ 0))
+                  ⊎ ((p.0.past ≡ false) × (now < p.1)
+                    × ((p.1 ≤ 9223372036854775807) ⊎ (p.1 ≡ 18446744073709551615))))
           | Err _ ↦ ⊤
         ]
     }
@@ -106,6 +125,16 @@ pub fn settings(f: &Frame<'_>, now: u64) -> Result<(Flags, u64), &'static [u8]>
     let Some(p) = parse(f) else { return Err(BAD); };
     if p.index == 0 { return Ok((p.flags, u64::MAX)); }
     let text = f.args[p.index];
+    if p.exat || p.pxat {
+        return match command::ttl_positive(now, text, p.exat, true) {
+            Ok(Some(end)) => Ok((p.flags, end)),
+            Ok(None) => Ok((Flags {
+                nx: p.flags.nx, xx: p.flags.xx, get: p.flags.get, keep: p.flags.keep, past: true,
+            }, 0)),
+            Err(true) => Err(INVALID_TTL),
+            Err(false) => Err(INTEGER),
+        };
+    }
     match command::expiration(now, text, p.seconds) {
         Some(end) => Ok((p.flags, end)),
         None => Err(if command::signed(text) { INVALID_TTL } else { INTEGER }),

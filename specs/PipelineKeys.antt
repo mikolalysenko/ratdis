@@ -7,10 +7,10 @@ from Rattle.ratdis.types use kv-Action, resp-Frame, client-Session
 from Rattle.ratdis.specs.Key use cluster-Topology
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Bindings use Observe, refines
-from Rattle.ratdis.specs.KeyHistory use Decision, project, unique
+from Rattle.ratdis.specs.KeyHistory use Decision, project, unique, binding
 from Rattle.ratdis.specs.Store use Sound
 from Rattle.ratdis.specs.Pipeline use Parsed, Effect, History, BatchResult
-from Rattle.ratdis.specs.Dispatch use Command
+from Rattle.ratdis.specs.Dispatch use Command, MultiFrame
 from Rattle.ratdis.specs.Client use Control, Protocol
 from Rattle.ratdis.specs.Routing use Local, Moved
 from RattleGenerated.Prelude use Option
@@ -28,7 +28,9 @@ FrameStep f now top key old new first last prefix output =
     ((q : kv-Action) → Command f now q →
         ((old ≡ new) × Moved top q.key.now prefix output)
         ⊎ (Local top q.key.now × Decision key old q now first.three prefix output new))
-    × ((old ≡ new) ⊎ ((q : kv-Action) × Command f now q × Local top q.key.now × (key ≡ q.key.now)))
+    × ((old ≡ new)
+        ⊎ ((q : kv-Action) × Command f now q × Local top q.key.now × (key ≡ q.key.now))
+        ⊎ MultiFrame f)
     × (first.close ≡ false) × Protocol f first last
     × ((reply : List ℕ) × (output ≡ prefix ++ reply) × Control f top reply)
 
@@ -51,18 +53,25 @@ frame f now key old a b first last prefix output step sound before =
                 (act.0, act.2, inr (local.0, act.1))
         ] in
     let changed : (new : Option Entry) × Observe b.cache.buckets key now new ×
-            ((old ≡ new) ⊎ ((q : kv-Action) × Command f now q × Local a.topology q.key.now × (key ≡ q.key.now))) =
+            ((old ≡ new)
+              ⊎ ((q : kv-Action) × Command f now q × Local a.topology q.key.now × (key ≡ q.key.now))
+              ⊎ MultiFrame f) =
         elim step.2 [
             inl same ↦ (old, subst (λ (s : command-Store). Observe s.cache.buckets key now old) same before, inl refl)
-          | inr cmd ↦
-                let value = answer cmd.0 cmd.1 in
-                (value.0, value.1, elim value.2 [
-                    inl moved ↦ inl moved.0
-                  | inr here ↦ elim here.1 [
-                        inl apart ↦ inl (sym apart.1)
-                      | inr equal ↦ inr (cmd.0, cmd.1, here.0, equal.0)
-                    ]
-                ])
+          | inr rest ↦ elim rest [
+                inl cmd ↦
+                    let value = answer cmd.0 cmd.1 in
+                    (value.0, value.1, elim value.2 [
+                        inl moved ↦ inl moved.0
+                      | inr here ↦ elim here.1 [
+                            inl apart ↦ inl (sym apart.1)
+                          | inr equal ↦ inr (inl (cmd.0, cmd.1, here.0, equal.0))
+                        ]
+                    ])
+              | inr multi ↦
+                    let found = binding b.cache.buckets key now (step.6 sound) in
+                    (found.0, found.1, inr (inr multi.0))
+            ]
         ] in
     (changed.0, changed.1, ((λ q command.
         let value = answer q command in

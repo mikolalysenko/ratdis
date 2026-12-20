@@ -213,7 +213,7 @@ impl Topology {
     #[total]
     pub fn redirect(&self, key: &[u8], out: &mut Vec<u8>) -> bool
         requires configured { specs.Configured self.now }
-        ensures append { result ≡ true → (suffix : List ℕ) × (out.new ≡ out.old ++ suffix) }
+        ensures append { result ≡ true → (suffix : List ℕ) × (out.new ≡ out.old ++ suffix) × (0 < length suffix) }
         ensures remote { result ≡ true → specs.Moved self.now key.now out.old out.new }
         ensures local { result ≡ false → specs.Local self.now key.now × (out.new ≡ out.old) }
     {
@@ -223,6 +223,35 @@ impl Topology {
         if target == self.owner { return false; }
         out.extend_from_slice(b"-MOVED ");
         resp::decimal(out, slot as usize);
+        out.extend_from_slice(&self.destinations[target as usize]);
+        true
+    }
+
+    #[total]
+    pub fn redirect_all(&self, request: &crate::resp::Frame<'_>, step: usize, out: &mut Vec<u8>) -> bool
+        requires configured { specs.Configured self.now }
+        requires step_ok { (step ≡ 1) ⊎ (step ≡ 2) }
+        requires count_ok { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+        ensures append { result ≡ true → (suffix : List ℕ) × (out.new ≡ out.old ++ suffix) × (0 < length suffix) }
+        ensures local {
+            result ≡ false → (out.new ≡ out.old) × specs.LocalAll self.now request.now step
+        }
+    {
+        if self.count == 1 { return false; }
+        let first = key_slot(request.args[1]);
+        let mut i = 1 + step;
+        while i < request.count {
+            if key_slot(request.args[i]) != first {
+                out.extend_from_slice(b"-CROSSSLOT Keys in request don't hash to the same slot\r\n");
+                return true;
+            }
+            i += step;
+        }
+        let target = policy::owner(first, self.count);
+        if self.owner == target { return false; }
+        let moved: &[u8] = b"-MOVED ";
+        out.extend_from_slice(moved);
+        resp::decimal(out, first as usize);
         out.extend_from_slice(&self.destinations[target as usize]);
         true
     }

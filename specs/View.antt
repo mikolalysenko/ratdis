@@ -4,7 +4,7 @@ from Rattle.ratdis.types use view-View
 from Rattle.ratdis.specs.Request use decimal, Positive, Signed
 from Rattle.core.specs.Numbers.Decimal use of_natural, digits_within
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from RattleGenerated.Prelude use Some, None, Option
+from RattleGenerated.Prelude use Some, None, Option, Result, Ok, Err
 from native.Bool use eqb, leb, ltb
 from native.List use length, length-append, get_or, get_elem?, drop, take
 from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
@@ -128,6 +128,27 @@ parse_signed_some xs =
     let p_tail = positive_iff (drop 1 xs) in
     (λ h. grind only (h, p_self.0, p_tail.0),
      λ s. grind only (s, p_self.1, p_tail.1))
+
+-- Strictly positive canonical integer TTL/timestamp: Err(false) for non-integer,
+-- Err(true) for non-positive or overflow, Ok(None) for past/present absolute
+-- timestamp (delete), Ok(Some(end)) for future millisecond deadline.
+abbrev pub ttl_positive : ℕ → List ℕ → Bool → Bool → Result (Option ℕ) Bool
+ttl_positive now text seconds absolute =
+    elim (parse_signed text) [
+        None ↦ Err false
+      | Some p ↦
+          let neg = p.0 in
+          let mag = p.1 in
+          cond (neg || eqb mag 0) (Err true)
+            (cond absolute
+              (cond seconds
+                (cond (leb mag 9223372036854775)
+                  (let end = mag * 1000 in cond (leb end now) (Ok None) (Ok (Some end)))
+                  (Err true))
+                (cond (leb mag now) (Ok None) (Ok (Some mag))))
+              (let delta = cond seconds (mag * 1000) mag in
+               cond (leb (now + delta) 9223372036854775807) (Ok (Some (now + delta))) (Err true)))
+    ]
 
 abbrev pub range_bounds : ℕ → Bool → ℕ → Bool → ℕ → ℕ × ℕ
 range_bounds len sn sm en em =
