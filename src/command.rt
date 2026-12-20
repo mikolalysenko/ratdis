@@ -151,6 +151,41 @@ fn ttl_at(now: u64, text: &[u8], seconds: bool, absolute: bool) -> Result<Option
     }
 }
 
+// Return Ok(Some(end)) for a future deadline, Ok(None) for a past/present
+// positive absolute timestamp (immediate delete), Err(true) for a non-positive
+// or out-of-range expire time, and Err(false) for a non-integer.
+#[total]
+pub fn ttl_positive(now: u64, text: &[u8], seconds: bool, absolute: bool) -> Result<Option<u64>, bool>
+    requires time { now ≤ 9223372036854775807 }
+    ensures { result ≡ specs.ttl_positive now text.now seconds absolute }
+    ensures valid {
+        elim result [
+            Ok o ↦ elim o [
+                Some end ↦ (now < end) × (end ≤ 9223372036854775807)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let Some((neg, mag)) = parse_int(text) else { return Err(false); };
+    if neg || mag == 0 { return Err(true); }
+    if absolute {
+        let end = if seconds {
+            if mag > 9223372036854775 { return Err(true); }
+            mag * 1000
+        } else {
+            mag
+        };
+        if end <= now { return Ok(None); }
+        return Ok(Some(end));
+    }
+    match crate::policy::deadline(now, mag, seconds) {
+        Some(end) => Ok(Some(end)),
+        None => Err(true),
+    }
+}
+
 #[total]
 #[inline]
 pub fn word(input: &[u8], keyword: &[u8]) -> bool
@@ -203,7 +238,19 @@ fn extra(name: &[u8]) -> Option<(View, bool, &'static [u8])>
     if word(name, b"PEXPIRETIME") {
         return Some((View::Expiry(true, true), false, b"-ERR wrong number of arguments for 'pexpiretime' command\r\n"));
     }
+    if word(name, b"TOUCH") {
+        return Some((View::Count, false, b"-ERR wrong number of arguments for 'touch' command\r\n"));
+    }
     None
+}
+
+#[derive(Clone, Copy)]
+enum MultiKind {
+    Mget,
+    Exists,
+    Del,
+    Mset,
+    MsetNx,
 }
 
 #[derive(Clone, Copy)]
@@ -211,6 +258,7 @@ enum Plan<'a> {
     Reply(&'static [u8]),
     Control,
     Data(Action<'a>),
+    Multi(MultiKind),
 }
 
 // Loading exactly three bytes keeps short or binary command names safe.
@@ -224,6 +272,34 @@ fn short(name: &[u8]) -> u32
     u32::from_le_bytes([name[0], name[1], name[2], 0]) | 0x202020
 }
 
+#[total]
+fn getex_kind(now: u64, text: &[u8], seconds: bool, absolute: bool) -> Kind
+    requires time { now ≤ 9223372036854775807 }
+    ensures exact {
+        elim (specs.ttl_positive now text.now seconds absolute) [
+            Err false ↦ result ≡ types.kv-Kind.GetEx true 0
+          | Err true ↦ result ≡ types.kv-Kind.GetEx true 1
+          | Ok None ↦ result ≡ types.kv-Kind.GetEx false 0
+          | Ok (Some end) ↦ result ≡ types.kv-Kind.GetEx false end
+        ]
+    }
+    ensures valid {
+        elim result [
+            types.kv-Kind.GetEx err target ↦
+                ((err ≡ true) × ((target ≡ 0) ⊎ (target ≡ 1)))
+                ⊎ ((err ≡ false) × ((target ≡ 0) ⊎ ((now < target) × (target ≤ 9223372036854775807))))
+          | _ ↦ ⊥
+        ]
+    }
+{
+    match ttl_positive(now, text, seconds, absolute) {
+        Err(false) => Kind::GetEx(true, 0),
+        Err(true) => Kind::GetEx(true, 1),
+        Ok(None) => Kind::GetEx(false, 0),
+        Ok(Some(end)) => Kind::GetEx(false, end),
+    }
+}
+
 // Single-key string and TTL commands beyond GET/SET/DEL and the 2-arg views.
 #[total]
 fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
@@ -234,6 +310,7 @@ fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
             Some p ↦ elim p [
                 types.command-Plan.Data _ ↦ specs.DataWord request.now
               | types.command-Plan.Reply _ ↦ specs.DataWord request.now
+              | types.command-Plan.Multi _ ↦ ⊥
               | types.command-Plan.Control ↦ ⊥
             ]
           | None ↦ ⊤
@@ -245,6 +322,7 @@ fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
                 types.command-Plan.Data q ↦
                     specs.Command request.now now q × specs.Suitable q now × specs.WellFormed q
               | types.command-Plan.Reply _ ↦ ⊤
+              | types.command-Plan.Multi _ ↦ ⊥
               | types.command-Plan.Control ↦ ⊥
             ]
           | None ↦ specs.StringWord (specs.name request.now) → ⊥
@@ -260,9 +338,9 @@ fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
     let name = args[0];
     let key = args[1];
     let plain = setopt::plain();
-    let nx = setopt::Flags { nx: true, xx: false, get: false, keep: false };
-    let xx = setopt::Flags { nx: false, xx: true, get: false, keep: false };
-    let get = setopt::Flags { nx: false, xx: false, get: true, keep: false };
+    let nx = setopt::Flags { nx: true, xx: false, get: false, keep: false, past: false };
+    let xx = setopt::Flags { nx: false, xx: true, get: false, keep: false, past: false };
+    let get = setopt::Flags { nx: false, xx: false, get: true, keep: false, past: false };
     if word(name, b"SETEX") || word(name, b"PSETEX") {
         let secs = word(name, b"SETEX");
         if count != 4 {
@@ -297,8 +375,14 @@ fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
             key, value: args[2], deadline: u64::MAX, delete: false, view: View::Value, flags: get, kind: Kind::Plain,
         }));
     }
-    if word(name, b"GETRANGE") {
-        if count != 4 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'getrange' command\r\n")); }
+    if word(name, b"GETRANGE") || word(name, b"SUBSTR") {
+        if count != 4 {
+            return Some(Plan::Reply(if word(name, b"SUBSTR") {
+                b"-ERR wrong number of arguments for 'substr' command\r\n"
+            } else {
+                b"-ERR wrong number of arguments for 'getrange' command\r\n"
+            }));
+        }
         if key.len() > MAX_KEY { return Some(Plan::Reply(SIZE)); }
         let Some((sn, sm)) = parse_int(args[2]) else { return Some(Plan::Reply(INTEGER)); };
         let Some((en, em)) = parse_int(args[3]) else { return Some(Plan::Reply(INTEGER)); };
@@ -312,6 +396,50 @@ fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
         return Some(Plan::Data(Action {
             key, value: args[2], deadline: u64::MAX, delete: false, view: View::Length, flags: plain, kind: Kind::Append,
         }));
+    }
+    if word(name, b"SETRANGE") {
+        if count != 4 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'setrange' command\r\n")); }
+        if key.len() > MAX_KEY || args[3].len() > MAX_VALUE { return Some(Plan::Reply(SIZE)); }
+        let Some((neg, off)) = parse_int(args[2]) else { return Some(Plan::Reply(INTEGER)); };
+        if neg { return Some(Plan::Reply(b"-ERR offset is out of range\r\n")); }
+        if !args[3].is_empty() {
+            if off > 536870911 || args[3].len() as u64 > 536870911 - off {
+                return Some(Plan::Reply(b"-ERR string exceeds maximum allowed size (proto-max-bulk-len)\r\n"));
+            }
+            if off > MAX_VALUE as u64 || args[3].len() > MAX_VALUE - off as usize {
+                return Some(Plan::Reply(SIZE));
+            }
+        }
+        return Some(Plan::Data(Action {
+            key, value: args[3], deadline: u64::MAX, delete: false, view: View::Length, flags: plain, kind: Kind::SetRange(off),
+        }));
+    }
+    if word(name, b"GETEX") {
+        if count < 2 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'getex' command\r\n")); }
+        if key.len() > MAX_KEY { return Some(Plan::Reply(SIZE)); }
+        if count == 2 {
+            return Some(Plan::Data(Action {
+                key, value: b"", deadline: 0, delete: false, view: View::Value, flags: plain, kind: Kind::Plain,
+            }));
+        }
+        if count == 3 && word(args[2], b"PERSIST") {
+            return Some(Plan::Data(Action {
+                key, value: b"", deadline: u64::MAX, delete: false, view: View::Value, flags: plain, kind: Kind::GetEx(false, u64::MAX),
+            }));
+        }
+        if count == 4 {
+            let is_ex = word(args[2], b"EX");
+            let is_px = word(args[2], b"PX");
+            let is_exat = word(args[2], b"EXAT");
+            let is_pxat = word(args[2], b"PXAT");
+            if is_ex || is_px || is_exat || is_pxat {
+                let kind = getex_kind(now, args[3], is_ex || is_exat, is_exat || is_pxat);
+                return Some(Plan::Data(Action {
+                    key, value: b"", deadline: u64::MAX, delete: false, view: View::Value, flags: plain, kind,
+                }));
+            }
+        }
+        return Some(Plan::Reply(BAD));
     }
     if word(name, b"INCR") || word(name, b"DECR") {
         let dec = word(name, b"DECR");
@@ -382,13 +510,44 @@ fn string_cmd<'a>(request: &Frame<'a>, now: u64) -> Option<Plan<'a>>
     None
 }
 
+#[total]
+pub fn del_multi_cost(request: &Frame<'_>) -> usize
+    requires count { (3 ≤ request.now.count) × (request.now.count ≤ 7) }
+    ensures exact { result ≡ specs.del_multi_cost request.now }
+    ensures bound { result ≤ 3240 }
+{
+    let args = &request.args;
+    let count = request.count;
+    let mut sum = 28usize.saturating_add(args[1].len());
+    if count > 2 { sum = sum.saturating_add(28usize.saturating_add(args[2].len())); }
+    if count > 3 { sum = sum.saturating_add(28usize.saturating_add(args[3].len())); }
+    if count > 4 { sum = sum.saturating_add(28usize.saturating_add(args[4].len())); }
+    if count > 5 { sum = sum.saturating_add(28usize.saturating_add(args[5].len())); }
+    if count > 6 { sum = sum.saturating_add(28usize.saturating_add(args[6].len())); }
+    if sum <= 3240 { sum } else { 0 }
+}
+
+#[total]
+pub fn mset_cost(request: &Frame<'_>) -> usize
+    requires count { (request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7) }
+    ensures exact { result ≡ specs.mset_cost request.now }
+    ensures bound { result ≤ 12072 }
+{
+    let args = &request.args;
+    let count = request.count;
+    let mut sum = 28usize.saturating_add(args[1].len()).saturating_add(args[2].len());
+    if count >= 5 { sum = sum.saturating_add(28usize.saturating_add(args[3].len()).saturating_add(args[4].len())); }
+    if count >= 7 { sum = sum.saturating_add(28usize.saturating_add(args[5].len()).saturating_add(args[6].len())); }
+    if sum <= 12072 { sum } else { 0 }
+}
+
 // Conservative upper bound on journal charge delta for this frame.
 // Reads and control commands only ever trigger an already-charged clock tick.
 #[total]
 pub fn cost(request: &Frame<'_>) -> usize
     requires count { 1 ≤ request.now.count }
     ensures exact { result ≡ specs.cost request.now }
-    ensures bound { result ≤ 4636 }
+    ensures bound { result ≤ 12072 }
 {
     let args = &request.args;
     let count = request.count;
@@ -397,6 +556,7 @@ pub fn cost(request: &Frame<'_>) -> usize
     if code == 0x746567 { return 0; }
     if code == 0x6c6564 {
         if count == 2 && args[1].len() <= MAX_KEY { return 28 + args[1].len(); }
+        if count >= 3 && count <= 7 { return del_multi_cost(request); }
         return 0;
     }
     if code == 0x746573 {
@@ -405,8 +565,17 @@ pub fn cost(request: &Frame<'_>) -> usize
         }
         return 0;
     }
-    if word(name, b"UNLINK") || word(name, b"GETDEL") {
+    if word(name, b"UNLINK") {
         if count == 2 && args[1].len() <= MAX_KEY { return 28 + args[1].len(); }
+        if count >= 3 && count <= 7 { return del_multi_cost(request); }
+        return 0;
+    }
+    if word(name, b"GETDEL") {
+        if count == 2 && args[1].len() <= MAX_KEY { return 28 + args[1].len(); }
+        return 0;
+    }
+    if word(name, b"MSET") || word(name, b"MSETNX") {
+        if count == 3 || count == 5 || count == 7 { return mset_cost(request); }
         return 0;
     }
     if word(name, b"SETNX") || word(name, b"GETSET") {
@@ -426,12 +595,120 @@ pub fn cost(request: &Frame<'_>) -> usize
         return 0;
     }
     if word(name, b"EXPIRE") || word(name, b"PEXPIRE") || word(name, b"EXPIREAT")
-        || word(name, b"PEXPIREAT") || word(name, b"PERSIST") || word(name, b"APPEND") {
+        || word(name, b"PEXPIREAT") || word(name, b"PERSIST") || word(name, b"APPEND")
+        || word(name, b"SETRANGE") || word(name, b"GETEX") {
         if count >= 2 && args[1].len() <= MAX_KEY { return 4124 + args[1].len(); }
         return 0;
     }
     0
 }
+
+#[total]
+fn keys_fit(args: &[&[u8]; 7], count: usize) -> bool
+    requires { (1 ≤ count) × (count ≤ 7) }
+    ensures sound {
+        result ≡ true → (k : ℕ) → 1 ≤ k → k < count →
+            length (get_or args.now k record { now = [] }).now ≤ 512
+    }
+{
+    if count > 1 && args[1].len() > MAX_KEY { return false; }
+    if count > 2 && args[2].len() > MAX_KEY { return false; }
+    if count > 3 && args[3].len() > MAX_KEY { return false; }
+    if count > 4 && args[4].len() > MAX_KEY { return false; }
+    if count > 5 && args[5].len() > MAX_KEY { return false; }
+    if count > 6 && args[6].len() > MAX_KEY { return false; }
+    true
+}
+
+#[total]
+fn pairs_fit(args: &[&[u8]; 7], count: usize) -> bool
+    requires { (count ≡ 3) ⊎ (count ≡ 5) ⊎ (count ≡ 7) }
+    ensures sound {
+        result ≡ true → (k : ℕ) → 1 + 2 * k < count →
+            (length (get_or args.now (1 + 2 * k) record { now = [] }).now ≤ 512)
+            × (length (get_or args.now (2 + 2 * k) record { now = [] }).now ≤ 4096)
+    }
+{
+    if args[1].len() > MAX_KEY || args[2].len() > MAX_VALUE { return false; }
+    if count >= 5 && (args[3].len() > MAX_KEY || args[4].len() > MAX_VALUE) { return false; }
+    if count >= 7 && (args[5].len() > MAX_KEY || args[6].len() > MAX_VALUE) { return false; }
+    true
+}
+
+#[total]
+fn multi_plan<'a>(request: &Frame<'a>) -> Option<Plan<'a>>
+    requires count { 1 ≤ request.now.count }
+    ensures controls {
+        elim result [
+            Some p ↦ elim p [
+                types.command-Plan.Multi _ ↦ specs.DataWord request.now × specs.MultiFrame request.now
+              | types.command-Plan.Reply _ ↦ specs.DataWord request.now
+              | _ ↦ ⊥
+            ]
+          | None ↦ ⊤
+        ]
+    }
+    ensures disjoint {
+        elim result [
+            Some _ ↦ (specs.name request.now ≡ [ 109, 103, 101, 116 ])
+                ⊎ (specs.name request.now ≡ [ 109, 115, 101, 116 ])
+                ⊎ (specs.name request.now ≡ [ 109, 115, 101, 116, 110, 120 ])
+          | None ↦ ⊤
+        ]
+    }
+    ensures sizes_ok {
+        elim result [
+            Some (types.command-Plan.Multi mk) ↦
+                elim mk [
+                    types.command-MultiKind.Mget ↦ (2 ≤ request.now.count) × (request.now.count ≤ 7)
+                  | types.command-MultiKind.Exists ↦ (3 ≤ request.now.count) × (request.now.count ≤ 7)
+                  | types.command-MultiKind.Del ↦ (3 ≤ request.now.count) × (request.now.count ≤ 7)
+                        × (specs.del_multi_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 ≤ k → k < request.now.count →
+                            length (get_or request.now.args k record { now = [] }).now ≤ 512)
+                  | types.command-MultiKind.Mset ↦
+                        ((request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7))
+                        × (specs.mset_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 + 2 * k < request.now.count →
+                            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+                            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096))
+                        × (specs.mset_cost request.now ≤ 12072)
+                  | types.command-MultiKind.MsetNx ↦
+                        ((request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7))
+                        × (specs.mset_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 + 2 * k < request.now.count →
+                            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+                            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096))
+                        × (specs.mset_cost request.now ≤ 12072)
+                ]
+          | _ ↦ ⊤
+        ]
+    }
+{
+    let args = &request.args;
+    let count = request.count;
+    let name = args[0];
+    if word(name, b"MGET") {
+        if count < 2 || count > 7 { return Some(Plan::Reply(b"-ERR wrong number of arguments for 'mget' command\r\n")); }
+        if !keys_fit(args, count) { return Some(Plan::Reply(SIZE)); }
+        return Some(Plan::Multi(MultiKind::Mget));
+    }
+    if word(name, b"MSET") || word(name, b"MSETNX") {
+        let nx = word(name, b"MSETNX");
+        if count != 3 && count != 5 && count != 7 {
+            return Some(Plan::Reply(if nx {
+                b"-ERR wrong number of arguments for 'msetnx' command\r\n"
+            } else {
+                b"-ERR wrong number of arguments for 'mset' command\r\n"
+            }));
+        }
+        if !pairs_fit(args, count) { return Some(Plan::Reply(SIZE)); }
+        return Some(Plan::Multi(if nx { MultiKind::MsetNx } else { MultiKind::Mset }));
+    }
+    None
+}
+
+ghost { from native.List use get_or };
 
 #[total]
 fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
@@ -441,12 +718,14 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
         elim result [
             types.command-Plan.Data q ↦ specs.action_cost q ≤ specs.cost request.now
           | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
+          | types.command-Plan.Multi _ ↦ ⊤
         ]
     }
     ensures controls {
         elim result [
             types.command-Plan.Data _ ↦ specs.DataWord request.now
           | types.command-Plan.Reply _ ↦ specs.DataWord request.now
+          | types.command-Plan.Multi _ ↦ specs.DataWord request.now × specs.MultiFrame request.now
           | types.command-Plan.Control ↦ ⊤
         ]
     }
@@ -454,6 +733,29 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
         elim result [
             types.command-Plan.Data q ↦ specs.Command request.now now q × specs.Suitable q now × specs.WellFormed q
           | types.command-Plan.Reply _ ↦ ⊤ | types.command-Plan.Control ↦ ⊤
+          | types.command-Plan.Multi mk ↦
+                elim mk [
+                    types.command-MultiKind.Mget ↦ (2 ≤ request.now.count) × (request.now.count ≤ 7)
+                  | types.command-MultiKind.Exists ↦ (3 ≤ request.now.count) × (request.now.count ≤ 7)
+                  | types.command-MultiKind.Del ↦ (3 ≤ request.now.count) × (request.now.count ≤ 7)
+                        × (specs.del_multi_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 ≤ k → k < request.now.count →
+                            length (get_or request.now.args k record { now = [] }).now ≤ 512)
+                  | types.command-MultiKind.Mset ↦
+                        ((request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7))
+                        × (specs.mset_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 + 2 * k < request.now.count →
+                            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+                            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096))
+                        × (specs.mset_cost request.now ≤ 12072)
+                  | types.command-MultiKind.MsetNx ↦
+                        ((request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7))
+                        × (specs.mset_cost request.now ≤ specs.cost request.now)
+                        × ((k : ℕ) → 1 + 2 * k < request.now.count →
+                            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+                            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096))
+                        × (specs.mset_cost request.now ≤ 12072)
+                ]
         ]
     }
     ensures complete {
@@ -469,16 +771,29 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
     let del = code == 0x6c6564;
     if !get && !set && !del {
         if let Some((view, delete, wrong)) = extra(name) {
+            if count >= 3 && count <= 7 {
+                let is_exists = matches!(view, View::Count) && !delete;
+                let is_unlink = matches!(view, View::Count) && delete;
+                if is_exists || is_unlink {
+                    if !keys_fit(args, count) { return Plan::Reply(SIZE); }
+                    return Plan::Multi(if is_unlink { MultiKind::Del } else { MultiKind::Exists });
+                }
+            }
             if count != 2 { return Plan::Reply(wrong); }
             if args[1].len() > MAX_KEY { return Plan::Reply(SIZE); }
             return Plan::Data(Action {
                 key: args[1], value: b"", deadline: 0, delete, view, flags: setopt::plain(), kind: Kind::Plain,
             });
         }
+        if let Some(p) = multi_plan(request) { return p; }
         return match string_cmd(request, now) {
             Some(p) => p,
             None => Plan::Control,
         };
+    }
+    if del && count >= 3 && count <= 7 {
+        if !keys_fit(args, count) { return Plan::Reply(SIZE); }
+        return Plan::Multi(MultiKind::Del);
     }
     if (set && count < 3) || (!set && count != 2) {
         if get { return Plan::Reply(b"-ERR wrong number of arguments for 'get' command\r\n"); }
@@ -495,11 +810,12 @@ fn plan<'a>(request: &Frame<'a>, now: u64) -> Plan<'a>
             Err(reply) => return Plan::Reply(reply),
         }
     } else { (setopt::plain(), if set { u64::MAX } else { 0 }) };
+    let past_set = set && deadline == 0;
     Plan::Data(Action {
         key,
-        value: if set { args[2] } else { b"" },
+        value: if set && !past_set { args[2] } else { b"" },
         deadline,
-        delete: del,
+        delete: del || past_set,
         flags,
         view: if del { View::Count } else { View::Value },
         kind: Kind::Plain,
@@ -538,14 +854,30 @@ impl Store {
             specs.Handled self.old self.new q now session.old.three out.old out.new
         }
         ensures safe {
-            (self.old ≡ self.new) ⊎
-            ((q : types.kv-Action) × specs.Command request.now now q × specs.Local self.old.topology q.key.now)
+            (self.old ≡ self.new)
+            ⊎ ((q : types.kv-Action) × specs.Command request.now now q × specs.Local self.old.topology q.key.now)
+            ⊎ (specs.MultiFrame request.now × specs.Recorded self.old self.new × (length out.old < length out.new))
         }
     {
         let action = match plan(request, now) {
             Plan::Reply(bytes) => { out.extend_from_slice(bytes); return; }
             Plan::Control => {
                 session.control(request, &self.topology, &self.journal, out);
+                return;
+            }
+            Plan::Multi(mk) => {
+                let step = match mk {
+                    MultiKind::Mset | MultiKind::MsetNx => 2,
+                    _ => 1,
+                };
+                if self.topology.redirect_all(request, step, out) { return; }
+                match mk {
+                    MultiKind::Mget => crate::kv::read_mget(&mut self.cache, &mut self.journal, &self.topology, request, now, session.three, out),
+                    MultiKind::Exists => crate::kv::read_exists(&mut self.cache, &mut self.journal, &self.topology, request, now, out),
+                    MultiKind::Del => crate::kv::erase_multi(&mut self.cache, &mut self.journal, &self.topology, request, now, out),
+                    MultiKind::Mset => crate::kv::write_multi(&mut self.cache, &mut self.journal, &self.topology, request, now, false, out),
+                    MultiKind::MsetNx => crate::kv::write_multi(&mut self.cache, &mut self.journal, &self.topology, request, now, true, out),
+                }
                 return;
             }
             Plan::Data(q) => q,

@@ -1,11 +1,11 @@
 -- Relate the records staged by serving a request to the physical
 -- transition system used by the streaming recovery procedure.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
 from Rattle.ratdis.specs.Filter use command-Store
 from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.types use journal-Journal, kv-Action, client-Session, resp-Frame
 from Rattle.ratdis.specs.Key use cluster-Topology
-from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult, Settled
+pub from Rattle.ratdis.specs.Pipeline use Sequence, History, Effect, BatchResult, Settled, end, Suffix, Recorded, steady
 from Rattle.ratdis.specs.Hash use bucket
 from Rattle.ratdis.specs.Routing use Local
 from Rattle.ratdis.specs.Replica use Protects
@@ -19,17 +19,14 @@ from Rattle.ratdis.specs.Store use effective, effective_key, Sound, moment, Same
 from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
 from Rattle.ratdis.specs.Codec use Legal, exact_width
 from Rattle.ratdis.specs.Transition use Image, Table, apply, start, clear, put, Enabled, Run, concat, readback
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from RattleGenerated.Prelude use Some, None, Option
-from native.List use length, take, drop, get_elem?, length-eq-zero_iff, get_elem?-eq-get_or, get_or, set, set-get_or, length-append
-from native.Bool use ltb, eqb
-from std.List use List, [], ◌++◌, append_assoc, append-nil
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_set_other, at_front, at_end, same_or_not
+from RattleGenerated.Prelude use Some, None, Option, ⊤
+from native.List use length, take, drop, get_elem?, length-eq-zero_iff, get_elem?-eq-get_or, get_or, set, set-get_or, length-append, length-set
+from native.Bool use ltb, leb, eqb
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, sym, subst, ap
 from std.Bool use Bool, true, false, cond, ◌&&◌
-
-abbrev pub end : journal-Journal → ℕ
-end j = j.synced + length j.pending
 
 -- The sync offset is unchanged. The exact suffix of pending bytes must
 -- both decode and satisfy all per-record preconditions at their positions.
@@ -41,28 +38,12 @@ Delta t u old new = elim old [
       × Run (end j) (start t j.floor) xs (start u k.floor) × SameTarget j k
 ]
 
--- Unlike an offline snapshot, a command suffix must pass the receiver's
--- ownership and overwrite checks and preserve validity after every record.
-abbrev pub Suffix : cluster-Topology → Table → Table → Option journal-Journal → Option journal-Journal → Type 0
-Suffix top t u old new = elim old [
-    None ↦ new ≡ None
-  | Some j ↦ (k : journal-Journal) × (new ≡ Some k) × (k.synced ≡ j.synced)
-      × (xs : List ℕ) × (k.pending ≡ j.pending ++ xs)
-      × Certified top.count top.owner (end j) (start t j.floor) xs (start u k.floor) × SameTarget j k
-]
-
 pub forget : (top : cluster-Topology) (t u : Table) (a b : Option journal-Journal) →
     Suffix top t u a b → Delta t u a b
 forget _ _ _ None _ p = p
 forget _ _ _ (Some _) _ p = (p.0, p.1, p.2, p.3, p.4, p.5.0, p.6)
 
-pub steady : (top : cluster-Topology) (t : Table) (log : Option journal-Journal) → Suffix top t t log log
-steady _ _ None = refl
-steady top t (Some j) =
-    (j, refl, refl, [], sym (append-nil j.pending), quiet top.count top.owner (end j) (start t j.floor),
-        (refl, refl, refl, refl, refl))
-
-combine : (top : cluster-Topology) (t u v : Table) (a b c : Option journal-Journal) →
+pub combine : (top : cluster-Topology) (t u v : Table) (a b c : Option journal-Journal) →
     Suffix top t u a b → Suffix top u v b c → Suffix top t v a c
 combine _ _ _ _ None _ _ p q = grind only (p, q)
 combine _ _ _ _ (Some _) None _ p _ = absurd (grind only p.1)
@@ -224,10 +205,6 @@ action top t u (Some j) (Some k) b i q now hit bound inside suitable choice writ
           subst (λ v. Suffix top t v (Some j) (Some k)) (sym table) next
     ]
 
-abbrev pub Recorded : command-Store → command-Store → Type 0
-Recorded a b = (a.topology ≡ b.topology)
-    × Suffix a.topology a.cache.buckets b.cache.buckets a.journal b.journal
-
 pub unchanged : (a : command-Store) → Recorded a a
 unchanged a = (refl, steady a.topology a.cache.buckets a.journal)
 
@@ -243,17 +220,20 @@ issued f now a b first last prefix output effect =
     let same = unchanged a in
     elim effect.2 [
         inl unchanged ↦ grind only (unchanged, same)
-      | inr cmd ↦ elim (effect.1 cmd.0 cmd.1) [
-            inl moved ↦ grind only (moved.0, same)
-          | inr local ↦
-              let done = local.3 in
-              let address = bucket cmd.0.key.now in
-              let chosen = effective cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
-              let same_key = effective_key cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
-              (effect.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal address local.1 chosen now
-                  local.2 done.5 done.6 done.7 done.0 done.1 done.2
-                  (ap bucket (sym same_key))
-                  (subst (λ k. Local a.topology k) (sym same_key) local.0) effect.6)
+      | inr rest ↦ elim rest [
+            inl cmd ↦ elim (effect.1 cmd.0 cmd.1) [
+                inl moved ↦ grind only (moved.0, same)
+              | inr local ↦
+                  let done = local.3 in
+                  let address = bucket cmd.0.key.now in
+                  let chosen = effective cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
+                  let same_key = effective_key cmd.0 (get_or a.cache.buckets address []) local.1 local.2 in
+                  (effect.0, action a.topology a.cache.buckets b.cache.buckets a.journal b.journal address local.1 chosen now
+                      local.2 done.5 done.6 done.7 done.0 done.1 done.2
+                      (ap bucket (sym same_key))
+                      (subst (λ k. Local a.topology k) (sym same_key) local.0) effect.6)
+            ]
+          | inr multi ↦ multi.1
         ]
     ]
 
@@ -337,6 +317,185 @@ publish initial stable t j k state offset cleared same = record {
 
 -- No restriction on bytes beyond the published frontier. The hypothesis
 -- about file contents is separate from the kernel's read consistency.
+-- Helper lemmas for atomic multi-key commands (MGET/EXISTS/TOUCH/DEL/UNLINK/MSET/MSETNX).
+abbrev pub Clean : List cache-Entry → ℕ → ℕ → Type 0
+Clean es now floor =
+    (r : ℕ) (e : cache-Entry) → get_elem? es r ≡ Some e → e.deadline ≤ now → e.deadline ≤ floor
+
+abbrev pub expired_count : List cache-Entry → ℕ → ℕ
+expired_count [] _ = 0
+expired_count (e ∷ es) now = cond (leb e.deadline now) 1 0 + expired_count es now
+
+abbrev pub vacant : List cache-Entry → ℕ → ℕ
+vacant es now = (16 - length es) + expired_count es now
+
+pub clock_suffix : (top : cluster-Topology) (t : Table) (old new : Option journal-Journal)
+    (when now : ℕ) (room : ℕ) →
+    ((when ≡ 0) ⊎ (when ≡ now)) → now ≤ 9223372036854775807 →
+    elim old [
+        None ↦ new ≡ None
+      | Some j ↦ elim new [
+            None ↦ ⊥
+          | Some k ↦
+              let step = ltb j.floor when in
+              (k.synced ≡ j.synced) × SameTarget j k
+              × (k.floor ≡ cond step when j.floor)
+              × (k.pending ≡ cond step (j.pending ++ encoded (end j) (stamp when)) j.pending)
+              × (step ≡ true → (16 ≤ end j) × (end j + 28 + room ≤ 1073741824))
+        ]
+    ] →
+    Suffix top t t old new
+clock_suffix _ _ None _ _ _ _ _ _ eq = eq
+clock_suffix _ _ (Some _) None _ _ _ _ _ bad = absurd bad
+clock_suffix top t (Some j) (Some k) when now room tick time ok =
+    let step = ltb j.floor when in
+    let xs = cond step (encoded (end j) (stamp when)) [] in
+    let run = checked_clock top.count top.owner t (end j) j.floor when step (λ yes.
+        let b = ok.4 yes in
+        (b.0, omega only b.1, grind only (step, yes), grind only (tick, time))) in
+    (k, refl, ok.0, xs, grind only (ok.3, append-nil j.pending),
+        subst (λ h. Certified top.count top.owner (end j) (start t j.floor) xs (start t h))
+            (sym ok.2) run, ok.1)
+
+pub erase_suffix : (top : cluster-Topology) (t : Table) (old new : Option journal-Journal)
+    (b i now : ℕ) (key : List ℕ) →
+    b < 4096 → b < length t → i < 16 → length key ≤ 512 →
+    now ≤ 9223372036854775807 →
+    Local top key → b ≡ bucket key →
+    Choice (get_or t b []) key now i true →
+    (Sound t → Sound (set t b (clear (get_or t b []) i))) →
+    elim old [
+        None ↦ new ≡ None
+      | Some j ↦ elim new [
+            None ↦ ⊥
+          | Some k ↦
+              let r : Mutation = record { cell = b * 16 + i; key = key; value = []; deadline = 0 } in
+              (k.synced ≡ j.synced) × (k.floor ≡ j.floor) × SameTarget j k
+              × (16 ≤ end j) × (end j + width r ≤ 1073741824)
+              × (k.pending ≡ j.pending ++ encoded (end j) r)
+        ]
+    ] →
+    Suffix top t (set t b (clear (get_or t b []) i)) old new
+erase_suffix _ _ None _ _ _ _ _ _ _ _ _ _ _ _ _ _ eq = eq
+erase_suffix _ _ (Some _) None _ _ _ _ _ _ _ _ _ _ _ _ _ bad = absurd bad
+erase_suffix top t (Some j) (Some k) b i now key bound inside small klen time local place choice sound ok =
+    let r : Mutation = record { cell = b * 16 + i; key = key; value = []; deadline = 0 } in
+    let es = get_or t b [] in
+    let h = choice.2 refl in
+    let addr : ((b * 16 + i) / 16 ≡ b) × ((b * 16 + i) % 16 ≡ i) × (b * 16 + i < 65536) =
+        (omega only small, omega only small, omega only (bound, small)) in
+    let legal : Legal (end j) r =
+        (ok.3, ok.4, klen, omega, (inl addr.2, inl omega, λ _. refl)) in
+    let en : Enabled (start t j.floor) r =
+        inr (addr.2, omega only (inside, addr.0), grind only (addr, choice.0),
+            (λ _. (grind only (addr, at_bound es i h.2), λ e at. grind only (addr, at, h.1, h.2, h.3))),
+            λ e at _ _. grind only (addr, at, h.1, h.2)) in
+    let prot : Protects (start t j.floor) (b * 16 + i) key =
+        inr (λ e at _. grind only (addr, at, h.1, h.2)) in
+    let cert = emit top.count top.owner (end j) (start t j.floor) r legal en
+        (inr (grind only (addr, place), local)) prot (λ valid. grind only (addr, sound valid)) in
+    let next : apply (start t j.floor) r ≡ start (set t b (clear es i)) j.floor = grind only addr in
+    (k, refl, ok.0, encoded (end j) r, ok.5,
+        subst (λ h. Certified top.count top.owner (end j) (start t j.floor) (encoded (end j) r) (start (set t b (clear es i)) h))
+            (sym ok.1) (subst (λ u. Certified top.count top.owner (end j) (start t j.floor) (encoded (end j) r) u) next cert),
+        ok.2)
+
+pub put_suffix : (top : cluster-Topology) (t : Table) (old new : Option journal-Journal)
+    (b i now : ℕ) (key val : List ℕ) (hit : Bool) →
+    b < 4096 → b < length t → i < 16 → length key ≤ 512 → length val ≤ 4096 →
+    now ≤ 9223372036854775807 →
+    Local top key → b ≡ bucket key →
+    Choice (get_or t b []) key now i hit →
+    elim old [ None ↦ ⊤ | Some j ↦ (hit ≡ false → Clean (get_or t b []) now j.floor) ] →
+    (Sound t → Sound (set t b (put (get_or t b []) i key val 18446744073709551615))) →
+    elim old [
+        None ↦ new ≡ None
+      | Some j ↦ elim new [
+            None ↦ ⊥
+          | Some k ↦
+              let r : Mutation = record { cell = b * 16 + i; key = key; value = val; deadline = 18446744073709551615 } in
+              (k.synced ≡ j.synced) × (k.floor ≡ j.floor) × SameTarget j k
+              × (16 ≤ end j) × (end j + width r ≤ 1073741824)
+              × (k.pending ≡ j.pending ++ encoded (end j) r)
+        ]
+    ] →
+    Suffix top t (set t b (put (get_or t b []) i key val 18446744073709551615)) old new
+put_suffix _ _ None _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ eq = eq
+put_suffix _ _ (Some _) None _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bad = absurd bad
+put_suffix top t (Some j) (Some k) b i now key val hit bound inside small klen vlen time local place choice clean sound ok =
+    let r : Mutation = record { cell = b * 16 + i; key = key; value = val; deadline = 18446744073709551615 } in
+    let es = get_or t b [] in
+    let addr : ((b * 16 + i) / 16 ≡ b) × ((b * 16 + i) % 16 ≡ i) × (b * 16 + i < 65536) =
+        (omega only small, omega only small, omega only (bound, small)) in
+    let prot : Protects (start t j.floor) (b * 16 + i) key =
+        inr (λ e at live.
+            let found : get_elem? es i ≡ Some e = grind only (addr, at) in
+            elim (cases hit) [
+                inl hy ↦
+                    let h = choice.2 hy in
+                    grind only (found, h.1, h.2)
+              | inr hn ↦
+                    let expired = choice.5 hn small e found in
+                    absurd (omega only (live, clean hn i e found expired))
+            ]) in
+    let legal : Legal (end j) r =
+        (ok.3, ok.4, klen, vlen, (inl addr.2, inr refl, λ bad. absurd (omega only bad))) in
+    let en : Enabled (start t j.floor) r =
+        inr (addr.2, omega only (inside, addr.0), grind only (addr, choice.0),
+            (λ bad. absurd (omega only bad)),
+            λ e at live _. (elim prot [ inl clk ↦ absurd (omega only (clk, addr.2)) | inr p ↦ p e at live ])) in
+    let cert = emit top.count top.owner (end j) (start t j.floor) r legal en
+        (inr (grind only (addr, place), local)) prot (λ valid. grind only (addr, sound valid)) in
+    let next : apply (start t j.floor) r ≡ start (set t b (put es i key val 18446744073709551615)) j.floor = grind only addr in
+    (k, refl, ok.0, encoded (end j) r, ok.5,
+        subst (λ h. Certified top.count top.owner (end j) (start t j.floor) (encoded (end j) r) (start (set t b (put es i key val 18446744073709551615)) h))
+            (sym ok.1) (subst (λ u. Certified top.count top.owner (end j) (start t j.floor) (encoded (end j) r) u) next cert),
+        ok.2)
+
+-- Wait: expired_count lemmas for vacant accounting.
+expired_set_at : (es : List cache-Entry) (i now : ℕ) (e : cache-Entry) → i < length es →
+    expired_count (set es i e) now + cond (leb (get_or es i record { key = []; value = []; deadline = 0 }).deadline now) 1 0
+    ≡ expired_count es now + cond (leb e.deadline now) 1 0
+expired_set_at [] i _ _ inside = absurd (omega only inside)
+expired_set_at (x ∷ xs) zero now e _ = grind
+expired_set_at (x ∷ xs) (suc i) now e inside =
+    grind only (expired_set_at xs i now e (omega only inside))
+
+pub expired_append : (es : List cache-Entry) (e : cache-Entry) (now : ℕ) →
+    expired_count (es ++ [ e ]) now ≡ expired_count es now + cond (leb e.deadline now) 1 0
+expired_append [] _ _ = grind
+expired_append (x ∷ xs) e now = grind only (expired_append xs e now)
+
+pub vacant_put : (es : List cache-Entry) (i now : ℕ) (key val : List ℕ) (hit : Bool) →
+    now ≤ 9223372036854775807 → i ≤ length es → i < 16 →
+    (hit ≡ true → i < length es × (e : cache-Entry) × (get_elem? es i ≡ Some e) × (now < e.deadline)) →
+    (hit ≡ false → i < length es → (e : cache-Entry) → get_elem? es i ≡ Some e → e.deadline ≤ now) →
+    vacant (put es i key val 18446744073709551615) now + cond hit 0 1 ≡ vacant es now
+vacant_put es i now key val hit time fits small is_hit is_miss =
+    let e : cache-Entry = record { key = key; value = val; deadline = 18446744073709551615 } in
+    let d : cache-Entry = record { key = []; value = []; deadline = 0 } in
+    let at_end_case : i ≡ length es → vacant (put es i key val 18446744073709551615) now + cond hit 0 1 ≡ vacant es now =
+        λ eq.
+            let hn : hit ≡ false = grind only (eq, is_hit) in
+            grind only (time, eq, hn, small, expired_append es e now, length-append es [ e ]) in
+    let inside_case : i < length es → vacant (put es i key val 18446744073709551615) now + cond hit 0 1 ≡ vacant es now =
+        λ lt.
+            let step = expired_set_at es i now e lt in
+            let idx = get_elem?-eq-get_or es d lt in
+            elim (cases hit) [
+                inl hy ↦
+                    let h = is_hit hy in
+                    grind only (time, hy, lt, step, idx, h, length-set es i e)
+              | inr hn ↦
+                    let old_e = get_or es i d in
+                    let exp = is_miss hn lt old_e idx in
+                    grind only (time, hn, lt, step, exp, length-set es i e)
+            ] in
+    elim (cases (ltb i (length es))) [
+        inl lt ↦ inside_case (grind only lt)
+      | inr ge ↦ at_end_case (grind only (fits, ge))
+    ]
+
 pub restart : (initial : Table) (stable : List ℕ) (t : Table) (j : journal-Journal)
     (fd base first : ℕ) (disk : List ℕ) (log : List Exchange) (recovered : Image) →
     Stored initial stable t j →

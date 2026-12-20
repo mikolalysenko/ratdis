@@ -1,20 +1,21 @@
 -- Interpret a physical operation as a step of a single-key register.
 -- The observation quantifies over every cell, without choosing an index,
 -- a hash function or a representation for an absent value.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.specs.Key use cache-Entry as Entry
 from Rattle.ratdis.types use kv-Action, kv-Kind, journal-Journal, view-View, resp-Frame
 from Rattle.ratdis.specs.Transition use Table, put
 from Rattle.ratdis.specs.Store use Cell, Choice, Lookup, Served, Sound, at_index, effective, effective_key,
     allowed, changed, full, Answer, Suitable, Placed, inherited, keep_deadline,
-    arith_result, integer_err, overflow_err, size_err, number_reply, of_signed, signed_reply
+    arith_result, integer_err, overflow_err, size_err, invalid_ttl_getex_err, setrange_bytes,
+    number_reply, of_signed, signed_reply
 from Rattle.ratdis.specs.Hash use bucket
-from Rattle.ratdis.specs.View use found, missing, parse_signed, add_int, valid_int, of_signed_len, parse_signed_valid
+from Rattle.ratdis.specs.View use found, missing, parse_signed, add_int, valid_int, of_signed_len, parse_signed_valid, bulk, ttl_positive
 from Rattle.ratdis.specs.Dispatch use Command, StringCommand, arg
-from Rattle.ratdis.specs.Options use plain_flags, SetOptions
+from Rattle.ratdis.specs.Options use plain_flags, SetOptions, set_tail, scanned_options, set_token
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, at_bound, at_end, at_front, same_or_not
-from RattleGenerated.Prelude use Some, None, Option
-from native.List use get_elem?, get_or, get_elem?-eq-get_or, length, length-append, length-set, set, set-get_or
+from RattleGenerated.Prelude use Some, None, Option, Ok, Err
+from native.List use get_elem?, get_or, get_elem?-eq-get_or, length, length-append, length-set, set, set-get_or, length-take, length-drop, length-replicate, replicate
 from native.Bool use eqb, ltb, leb
 from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
 from std.Logic use ◌↔◌, ◌⊎◌, inl, inr, ◌≢◌
@@ -179,22 +180,105 @@ kept : (t : Table) (key : List ℕ) (now : ℕ) (v : Option Entry) →
     Observe t key now v → State t t key now v
 kept t key now v prior = (prior, λ b i e apart live. ((λ a. a), λ a. a))
 
--- A store request coming from an actual frame has one of five forms:
--- plain read/delete, plain SET/SETEX/PSETEX/SETNX/GETSET, retime/persist,
--- signed integer arithmetic, or bounded append.
+-- A store request coming from an actual frame has one of these forms:
+-- plain read/delete, plain SET (including past EXAT/PXAT), retime/persist,
+-- signed integer arithmetic, bounded append, getex, or bounded setrange.
 abbrev form : kv-Action → Type 0
 form q =
     ((q.kind ≡ kv-Kind.Plain) × (q.deadline ≡ 0) × (q.flags ≡ plain_flags))
-    ⊎ ((q.kind ≡ kv-Kind.Plain) × (0 < q.deadline) × (q.delete ≡ false)
+    ⊎ ((q.kind ≡ kv-Kind.Plain) × (q.deadline ≡ 0) × (q.delete ≡ true) × (q.flags.past ≡ true) × (q.view ≡ view-View.Value))
+    ⊎ ((q.kind ≡ kv-Kind.Plain) × (0 < q.deadline) × (q.delete ≡ false) × (q.flags.past ≡ false)
         × ((q.view ≡ view-View.Value) ⊎ ((q.view ≡ view-View.Count) × (q.flags.get ≡ false))))
     ⊎ ((q.kind ≡ kv-Kind.Retime) × (0 < q.deadline) × (q.delete ≡ false)
         × (q.flags.xx ≡ true) × (q.flags.nx ≡ false) × (q.view ≡ view-View.Count))
     ⊎ ((neg : Bool) × (mag : ℕ) × (q.kind ≡ kv-Kind.Arith neg mag) × valid_int neg mag × (q.delete ≡ false))
     ⊎ ((q.kind ≡ kv-Kind.Append) × (q.delete ≡ false))
+    ⊎ ((err : Bool) × (target : ℕ) × (q.kind ≡ kv-Kind.GetEx err target) × (q.delete ≡ false) × (q.view ≡ view-View.Value))
+    ⊎ ((offset : ℕ) × (q.kind ≡ kv-Kind.SetRange offset) × (q.delete ≡ false)
+        × (0 < length q.value.now → offset + length q.value.now ≤ 4096))
 
-positive : (f : resp-Frame) (q : kv-Action) (now : ℕ) →
-    SetOptions f now q.flags q.deadline → 0 < q.deadline
-positive f q now options = grind only options.1
+token_past : (s : Rattle.ratdis.types.setopt-Tail) (text : List ℕ) (i : ℕ) (t : Rattle.ratdis.types.setopt-Tail) →
+    s.flags.past ≡ false → set_token s text i ≡ Some t → t.flags.past ≡ false
+token_past s text i t old eq = grind only (old, eq)
+
+scanned_past_step : (f : resp-Frame) (n : ℕ) (prev : Option Rattle.ratdis.types.setopt-Tail) (s : Rattle.ratdis.types.setopt-Tail) →
+    ((p : Rattle.ratdis.types.setopt-Tail) → prev ≡ Some p → p.flags.past ≡ false) →
+    scanned_options f n ≡ prev → scanned_options f (suc n) ≡ Some s → s.flags.past ≡ false
+scanned_past_step f n None s _ prev_eq eq = absurd (grind only (prev_eq, eq))
+scanned_past_step f n (Some p) s ih prev_eq eq =
+    token_past p (arg f (3 + n)) (3 + n) s (ih p refl) (grind only (prev_eq, eq))
+
+scanned_past : (f : resp-Frame) (n : ℕ) (s : Rattle.ratdis.types.setopt-Tail) →
+    scanned_options f n ≡ Some s → s.flags.past ≡ false
+scanned_past f zero s eq = grind only eq
+scanned_past f (suc n) s eq =
+    scanned_past_step f n (scanned_options f n) s (scanned_past f n) refl eq
+
+set_form_res : (f : resp-Frame) (q : kv-Action) (now : ℕ) (s : Rattle.ratdis.types.setopt-Tail) →
+    (res : RattleGenerated.Prelude.Result (Option ℕ) Bool) →
+    set_tail f ≡ Some s → (s.exat || s.pxat) ≡ true → s.flags.past ≡ false →
+    ttl_positive now (arg f s.index) s.exat true ≡ res →
+    SetOptions f now q.flags q.deadline →
+    (((q.flags.past ≡ true) × (q.deadline ≡ 0)) ⊎ ((q.flags.past ≡ false) × (0 < q.deadline)))
+set_form_res f q now s (Err _) eq abs _ res_eq options = absurd (grind only (options.1, eq, abs, res_eq))
+set_form_res f q now s (Ok None) eq abs _ res_eq options = grind only (options.1, eq, abs, res_eq)
+set_form_res f q now s (Ok (Some _)) eq abs base res_eq options = grind only (options.1, eq, abs, res_eq, base)
+
+set_form_base : (f : resp-Frame) (n : ℕ) (sc : Option Rattle.ratdis.types.setopt-Tail) (s : Rattle.ratdis.types.setopt-Tail) →
+    scanned_options f n ≡ sc →
+    elim sc [ None ↦ None | Some u ↦ cond (ltb u.index f.count) (Some u) None ] ≡ Some s →
+    s.flags.past ≡ false
+set_form_base _ _ None _ _ eq = absurd (grind only eq)
+set_form_base f n (Some p) s sc_eq eq = grind only (eq, scanned_past f n p sc_eq)
+
+set_form_tail : (f : resp-Frame) (q : kv-Action) (now : ℕ) (s : Rattle.ratdis.types.setopt-Tail) →
+    set_tail f ≡ Some s → SetOptions f now q.flags q.deadline →
+    (((q.flags.past ≡ true) × (q.deadline ≡ 0)) ⊎ ((q.flags.past ≡ false) × (0 < q.deadline)))
+set_form_tail f q now s eq options =
+    let base : s.flags.past ≡ false =
+        set_form_base f (f.count - 3) (scanned_options f (f.count - 3)) s refl (grind only eq) in
+    let is_abs : ((s.exat || s.pxat) ≡ true) ⊎ ((s.exat || s.pxat) ≡ false) = grind in
+    elim is_abs [
+        inr rel ↦ grind only (options.1, eq, rel, base)
+      | inl abs ↦ set_form_res f q now s (ttl_positive now (arg f s.index) s.exat true) eq abs base refl options
+    ]
+
+set_form_opt : (f : resp-Frame) (q : kv-Action) (now : ℕ) (t : Option Rattle.ratdis.types.setopt-Tail) →
+    set_tail f ≡ t → SetOptions f now q.flags q.deadline →
+    (((q.flags.past ≡ true) × (q.deadline ≡ 0)) ⊎ ((q.flags.past ≡ false) × (0 < q.deadline)))
+set_form_opt f q now None eq options = absurd (grind only (options.1, eq))
+set_form_opt f q now (Some s) eq options = set_form_tail f q now s eq options
+
+set_form : (f : resp-Frame) (q : kv-Action) (now : ℕ) →
+    SetOptions f now q.flags q.deadline →
+    (((q.flags.past ≡ true) × (q.deadline ≡ 0)) ⊎ ((q.flags.past ≡ false) × (0 < q.deadline)))
+set_form f q now options = set_form_opt f q now (set_tail f) refl options
+
+formed_getex : (f : resp-Frame) (now : ℕ) (q : kv-Action) →
+    (res : RattleGenerated.Prelude.Result (Option ℕ) Bool) →
+    elim res [
+        Err false ↦ q ≡ record { key = record { now = arg f 1 }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx true 0 }
+      | Err true ↦ q ≡ record { key = record { now = arg f 1 }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx true 1 }
+      | Ok None ↦ q ≡ record { key = record { now = arg f 1 }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx false 0 }
+      | Ok (Some end) ↦ q ≡ record { key = record { now = arg f 1 }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx false end }
+    ] → form q
+formed_getex _ _ _ (Err false) eq = grind only eq
+formed_getex _ _ _ (Err true) eq = grind only eq
+formed_getex _ _ _ (Ok None) eq = grind only eq
+formed_getex _ _ _ (Ok (Some _)) eq = grind only eq
+
+formed_expire_res : (f : resp-Frame) (now : ℕ) (q : kv-Action) (secs abs : Bool) →
+    (res : RattleGenerated.Prelude.Result (Option ℕ) Bool) →
+    Rattle.ratdis.specs.Dispatch.ttl_at now (arg f 2) secs abs ≡ res →
+    Rattle.ratdis.specs.Dispatch.ExpireCommand f now q secs abs → form q
+formed_expire_res f now q secs abs (Err _) eq ex = absurd (grind only (ex, eq))
+formed_expire_res f now q secs abs (Ok None) eq ex = grind only (ex, eq)
+formed_expire_res f now q secs abs (Ok (Some _)) eq ex = grind only (ex, eq)
+
+formed_expire : (f : resp-Frame) (now : ℕ) (q : kv-Action) (secs abs : Bool) →
+    Rattle.ratdis.specs.Dispatch.ExpireCommand f now q secs abs → form q
+formed_expire f now q secs abs ex =
+    formed_expire_res f now q secs abs (Rattle.ratdis.specs.Dispatch.ttl_at now (arg f 2) secs abs) refl ex
 
 formed_string : (f : resp-Frame) (now : ℕ) (q : kv-Action) → StringCommand f now q → form q
 formed_string f now q s =
@@ -209,28 +293,43 @@ formed_string f now q s =
                   | inr r4 ↦ elim r4 [
                         inl gr ↦ grind only gr
                       | inr r5 ↦ elim r5 [
-                            inl ap ↦ grind only ap
+                            inl sub ↦ grind only sub
                           | inr r6 ↦ elim r6 [
-                                inl inc ↦ grind only inc
+                                inl ap ↦ grind only ap
                               | inr r7 ↦ elim r7 [
-                                    inl dec ↦ grind only dec
+                                    inl sr ↦ grind only sr
                                   | inr r8 ↦ elim r8 [
-                                        inl incb ↦
-                                            let v = parse_signed_valid (arg f 2) incb.2 incb.3 incb.4 in
-                                            grind only (incb, v)
+                                        inl gx ↦ elim gx.1 [
+                                            inl p2 ↦ grind only p2
+                                          | inr r9' ↦ elim r9' [
+                                                inl p3 ↦ grind only p3
+                                              | inr p4 ↦ formed_getex f now q _ p4.1.1
+                                            ]
+                                        ]
                                       | inr r9 ↦ elim r9 [
-                                            inl decb ↦
-                                                let v = parse_signed_valid (arg f 2) decb.2 decb.3 decb.4 in
-                                                grind only (decb, v)
+                                            inl inc ↦ grind only inc
                                           | inr r10 ↦ elim r10 [
-                                                inl per ↦ grind only per
+                                                inl dec ↦ grind only dec
                                               | inr r11 ↦ elim r11 [
-                                                    inl ex ↦ grind only ex
+                                                    inl incb ↦
+                                                        let v = parse_signed_valid (arg f 2) incb.2 incb.3 incb.4 in
+                                                        grind only (incb, v)
                                                   | inr r12 ↦ elim r12 [
-                                                        inl pex ↦ grind only pex
+                                                        inl decb ↦
+                                                            let v = parse_signed_valid (arg f 2) decb.2 decb.3 decb.4 in
+                                                            grind only (decb, v)
                                                       | inr r13 ↦ elim r13 [
-                                                            inl exa ↦ grind only exa
-                                                          | inr pexa ↦ grind only pexa
+                                                            inl per ↦ grind only per
+                                                          | inr r14 ↦ elim r14 [
+                                                                inl ex ↦ formed_expire f now q true false ex.1
+                                                              | inr r15 ↦ elim r15 [
+                                                                    inl pex ↦ formed_expire f now q false false pex.1
+                                                                  | inr r16 ↦ elim r16 [
+                                                                        inl exa ↦ formed_expire f now q true true exa.1
+                                                                      | inr pexa ↦ formed_expire f now q false true pexa.1
+                                                                    ]
+                                                                ]
+                                                            ]
                                                         ]
                                                     ]
                                                 ]
@@ -253,7 +352,7 @@ formed f now q valid =
       | inr r1 ↦ elim r1 [
             inl d ↦ grind only d
           | inr r2 ↦ elim r2 [
-                inl s ↦ grind only (s, positive f q now s.2)
+                inl s ↦ grind only (s, set_form f q now s.2)
               | inr r3 ↦ elim r3 [
                     inl e ↦ grind only e
                   | inr str ↦ formed_string f now q str
@@ -278,7 +377,8 @@ next q old =
     elim q.kind [
         kv-Kind.Plain ↦
             let e : Entry = record { key = q.key.now; value = q.value.now; deadline = lease q old } in
-            cond (eqb q.deadline 0) (cond q.delete None old)
+            cond (eqb q.deadline 0)
+                (cond (q.delete && permitted q old) None old)
                 (cond (permitted q old) (Some e) old)
       | kv-Kind.Retime ↦
             elim old [
@@ -304,6 +404,22 @@ next q old =
                         (Some record { key = q.key.now; value = bytes; deadline = e.deadline })
                         (Some e)
             ]
+      | kv-Kind.GetEx err target ↦
+            elim old [
+                None ↦ None
+              | Some e ↦
+                    cond err (Some e)
+                        (cond (eqb target 0) None
+                            (cond (eqb target 18446744073709551615 && eqb e.deadline 18446744073709551615)
+                                (Some e)
+                                (Some record { key = q.key.now; value = e.value; deadline = target })))
+            ]
+      | kv-Kind.SetRange offset ↦
+            cond (eqb (length q.value.now) 0) old
+                (elim old [
+                    None ↦ Some record { key = q.key.now; value = replicate offset 0 ++ q.value.now; deadline = 18446744073709551615 }
+                  | Some e ↦ Some record { key = q.key.now; value = setrange_bytes e.value offset q.value.now; deadline = e.deadline }
+                ])
     ]
 
 abbrev pub response : kv-Action → Option Entry → ℕ → Bool → List ℕ
@@ -314,7 +430,9 @@ response q old now three =
                 None ↦ missing q.view three
               | Some e ↦ found q.view e.value e.deadline now
             ] in
-            cond (eqb q.deadline 0 || q.flags.get) read
+            cond (eqb q.deadline 0 || q.flags.get)
+                (cond (q.flags.past && not q.flags.get && permitted q old) [ 43, 79, 75, 13, 10 ]
+                    (cond (q.flags.past && not q.flags.get && not (permitted q old)) (missing q.view three) read))
                 (cond (permitted q old)
                     (elim q.view [ view-View.Count ↦ [ 58, 49, 13, 10 ] | _ ↦ [ 43, 79, 75, 13, 10 ] ])
                     (missing q.view three))
@@ -342,6 +460,18 @@ response q old now three =
               | Some e ↦
                     let bytes = e.value ++ q.value.now in
                     cond (leb (length bytes) 4096) (number_reply (length bytes)) size_err
+            ]
+      | kv-Kind.GetEx err target ↦
+            elim old [
+                None ↦ missing view-View.Value three
+              | Some e ↦ cond err (cond (eqb target 0) integer_err invalid_ttl_getex_err) (bulk e.value)
+            ]
+      | kv-Kind.SetRange offset ↦
+            elim old [
+                None ↦ number_reply (cond (eqb (length q.value.now) 0) 0 (offset + length q.value.now))
+              | Some e ↦
+                    cond (eqb (length q.value.now) 0) (number_reply (length e.value))
+                        (number_reply (length (setrange_bytes e.value offset q.value.now)))
             ]
     ]
 
@@ -430,14 +560,23 @@ selection q es b i now false valid placed choice =
     elim valid [
         inl rd ↦ grind only rd
       | inr r1 ↦ elim r1 [
-            inl st ↦ grind only st
+            inl ps ↦ grind only ps
           | inr r2 ↦ elim r2 [
-                inl rt ↦ grind only rt
+                inl st ↦ grind only st
               | inr r3 ↦ elim r3 [
-                    inl ar ↦
-                        let fit = of_signed_len ar.0 ar.1 ar.3 in
-                        grind only (ar, fit)
-                  | inr ap ↦ grind only ap
+                    inl rt ↦ grind only rt
+                  | inr r4 ↦ elim r4 [
+                        inl ar ↦
+                            let fit = of_signed_len ar.0 ar.1 ar.3 in
+                            grind only (ar, fit)
+                      | inr r5 ↦ elim r5 [
+                            inl ap ↦ grind only ap
+                          | inr r6 ↦ elim r6 [
+                                inl gx ↦ grind only gx
+                              | inr sr ↦ grind only sr
+                            ]
+                        ]
+                    ]
                 ]
             ]
         ]
@@ -450,17 +589,26 @@ selection q es b i now true valid placed choice =
     elim valid [
         inl rd ↦ grind only (rd, same, p.4)
       | inr r1 ↦ elim r1 [
-            inl st ↦ grind only (st, same, inherit, res, p.4)
+            inl ps ↦ grind only (ps, same, p.4)
           | inr r2 ↦ elim r2 [
-                inl rt ↦ grind only (rt, same, res, p.4)
+                inl st ↦ grind only (st, same, inherit, res, p.4)
               | inr r3 ↦ elim r3 [
-                    inl ar ↦
-                        let out_ok : (x : Bool × ℕ) → arith_result true p.1.value ar.0 ar.1 ≡ Some x →
-                            length (of_signed x.0 x.1) ≤ 4096 =
-                            λ x eq. omega only (of_signed_len x.0 x.1
-                                (arith_result_valid true p.1.value ar.0 ar.1 x ar.3 eq)) in
-                        grind only (ar, same, res, p.4, out_ok)
-                  | inr ap ↦ grind only (ap, same, res, p.4, length-append p.1.value q.value.now)
+                    inl rt ↦ grind only (rt, same, res, p.4)
+                  | inr r4 ↦ elim r4 [
+                        inl ar ↦
+                            let out_ok : (x : Bool × ℕ) → arith_result true p.1.value ar.0 ar.1 ≡ Some x →
+                                length (of_signed x.0 x.1) ≤ 4096 =
+                                λ x eq. omega only (of_signed_len x.0 x.1
+                                    (arith_result_valid true p.1.value ar.0 ar.1 x ar.3 eq)) in
+                            grind only (ar, same, res, p.4, out_ok)
+                      | inr r5 ↦ elim r5 [
+                            inl ap ↦ grind only (ap, same, res, p.4, length-append p.1.value q.value.now)
+                          | inr r6 ↦ elim r6 [
+                                inl gx ↦ grind only (gx, same, res, p.4)
+                              | inr sr ↦ grind only (sr, same, res, p.4)
+                            ]
+                        ]
+                    ]
                 ]
             ]
         ]
@@ -477,12 +625,21 @@ responded q es b i now false log three valid placed choice free fits =
     elim valid [
         inl rd ↦ grind only (rd, free, fits)
       | inr r1 ↦ elim r1 [
-            inl st ↦ grind only (st, free, fits)
+            inl ps ↦ grind only (ps, free, fits)
           | inr r2 ↦ elim r2 [
-                inl rt ↦ grind only (rt, free, fits)
+                inl st ↦ grind only (st, free, fits)
               | inr r3 ↦ elim r3 [
-                    inl ar ↦ grind only (ar, free, fits)
-                  | inr ap ↦ grind only (ap, free, fits)
+                    inl rt ↦ grind only (rt, free, fits)
+                  | inr r4 ↦ elim r4 [
+                        inl ar ↦ grind only (ar, free, fits)
+                      | inr r5 ↦ elim r5 [
+                            inl ap ↦ grind only (ap, free, fits)
+                          | inr r6 ↦ elim r6 [
+                                inl gx ↦ grind only (gx, free, fits)
+                              | inr sr ↦ grind only (sr, free, fits, length-append, length-replicate)
+                            ]
+                        ]
+                    ]
                 ]
             ]
         ]
@@ -494,12 +651,21 @@ responded q es b i now true log three valid placed choice free fits =
     elim valid [
         inl rd ↦ grind only (rd, same, free, fits)
       | inr r1 ↦ elim r1 [
-            inl st ↦ grind only (st, same, free, fits)
+            inl ps ↦ grind only (ps, same, free, fits)
           | inr r2 ↦ elim r2 [
-                inl rt ↦ grind only (rt, same, res, free, fits)
+                inl st ↦ grind only (st, same, free, fits)
               | inr r3 ↦ elim r3 [
-                    inl ar ↦ grind only (ar, same, res, free, fits)
-                  | inr ap ↦ grind only (ap, same, res, free, fits, length-append p.1.value q.value.now)
+                    inl rt ↦ grind only (rt, same, res, free, fits)
+                  | inr r4 ↦ elim r4 [
+                        inl ar ↦ grind only (ar, same, res, free, fits)
+                      | inr r5 ↦ elim r5 [
+                            inl ap ↦ grind only (ap, same, res, free, fits, length-append p.1.value q.value.now)
+                          | inr r6 ↦ elim r6 [
+                                inl gx ↦ grind only (gx, same, res, free, fits)
+                              | inr sr ↦ grind only (sr, same, res, free, fits)
+                            ]
+                        ]
+                    ]
                 ]
             ]
         ]
@@ -509,10 +675,10 @@ rejected_answer_none : (es : List Entry) (b i : ℕ) (chosen : kv-Action) (now :
     (log : Option journal-Journal) →
     chosen.deadline ≡ 0 → chosen.delete ≡ false →
     (full chosen i ≡ true ⊎ allowed es b i true chosen now log ≡ false) → ⊥
-rejected_answer_none es b i chosen now log zero keep error =
+rejected_answer_none es b i chosen now log dead keep error =
     elim log [
-        None ↦ grind only (zero, keep, error)
-      | Some j ↦ grind only (zero, keep, error)
+        None ↦ grind only (dead, keep, error)
+      | Some j ↦ grind only (dead, keep, error)
     ]
 
 rejected_answer_arith : (q : kv-Action) (es : List Entry) (b i : ℕ) (hit : Bool) (now : ℕ)
@@ -552,25 +718,81 @@ rejected_answer_append q es b i true now log three kind del error =
             (grind only (kind, bad)) (grind only (kind, bad, del)) error)
     ]
 
+rejected_answer_getex : (q : kv-Action) (es : List Entry) (b i : ℕ) (hit : Bool) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) (err : Bool) (target : ℕ) →
+    q.kind ≡ kv-Kind.GetEx err target → q.delete ≡ false → (hit ≡ true → i < 16) →
+    (full (effective q es i hit) i ≡ true ⊎ allowed es b i hit (effective q es i hit) now log ≡ false) →
+    Answer es b i hit (effective q es i hit) now log three ≡
+        cond (full (effective q es i hit) i)
+            [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]
+rejected_answer_getex q es b i false now log three err target kind del _ error = grind only (kind, del, error)
+rejected_answer_getex q es b i true now log three true target kind del _ error =
+    absurd (rejected_answer_none es b i (effective q es i true) now log
+        (grind only kind) (grind only (kind, del)) error)
+rejected_answer_getex q es b i true now log three false target kind del small error =
+    let lt16 : i < 16 = small refl in
+    let not_full : full (effective q es i true) i ≡ false = grind only lt16 in
+    let big : (ltb 0 target && not (leb (length (at_index es i).value) 4096)) ≡ true ⊎
+        (ltb 0 target && not (leb (length (at_index es i).value) 4096)) ≡ false = grind in
+    elim big [
+        inl too_big ↦ absurd (rejected_answer_none es b i (effective q es i true) now log
+            (grind only (kind, too_big)) (grind only (kind, too_big, del)) error)
+      | inr ok ↦ grind only (kind, del, ok, not_full, error)
+    ]
+
+rejected_answer_setrange : (q : kv-Action) (es : List Entry) (b i : ℕ) (hit : Bool) (now : ℕ)
+    (log : Option journal-Journal) (three : Bool) (offset : ℕ) →
+    q.kind ≡ kv-Kind.SetRange offset → q.delete ≡ false →
+    (full (effective q es i hit) i ≡ true ⊎ allowed es b i hit (effective q es i hit) now log ≡ false) →
+    Answer es b i hit (effective q es i hit) now log three ≡
+        cond (full (effective q es i hit) i)
+            [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]
+rejected_answer_setrange q es b i false now log three offset kind del error = grind only (kind, del, error)
+rejected_answer_setrange q es b i true now log three offset kind del error =
+    let emp : eqb (length q.value.now) 0 ≡ true ⊎ eqb (length q.value.now) 0 ≡ false = grind in
+    elim emp [
+        inl z ↦ absurd (rejected_answer_none es b i (effective q es i true) now log
+            (grind only (kind, z)) (grind only (kind, z, del)) error)
+      | inr nz ↦
+            let fit : leb (length (at_index es i).value) 4096 ≡ true ⊎
+                leb (length (at_index es i).value) 4096 ≡ false = grind in
+            elim fit [
+                inl ok ↦ grind only (kind, del, nz, ok, error)
+              | inr bad ↦ absurd (rejected_answer_none es b i (effective q es i true) now log
+                    (grind only (kind, nz, bad)) (grind only (kind, nz, bad, del)) error)
+            ]
+    ]
+
 rejected_answer : (q : kv-Action) (es : List Entry) (b i : ℕ) (hit : Bool) (now : ℕ)
     (log : Option journal-Journal) (three : Bool) →
     let chosen = effective q es i hit in
-    form q → (full chosen i ≡ true ⊎ allowed es b i hit chosen now log ≡ false) →
+    form q → (hit ≡ true → i < 16) → (full chosen i ≡ true ⊎ allowed es b i hit chosen now log ≡ false) →
     Answer es b i hit chosen now log three ≡
         cond (full chosen i)
             [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
             [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]
-rejected_answer q es b i hit now log three valid error =
+rejected_answer q es b i hit now log three valid small error =
     elim valid [
         inl rd ↦ grind only (rd, error)
       | inr r1 ↦ elim r1 [
-            inl st ↦ grind only (st, error)
+            inl ps ↦ grind only (ps, error)
           | inr r2 ↦ elim r2 [
-                inl rt ↦ grind only (rt, error)
+                inl st ↦ grind only (st, error)
               | inr r3 ↦ elim r3 [
-                    inl ar ↦ rejected_answer_arith q es b i hit now log three ar.0 ar.1
-                        (arith_result hit (at_index es i).value ar.0 ar.1) ar.2 ar.3 ar.4 refl error
-                  | inr ap ↦ rejected_answer_append q es b i hit now log three ap.0 ap.1 error
+                    inl rt ↦ grind only (rt, error)
+                  | inr r4 ↦ elim r4 [
+                        inl ar ↦ rejected_answer_arith q es b i hit now log three ar.0 ar.1
+                            (arith_result hit (at_index es i).value ar.0 ar.1) ar.2 ar.3 ar.4 refl error
+                      | inr r5 ↦ elim r5 [
+                            inl ap ↦ rejected_answer_append q es b i hit now log three ap.0 ap.1 error
+                          | inr r6 ↦ elim r6 [
+                                inl gx ↦ rejected_answer_getex q es b i hit now log three gx.0 gx.1 gx.2 gx.3 small error
+                              | inr sr ↦ rejected_answer_setrange q es b i hit now log three sr.0 sr.1 sr.2 error
+                            ]
+                        ]
+                    ]
                 ]
             ]
         ]
@@ -604,7 +826,7 @@ refines f q now before after j k three prefix output i hit command sound served 
     let shape = formed f now q command in
     let rejected : (full chosen i ≡ true) ⊎ (decision ≡ false) → (before ≡ after) × Capacity prefix output =
         λ error.
-            let msg = rejected_answer q es b i hit now j three shape error in
+            let msg = rejected_answer q es b i hit now j three shape (λ yes. (served.0.2 yes).0) error in
             grind only (served.2, served.3, set-get_or before b [], error, msg) in
     let cases : ((full chosen i ≡ true) ⊎ (decision ≡ false))
         ⊎ ((full chosen i ≡ false) × (decision ≡ true)) = grind in

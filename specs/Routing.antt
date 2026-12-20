@@ -1,6 +1,7 @@
 -- Static discovery and redirects use the same complete partition.
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.specs.Key use cluster-Topology
+from Rattle.ratdis.types use resp-Frame
 from Rattle.ratdis.specs.Hash use Tag, xmodem
 from Rattle.ratdis.specs.Partition use covers, disjoint, valid, edge, balanced
 from Rattle.ratdis.specs.Store use bulk, same_key
@@ -173,6 +174,17 @@ abbrev pub Moved : cluster-Topology → List ℕ → List ℕ → List ℕ → T
 Moved t key prefix output =
     (slot : ℕ) × (target : ℕ) × Target t.count key slot target × (target ≢ t.owner)
     × (output ≡ prefix ++ [ 45, 77, 79, 86, 69, 68, 32 ] ++ of_natural slot ++ get_or t.destinations target [])
+
+abbrev pub crossslot_err : List ℕ
+crossslot_err = [ 45, 67, 82, 79, 83, 83, 83, 76, 79, 84, 32, 75, 101, 121, 115, 32, 105, 110, 32, 114, 101, 113, 117, 101, 115, 116, 32, 100, 111, 110, 39, 116, 32, 104, 97, 115, 104, 32, 116, 111, 32, 116, 104, 101, 32, 115, 97, 109, 101, 32, 115, 108, 111, 116, 13, 10 ]
+
+abbrev pub LocalAll : cluster-Topology → resp-Frame → ℕ → Type 0
+LocalAll t f step =
+    (t.count ≡ 1) ⊎ (
+        (slot : ℕ) × (slot < 16384) × covers t.count t.owner slot
+        × ((k : ℕ) → 1 + step * k < f.count →
+            Target t.count (get_or f.args (1 + step * k) record { now = [] }).now slot t.owner)
+    )
 
 pub exclusive : (t : cluster-Topology) (key prefix output : List ℕ) →
     Configured t → Local t key → Moved t key prefix output → ⊥

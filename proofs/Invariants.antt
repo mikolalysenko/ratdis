@@ -23,7 +23,9 @@ from Rattle.ratdis.specs.Sweep use Swept, Inventory
 from Rattle.ratdis.crate.given use
     siphash-siphash24-given, siphash-check_vectors-given, parse_hex_u64-given, parse_hex_bytes-given,
     cluster-impl-Topology-new-given, cache-impl-Cache-new-given, prefix-finish-given, cluster-key_slot-given, command-positive-given,
-    setopt-parse-given, delivery-send-io-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-format_int-given, resp-number-given, resp-parse-given
+    setopt-parse-given, cluster-impl-Topology-redirect_all-given, delivery-send-io-given,
+    kv-build_setrange-given, kv-zeros_plus-given, kv-vacant_slots-given, kv-has_stale-given,
+    kv-read_exists-given, kv-read_mget-given, kv-erase_multi-given, kv-write_multi-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-format_int-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.ratdis.specs.Key use cache-Entry
@@ -32,14 +34,14 @@ from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.crate.given use filter-refresh-given
 from Rattle.ratdis.specs.Filter use Tracked
-from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init
-from Prim.Native.Nat use ◌^◌, ◌/◌, ◌%◌
+from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init, Tag, covers, LogSuffix, Clean, expired_count, del_multi_cost, mset_cost, replicate
+from Prim.Native.Nat use ◌^◌, ◌/◌, ◌%◌, min
 from std.List use ◌++◌
 from std.Bool use cond
-from native.Bool use ltb
+from native.Bool use ltb, leb
 from Rattle.core.specs.Numbers.Decimal use of_natural
 from RattleGenerated.Prelude use
-    ⊤, Some, true, false, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+    ⊤, Some, None, [], true, false, List, length, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from native.List use drop, get_elem?, take, get_or
 
 from Rattle.ratdis.crate.given use split-lock-given
@@ -115,8 +117,146 @@ resp-parse = record {
 abbrev pub setopt-parse {𝓁} : setopt-parse-given {𝓁, _}
 setopt-parse = record {
   loop-f = λ cur. (3 + cur.n ≤ cur.f.now.count) × (cur.f.now.count ≤ 7)
-    × (cur.state ≡ scanned_options cur.f.now cur.n);
+    × (cur.state ≡ scanned_options cur.f.now cur.n)
+    × (elim cur.state [
+        None ↦ ⊤
+      | Some s ↦ (s.flags.past ≡ false) × (((s.exat ≡ true) ⊎ (s.pxat ≡ true)) → 0 < s.index)
+    ]);
   loop-f-measure = λ cur. 7 - cur.n;
+}
+
+abbrev pub cluster-impl-Topology-redirect_all {𝓁} : cluster-impl-Topology-redirect_all-given {𝓁, _}
+cluster-impl-Topology-redirect_all = record {
+  loop-i = λ cur.
+    (1 + cur.step ≤ cur.i) × ((cur.step ≡ 1) ⊎ (cur.step ≡ 2))
+    × ((cur.i - 1) % cur.step ≡ 0)
+    × (2 ≤ cur.request.now.count) × (cur.request.now.count ≤ 7)
+    × (cur.self.now.count ≢ 1) × (cur.first < 16384)
+    × ((k : ℕ) → 1 + cur.step * k < cur.i →
+        (tag : List ℕ) × Tag (get_or cur.request.now.args (1 + cur.step * k) record { now = [] }).now tag
+        × (cur.first ≡ xmodem tag (length tag) % 16384));
+  loop-i-measure = λ cur. 7 - cur.i;
+}
+
+abbrev pub kv-build_setrange {𝓁} : kv-build_setrange-given {𝓁, _}
+kv-build_setrange = record {
+  loop-gap = λ cur.
+    let target_gap = cur.offset - length cur.old.now in
+    (cur.gap ≤ target_gap)
+    × (cur.out ≡ take (min cur.offset (length cur.old.now)) cur.old.now ++ replicate (target_gap - cur.gap) 0);
+  loop-gap-measure = λ cur. cur.gap;
+}
+
+abbrev pub kv-zeros_plus {𝓁} : kv-zeros_plus-given {𝓁, _}
+kv-zeros_plus = record {
+  loop-i = λ cur. (cur.i ≤ cur.offset) × (cur.out ≡ replicate cur.i 0);
+  loop-i-measure = λ cur. cur.offset - cur.i;
+}
+
+abbrev pub kv-vacant_slots {𝓁} : kv-vacant_slots-given {𝓁, _}
+kv-vacant_slots = record {
+  loop-r = λ cur.
+    (cur.r ≤ length cur.entries.now) × (length cur.entries.now ≤ 16)
+    × (cur.exp ≤ cur.r)
+    × (cur.exp ≡ expired_count (take cur.r cur.entries.now) cur.now);
+  loop-r-measure = λ cur. length cur.entries - cur.r;
+}
+
+abbrev pub kv-has_stale {𝓁} : kv-has_stale-given {𝓁, _}
+kv-has_stale = record {
+  loop-r = λ cur.
+    (cur.r ≤ length cur.entries.now)
+    × ((j : ℕ) (e : cache-Entry) → j < cur.r → get_elem? cur.entries.now j ≡ Some e →
+        e.deadline ≤ cur.now → e.deadline ≤ cur.floor);
+  loop-r-measure = λ cur. length cur.entries - cur.r;
+}
+
+abbrev pub kv-read_exists {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → kv-read_exists-given {𝓁, _} generics
+kv-read_exists generics = record {
+  loop-k = λ cur.
+    (1 ≤ cur.k) × (cur.k ≤ cur.request.now.count)
+    × (cur.table.old.buckets ≡ cur.args.table.old.buckets)
+    × (length cur.table.old.buckets ≡ 4096)
+    × (cur.hits ≤ cur.k - 1);
+  loop-k-measure = λ cur. cur.request.count - cur.k;
+}
+
+abbrev pub kv-read_mget {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → kv-read_mget-given {𝓁, _} generics
+kv-read_mget generics = record {
+  loop-k = λ cur.
+    (1 ≤ cur.k) × (cur.k ≤ cur.request.now.count)
+    × (cur.table.old.buckets ≡ cur.args.table.old.buckets)
+    × (length cur.table.old.buckets ≡ 4096);
+  loop-k-measure = λ cur. cur.request.count - cur.k;
+  loop-m = λ cur.
+    (1 ≤ cur.m) × (cur.m ≤ cur.request.now.count)
+    × (cur.table.old.buckets ≡ cur.args.table.old.buckets)
+    × (length cur.table.old.buckets ≡ 4096)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-m-measure = λ cur. cur.request.count - cur.m;
+}
+
+abbrev pub kv-erase_multi {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → kv-erase_multi-given {𝓁, _} generics
+kv-erase_multi generics = record {
+  loop-k = λ cur.
+    (1 ≤ cur.k) × (cur.k ≤ cur.request.now.count)
+    × (cur.table.old.buckets ≡ cur.args.table.old.buckets)
+    × (length cur.table.old.buckets ≡ 4096)
+    × (cur.need ≤ 540 * (cur.k - 1))
+    × (cur.need ≤ cond (leb 2 cur.k) (28 + length (get_or cur.request.now.args 1 record { now = [] }).now) 0
+        + cond (leb 3 cur.k) (28 + length (get_or cur.request.now.args 2 record { now = [] }).now) 0
+        + cond (leb 4 cur.k) (28 + length (get_or cur.request.now.args 3 record { now = [] }).now) 0
+        + cond (leb 5 cur.k) (28 + length (get_or cur.request.now.args 4 record { now = [] }).now) 0
+        + cond (leb 6 cur.k) (28 + length (get_or cur.request.now.args 5 record { now = [] }).now) 0
+        + cond (leb 7 cur.k) (28 + length (get_or cur.request.now.args 6 record { now = [] }).now) 0)
+    × (cur.need ≤ del_multi_cost cur.request.now);
+  loop-k-measure = λ cur. cur.request.count - cur.k;
+  loop-m = λ cur.
+    (1 ≤ cur.m) × (cur.m ≤ cur.request.now.count)
+    × (cur.deleted ≤ cur.m - 1)
+    × (length cur.table.old.buckets ≡ 4096)
+    × (Sound cur.args.table.old.buckets → Sound cur.table.old.buckets)
+    × (LogSuffix cur.top.now cur.args.table.old.buckets cur.table.old.buckets cur.args.log.old cur.log.old)
+    × (charge cur.log.old cur.now + cur.rem ≤ charge cur.args.log.old cur.now + cur.need)
+    × (cur.rem ≤ cur.need)
+    × elim cur.log.old [
+        None ↦ ⊤
+      | Some j ↦ (0 < cur.rem → (16 ≤ j.synced + length j.pending)
+          × (j.synced + length j.pending + cur.rem ≤ 1073741824))
+    ];
+  loop-m-measure = λ cur. cur.request.count - cur.m;
+}
+
+abbrev pub kv-write_multi {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → kv-write_multi-given {𝓁, _} generics
+kv-write_multi generics = record {
+  loop-p = λ cur.
+    (cur.p ≤ 3) × (1 + 2 * cur.p ≤ cur.request.now.count + 1)
+    × (cur.table.old.buckets ≡ cur.args.table.old.buckets)
+    × (length cur.table.old.buckets ≡ 4096)
+    × (cur.need ≤ 4636 * cur.p)
+    × (cur.need ≤ cond (leb 1 cur.p) (28 + length (get_or cur.request.now.args 1 record { now = [] }).now + length (get_or cur.request.now.args 2 record { now = [] }).now) 0
+        + cond (leb 2 cur.p) (28 + length (get_or cur.request.now.args 3 record { now = [] }).now + length (get_or cur.request.now.args 4 record { now = [] }).now) 0
+        + cond (leb 3 cur.p) (28 + length (get_or cur.request.now.args 5 record { now = [] }).now + length (get_or cur.request.now.args 6 record { now = [] }).now) 0)
+    × (cur.need ≤ mset_cost cur.request.now)
+    × ((j : ℕ) → j < 3 → get_or cur.buckets j 0 < 4096);
+  loop-p-measure = λ cur. 3 - cur.p;
+  loop-s = λ cur.
+    (cur.s ≤ cur.p) × (cur.p ≤ 3)
+    × (length cur.table.old.buckets ≡ 4096)
+    × (Sound cur.args.table.old.buckets → Sound cur.table.old.buckets)
+    × (LogSuffix cur.top.now cur.args.table.old.buckets cur.table.old.buckets cur.args.log.old cur.log.old)
+    × (charge cur.log.old cur.now + cur.rem ≤ charge cur.args.log.old cur.now + cur.need)
+    × (cur.rem ≤ cur.need)
+    × elim cur.log.old [
+        None ↦ ⊤
+      | Some j ↦ (0 < cur.rem → (16 ≤ j.synced + length j.pending)
+          × (j.synced + length j.pending + cur.rem ≤ 1073741824))
+    ];
+  loop-s-measure = λ cur. cur.p - cur.s;
 }
 
 abbrev pub command-positive {𝓁} : command-positive-given {𝓁, _}
@@ -419,14 +559,14 @@ client-printable = record {
 
 abbrev pub discovery-lookup {𝓁} : discovery-lookup-given {𝓁, _}
 discovery-lookup = record {
-  loop-i = λ cur. cur.i ≤ 36;
-  loop-i-measure = λ cur. 36 - cur.i;
+  loop-i = λ cur. cur.i ≤ 43;
+  loop-i-measure = λ cur. 43 - cur.i;
 }
 
 abbrev pub discovery-commands {𝓁} : discovery-commands-given {𝓁, _}
 discovery-commands = record {
-  loop-i = λ cur. cur.i ≤ 36;
-  loop-i-measure = λ cur. 36 - cur.i;
+  loop-i = λ cur. cur.i ≤ 43;
+  loop-i-measure = λ cur. 43 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
 }

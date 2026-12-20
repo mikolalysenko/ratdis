@@ -75,25 +75,37 @@ pub fn cluster_info(count: u16, three: bool) -> Vec<u8> {
 #[derive(Clone, Copy)]
 enum Keys {
     None,
-    Inspect, // RO
-    Read,    // RO, access
-    Write,   // OW, update
-    Modify,  // RW, access, update
-    Remove,  // RM, delete
-    Take,    // RW, access, delete
+    Inspect,      // RO
+    Read,         // RO, access
+    Write,        // OW, update
+    Modify,       // RW, access, update
+    ModifyUpdate, // RW, update (setrange)
+    Remove,       // RM, delete
+    Take,         // RW, access, delete
+    MultiInspect, // RO, multi-key step 1
+    MultiRead,    // RO, access, multi-key step 1
+    MultiRemove,  // RM, delete, multi-key step 1
+    MultiWrite,   // OW, update, multi-key step 2
+    MultiInsert,  // OW, insert, multi-key step 2
 }
 
 // Name, arity (negative for a minimum), command flag, and key access.
-const TABLE: [(&[u8], &[u8], &[u8], Keys); 36] = [
+const TABLE: [(&[u8], &[u8], &[u8], Keys); 43] = [
     (b"get", b"2", b"readonly", Keys::Read),
     (b"set", b"-3", b"write", Keys::Write),
-    (b"del", b"2", b"write", Keys::Remove),
+    (b"del", b"-2", b"write", Keys::MultiRemove),
     (b"setex", b"4", b"write", Keys::Write),
     (b"psetex", b"4", b"write", Keys::Write),
     (b"setnx", b"3", b"write", Keys::Write),
     (b"getset", b"3", b"write", Keys::Modify),
     (b"getrange", b"4", b"readonly", Keys::Read),
+    (b"substr", b"4", b"readonly", Keys::Read),
+    (b"getex", b"-2", b"write", Keys::Modify),
     (b"append", b"3", b"write", Keys::Modify),
+    (b"setrange", b"4", b"write", Keys::ModifyUpdate),
+    (b"mget", b"-2", b"readonly", Keys::MultiRead),
+    (b"mset", b"-3", b"write", Keys::MultiWrite),
+    (b"msetnx", b"-3", b"write", Keys::MultiInsert),
     (b"incr", b"2", b"write", Keys::Modify),
     (b"decr", b"2", b"write", Keys::Modify),
     (b"incrby", b"3", b"write", Keys::Modify),
@@ -106,10 +118,11 @@ const TABLE: [(&[u8], &[u8], &[u8], Keys); 36] = [
     (b"ttl", b"2", b"readonly", Keys::Read),
     (b"pttl", b"2", b"readonly", Keys::Read),
     (b"type", b"2", b"readonly", Keys::Inspect),
-    (b"exists", b"2", b"readonly", Keys::Inspect),
+    (b"exists", b"-2", b"readonly", Keys::MultiInspect),
+    (b"touch", b"-2", b"readonly", Keys::MultiInspect),
     (b"strlen", b"2", b"readonly", Keys::Inspect),
     (b"getdel", b"2", b"write", Keys::Take),
-    (b"unlink", b"2", b"write", Keys::Remove),
+    (b"unlink", b"-2", b"write", Keys::MultiRemove),
     (b"expiretime", b"2", b"readonly", Keys::Read),
     (b"pexpiretime", b"2", b"readonly", Keys::Read),
     (b"ping", b"-1", b"fast", Keys::None),
@@ -127,28 +140,36 @@ const TABLE: [(&[u8], &[u8], &[u8], Keys); 36] = [
 fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
     let count = match keys {
         Keys::None => 0,
-        Keys::Inspect => 1,
+        Keys::Inspect | Keys::MultiInspect => 1,
         Keys::Modify | Keys::Take => 3,
         _ => 2,
     };
     field(out, if three { b"~" } else { b"*" }, count);
     match keys {
         Keys::None => {}
-        Keys::Inspect => resp::bulk(out, b"RO"),
-        Keys::Read => {
+        Keys::Inspect | Keys::MultiInspect => resp::bulk(out, b"RO"),
+        Keys::Read | Keys::MultiRead => {
             resp::bulk(out, b"RO");
             resp::bulk(out, b"access");
         }
-        Keys::Write => {
+        Keys::Write | Keys::MultiWrite => {
             resp::bulk(out, b"OW");
             resp::bulk(out, b"update");
+        }
+        Keys::MultiInsert => {
+            resp::bulk(out, b"OW");
+            resp::bulk(out, b"insert");
         }
         Keys::Modify => {
             resp::bulk(out, b"RW");
             resp::bulk(out, b"access");
             resp::bulk(out, b"update");
         }
-        Keys::Remove => {
+        Keys::ModifyUpdate => {
+            resp::bulk(out, b"RW");
+            resp::bulk(out, b"update");
+        }
+        Keys::Remove | Keys::MultiRemove => {
             resp::bulk(out, b"RM");
             resp::bulk(out, b"delete");
         }
@@ -162,7 +183,7 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
 
 #[total]
 fn entry(out: &mut Vec<u8>, i: usize, three: bool)
-    requires { i < 36 }
+    requires { i < 43 }
 {
     let (name, arity, flag, keys) = TABLE[i];
     out.extend_from_slice(b"*10\r\n");
@@ -177,8 +198,12 @@ fn entry(out: &mut Vec<u8>, i: usize, three: bool)
         out.extend_from_slice(b"1\r\n");
         resp::bulk(out, flag);
     }
-    if let Keys::None = keys { out.extend_from_slice(b":0\r\n:0\r\n:0\r\n"); }
-    else { out.extend_from_slice(b":1\r\n:1\r\n:1\r\n"); }
+    match keys {
+        Keys::None => out.extend_from_slice(b":0\r\n:0\r\n:0\r\n"),
+        Keys::MultiInspect | Keys::MultiRead | Keys::MultiRemove => out.extend_from_slice(b":1\r\n:-1\r\n:1\r\n"),
+        Keys::MultiWrite | Keys::MultiInsert => out.extend_from_slice(b":1\r\n:-1\r\n:2\r\n"),
+        _ => out.extend_from_slice(b":1\r\n:1\r\n:1\r\n"),
+    }
     if three { out.extend_from_slice(b"~0\r\n~0\r\n"); }
     else { out.extend_from_slice(b"*0\r\n*0\r\n"); }
     if let Keys::None = keys {
@@ -208,9 +233,16 @@ fn entry(out: &mut Vec<u8>, i: usize, three: bool)
         if three { out.extend_from_slice(b"%3\r\n"); }
         else { out.extend_from_slice(b"*6\r\n"); }
         resp::bulk(out, b"lastkey");
-        out.extend_from_slice(b":0\r\n");
+        match keys {
+            Keys::MultiInspect | Keys::MultiRead | Keys::MultiRemove
+            | Keys::MultiWrite | Keys::MultiInsert => out.extend_from_slice(b":-1\r\n"),
+            _ => out.extend_from_slice(b":0\r\n"),
+        }
         resp::bulk(out, b"keystep");
-        out.extend_from_slice(b":1\r\n");
+        match keys {
+            Keys::MultiWrite | Keys::MultiInsert => out.extend_from_slice(b":2\r\n"),
+            _ => out.extend_from_slice(b":1\r\n"),
+        }
         resp::bulk(out, b"limit");
         out.extend_from_slice(b":0\r\n");
     }

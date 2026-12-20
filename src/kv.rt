@@ -4,7 +4,7 @@ use crate::cache::{Cache, Entry, WAYS};
 use crate::journal::{Journal, RECORD};
 use crate::filter::Bucket;
 use crate::{policy, view};
-ghost { from native.List use get_elem? };
+ghost { from native.List use get_elem?, get_or };
 
 // A positive deadline is a SET, including MAX for a persistent string.
 // A zero deadline reads the old value and optionally removes the key.
@@ -14,6 +14,8 @@ pub enum Kind {
     Retime,
     Arith(bool, u64), // signed delta: neg, mag (DECRBY already negated)
     Append,
+    GetEx(bool, u64), // err, target deadline (0 = delete if !err, or INTEGER if err; 1 = INVALID_TTL if err)
+    SetRange(u64),    // byte offset
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +110,7 @@ fn decide<'a>(request: &Action<'a>, entries: &[Entry], i: usize, hit: bool, now:
     if blocked(request.flags, hit) {
         active.deadline = 0;
         active.value = b"";
+        active.delete = false;
     } else if request.flags.keep && hit && request.deadline != 0 {
         let d = entries[i].deadline;
         if d <= i64::MAX as u64 || d == u64::MAX { active.deadline = d; }
@@ -337,6 +340,228 @@ fn access_append(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag:
     (i, false)
 }
 
+#[total]
+fn access_getex(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8,
+    request: &Action<'_>, err: bool, target: u64, i: usize, hit: bool, now: u64, three: bool,
+    out: &mut Vec<u8>) -> (usize, bool)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.fingerprint request.now.key.now }
+    requires selection { specs.Choice entries.old request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now × specs.WellFormed request.now
+        × (request.now.kind ≡ types.kv-Kind.GetEx err target)
+    }
+    ensures index { result ≡ (i, hit) }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + 4124 + length request.now.key.now
+    }
+    ensures adjusted { specs.Suitable (specs.effective request.now entries.old i hit) now }
+    ensures log_delta {
+        let chosen = specs.effective request.now entries.old i hit in
+        specs.ActionLog entries.old b i hit chosen now log.old log.new
+    }
+    ensures state {
+        let chosen = specs.effective request.now entries.old i hit in
+        entries.new ≡ specs.changed entries.old b i hit chosen now log.old
+    }
+    ensures response {
+        let chosen = specs.effective request.now entries.old i hit in
+        out.new ≡ out.old ++ specs.Answer entries.old b i hit chosen now log.old three
+    }
+    ensures placement {
+        specs.bucket request.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
+    }
+    ensures preserves {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        (length entries.new ≤ 16) × specs.Unique entries.new 0
+    }
+{
+    if !hit {
+        if let Some(j) = log {
+            let when = moment(entries.rows(), i, false, request.key, 0, now, j.floor);
+            if !save(log, when, false, b, i, request.key, b"", 0) {
+                out.extend_from_slice(b"-OOM journal full\r\n");
+                return (i, false);
+            }
+        }
+        view::absent(view::View::Value, three, out);
+        return (i, false);
+    }
+    if err {
+        if target == 0 { out.extend_from_slice(crate::command::INTEGER); }
+        else { out.extend_from_slice(b"-ERR invalid expire time in 'getex' command\r\n"); }
+        return (i, true);
+    }
+    if target == 0 {
+        if let Some(j) = log {
+            let when = moment(entries.rows(), i, true, request.key, 0, now, j.floor);
+            if !save(log, when, true, b, i, request.key, b"", 0) {
+                out.extend_from_slice(b"-OOM journal full\r\n");
+                return (i, true);
+            }
+        }
+        crate::resp::bulk(out, entries.rows()[i].value.as_slice());
+        policy::erase(&mut *entries, i);
+        return (i, true);
+    }
+    if entries.rows()[i].value.len() > crate::cache::MAX_VALUE {
+        out.extend_from_slice(crate::command::SIZE);
+        return (i, true);
+    }
+    if target == u64::MAX && entries.rows()[i].deadline == u64::MAX {
+        crate::resp::bulk(out, entries.rows()[i].value.as_slice());
+        return (i, true);
+    }
+    if let Some(j) = log {
+        let when = moment(entries.rows(), i, true, request.key, target, now, j.floor);
+        if !save(log, when, true, b, i, request.key, entries.rows()[i].value.as_slice(), target) {
+            out.extend_from_slice(b"-OOM journal full\r\n");
+            return (i, true);
+        }
+    }
+    crate::resp::bulk(out, entries.rows()[i].value.as_slice());
+    policy::retime(entries, i, target, tag);
+    (i, true)
+}
+
+#[total]
+fn build_setrange(old: &[u8], offset: usize, val: &[u8]) -> Vec<u8>
+    requires { (length old.now ≤ 4096) × (offset + length val.now ≤ 4096) }
+    ensures exact { result ≡ specs.setrange_bytes old.now offset val.now }
+    ensures size { length result ≤ 4096 }
+{
+    let old_len = old.len();
+    let total = if old_len > offset + val.len() { old_len } else { offset + val.len() };
+    let mut out = Vec::with_capacity(total);
+    let keep = if offset < old_len { offset } else { old_len };
+    out.extend_from_slice(&old[..keep]);
+    let mut gap = if offset > old_len { offset - old_len } else { 0 };
+    while gap > 0 {
+        out.push(0);
+        gap -= 1;
+    }
+    out.extend_from_slice(val);
+    let after = offset + val.len();
+    if after < old_len {
+        out.extend_from_slice(&old[after..]);
+    }
+    out
+}
+
+#[total]
+fn zeros_plus(offset: usize, val: &[u8]) -> Vec<u8>
+    requires { offset + length val.now ≤ 4096 }
+    ensures exact { result ≡ specs.replicate offset 0 ++ val.now }
+    ensures size { length result ≤ 4096 }
+{
+    let mut out = Vec::with_capacity(offset + val.len());
+    let mut i = 0usize;
+    while i < offset {
+        out.push(0);
+        i += 1;
+    }
+    out.extend_from_slice(val);
+    out
+}
+
+#[total]
+fn access_setrange(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8,
+    request: &Action<'_>, offset: u64, i: usize, hit: bool, now: u64, out: &mut Vec<u8>) -> (usize, bool)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.fingerprint request.now.key.now }
+    requires selection { specs.Choice entries.old request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now × specs.WellFormed request.now
+        × (request.now.kind ≡ types.kv-Kind.SetRange offset)
+    }
+    ensures index { result ≡ (i, hit) }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + 4124 + length request.now.key.now
+    }
+    ensures adjusted { specs.Suitable (specs.effective request.now entries.old i hit) now }
+    ensures log_delta {
+        let chosen = specs.effective request.now entries.old i hit in
+        specs.ActionLog entries.old b i hit chosen now log.old log.new
+    }
+    ensures state {
+        let chosen = specs.effective request.now entries.old i hit in
+        entries.new ≡ specs.changed entries.old b i hit chosen now log.old
+    }
+    ensures response {
+        let chosen = specs.effective request.now entries.old i hit in
+        out.new ≡ out.old ++ specs.Answer entries.old b i hit chosen now log.old false
+    }
+    ensures placement {
+        specs.bucket request.now.key.now ≡ b → specs.Placed entries.old b → specs.Placed entries.new b
+    }
+    ensures preserves {
+        length entries.old ≤ 16 → specs.Unique entries.old 0 →
+        (length entries.new ≤ 16) × specs.Unique entries.new 0
+    }
+{
+    if request.value.is_empty() {
+        if hit {
+            let old_len = entries.rows()[i].value.len();
+            if old_len > crate::cache::MAX_VALUE {
+                out.extend_from_slice(crate::command::SIZE);
+                return (i, true);
+            }
+            out.push(b':');
+            crate::resp::decimal(out, old_len);
+            out.extend_from_slice(b"\r\n");
+            return (i, true);
+        }
+        if let Some(j) = log {
+            let when = moment(entries.rows(), i, false, request.key, 0, now, j.floor);
+            if !save(log, when, false, b, i, request.key, b"", 0) {
+                out.extend_from_slice(b"-OOM journal full\r\n");
+                return (i, false);
+            }
+        }
+        out.extend_from_slice(b":0\r\n");
+        return (i, false);
+    }
+    let off = offset as usize;
+    if hit {
+        let old_len = entries.rows()[i].value.len();
+        if old_len > crate::cache::MAX_VALUE {
+            out.extend_from_slice(crate::command::SIZE);
+            return (i, true);
+        }
+        let deadline = keep_deadline(entries.rows()[i].deadline);
+        let merged = build_setrange(entries.rows()[i].value.as_slice(), off, request.value);
+        if let Some(j) = log {
+            let when = moment(entries.rows(), i, true, request.key, deadline, now, j.floor);
+            if !save(log, when, true, b, i, request.key, &merged, deadline) {
+                out.extend_from_slice(b"-OOM journal full\r\n");
+                return (i, true);
+            }
+        }
+        out.push(b':');
+        crate::resp::decimal(out, merged.len());
+        out.extend_from_slice(b"\r\n");
+        policy::install(entries, i, request.key, &merged, deadline, tag, true);
+        return (i, true);
+    }
+    if i == WAYS {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return (i, false);
+    }
+    let merged = zeros_plus(off, request.value);
+    if let Some(j) = log {
+        let when = moment(entries.rows(), i, false, request.key, u64::MAX, now, j.floor);
+        if !save(log, when, true, b, i, request.key, &merged, u64::MAX) {
+            out.extend_from_slice(b"-OOM journal full\r\n");
+            return (i, false);
+        }
+    }
+    out.push(b':');
+    crate::resp::decimal(out, merged.len());
+    out.extend_from_slice(b"\r\n");
+    policy::install(entries, i, request.key, &merged, u64::MAX, tag, false);
+    (i, false)
+}
+
 // The same proof covers volatile, standalone and quorum execution. Returning
 // the chosen index and hit lets callers use the exact lookup witness.
 #[total]
@@ -407,6 +632,8 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
         Kind::Retime => return access_retime(entries, log, b, tag, request, i, hit, now, out),
         Kind::Arith(neg, mag) => return access_arith(entries, log, b, tag, request, neg, mag, i, hit, now, out),
         Kind::Append => return access_append(entries, log, b, tag, request, i, hit, now, out),
+        Kind::GetEx(err, target) => return access_getex(entries, log, b, tag, request, err, target, i, hit, now, three, out),
+        Kind::SetRange(offset) => return access_setrange(entries, log, b, tag, request, offset, i, hit, now, out),
         Kind::Plain => {}
     }
     // Plain accesses, including SET GET, use the original borrowed action.
@@ -430,6 +657,8 @@ pub fn access(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: u8
     if set && !q.flags.get {
         if let view::View::Count = q.view { out.extend_from_slice(b":1\r\n"); }
         else { out.extend_from_slice(b"+OK\r\n"); }
+    } else if q.flags.past && !q.flags.get && !blocked(q.flags, hit) {
+        out.extend_from_slice(b"+OK\r\n");
     } else if !q.flags.get && blocked(q.flags, hit) {
         view::absent(q.view, three, out);
     } else if hit {
@@ -460,4 +689,450 @@ pub fn apply(table: &mut Cache, log: &mut Option<Journal>, q: &Action<'_>,
 {
     let loc = table.locate(q.key);
     access(&mut table.buckets[loc.0], log, loc.0, loc.1, q, now, three, out)
+}
+
+// Atomic reservation for multi-key commands. If `when == now`, ensures the
+// journal floor reaches `now` and reserves `data` additional record bytes.
+#[total]
+fn reserve_clock(log: &mut Option<Journal>, when: u64, now: u64, extra: usize,
+    top: &crate::cluster::Topology, table: &Cache) -> bool
+    requires times { ((when ≡ 0) ⊎ (when ≡ now)) × (now ≤ 9223372036854775807) }
+    requires data_bound { extra ≤ 12072 }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now
+    }
+    ensures ready {
+        result ≡ true → elim log.new [
+            None ↦ ⊤
+          | Some k ↦ (0 < extra → (16 ≤ k.synced + length k.pending)
+              × (k.synced + length k.pending + extra ≤ 1073741824))
+              × (when ≤ k.floor)
+        ]
+    }
+    ensures suffix { specs.LogSuffix top.now table.now.buckets table.now.buckets log.old log.new }
+{
+    let Some(j) = log else { return true; };
+    let mut need = extra;
+    if j.floor < when { need += RECORD; }
+    if need == 0 { return true; }
+    let ok = j.space(need);
+    if !ok { return false; }
+    if when > j.floor && !j.observe(when) { return false; }
+    true
+}
+
+#[total]
+fn vacant_slots(entries: &[Entry], now: u64) -> usize
+    requires { length entries.now ≤ 16 }
+    ensures exact { result ≡ specs.vacant entries.now now }
+{
+    let mut exp = 0usize;
+    let mut r = 0usize;
+    while r < entries.len() {
+        if entries[r].deadline <= now { exp += 1; }
+        r += 1;
+    }
+    (WAYS - entries.len()) + exp
+}
+
+#[total]
+fn has_stale(entries: &[Entry], now: u64, floor: u64) -> bool
+    ensures sound {
+        result ≡ false → specs.Clean entries.now now floor
+    }
+{
+    let mut r = 0usize;
+    while r < entries.len() {
+        let d = entries[r].deadline;
+        if d <= now && d > floor { return true; }
+        r += 1;
+    }
+    false
+}
+
+#[total]
+fn key_dup_before(args: &[&[u8]; 7], k: usize) -> bool
+    requires { (1 ≤ k) × (k < 7) }
+{
+    if k > 1 && policy::same(args[1], args[k]) { return true; }
+    if k > 2 && policy::same(args[2], args[k]) { return true; }
+    if k > 3 && policy::same(args[3], args[k]) { return true; }
+    if k > 4 && policy::same(args[4], args[k]) { return true; }
+    if k > 5 && policy::same(args[5], args[k]) { return true; }
+    false
+}
+
+#[total]
+fn key_dup_after(args: &[&[u8]; 7], k: usize, count: usize) -> bool
+    requires { (count ≤ 7) × (1 ≤ k) × (k < count) }
+    ensures sound {
+        result ≡ false → (j : ℕ) → k < j → j < count → (j - k) % 2 ≡ 0 →
+            (get_or args.now j record { now = [] }).now ≢ (get_or args.now k record { now = [] }).now
+    }
+{
+    if k + 2 < count && policy::same(args[k + 2], args[k]) { return true; }
+    if k + 4 < count && policy::same(args[k + 4], args[k]) { return true; }
+    false
+}
+
+#[total]
+pub fn read_exists(table: &mut Cache, log: &mut Option<Journal>, top: &crate::cluster::Topology,
+    request: &crate::resp::Frame<'_>, now: u64, out: &mut Vec<u8>)
+    requires shape { length table.old.buckets ≡ 4096 }
+    requires valid_top { specs.Configured top.now }
+    requires count_ok { (3 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures shape { length table.new.buckets ≡ 4096 }
+    ensures same_table { table.new.buckets ≡ table.old.buckets }
+    ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
+    ensures space { specs.charge log.new now ≤ specs.charge log.old now }
+    ensures suffix { specs.LogSuffix top.now table.old.buckets table.new.buckets log.old log.new }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut hits = 0usize;
+    let mut need_clock = false;
+    let floor = match log { Some(j) => j.floor, None => 0 };
+    let mut k = 1usize;
+    while k < request.count {
+        let key = request.args[k];
+        let loc = table.locate(key);
+        let bucket = &mut table.buckets[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if hit { hits += 1; }
+        else if log.is_some() && moment(bucket.rows(), i, false, key, 0, now, floor) == now {
+            need_clock = true;
+        }
+        k += 1;
+    }
+    if need_clock && !reserve_clock(log, now, now, 0, top, table) {
+        out.extend_from_slice(b"-OOM journal full\r\n");
+        return;
+    }
+    out.push(b':');
+    crate::resp::decimal(out, hits);
+    out.extend_from_slice(b"\r\n");
+}
+
+#[total]
+pub fn read_mget(table: &mut Cache, log: &mut Option<Journal>, top: &crate::cluster::Topology,
+    request: &crate::resp::Frame<'_>, now: u64, three: bool, out: &mut Vec<u8>)
+    requires shape { length table.old.buckets ≡ 4096 }
+    requires valid_top { specs.Configured top.now }
+    requires count_ok { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures shape { length table.new.buckets ≡ 4096 }
+    ensures same_table { table.new.buckets ≡ table.old.buckets }
+    ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
+    ensures space { specs.charge log.new now ≤ specs.charge log.old now }
+    ensures suffix { specs.LogSuffix top.now table.old.buckets table.new.buckets log.old log.new }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut need_clock = false;
+    let floor = match log { Some(j) => j.floor, None => 0 };
+    let mut k = 1usize;
+    while k < request.count {
+        let key = request.args[k];
+        let loc = table.locate(key);
+        let bucket = &mut table.buckets[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if !hit && log.is_some() && moment(bucket.rows(), i, false, key, 0, now, floor) == now {
+            need_clock = true;
+        }
+        k += 1;
+    }
+    if need_clock && !reserve_clock(log, now, now, 0, top, table) {
+        out.extend_from_slice(b"-OOM journal full\r\n");
+        return;
+    }
+    out.push(b'*');
+    crate::resp::decimal(out, request.count - 1);
+    out.extend_from_slice(b"\r\n");
+    let mut m = 1usize;
+    while m < request.count {
+        let key = request.args[m];
+        let loc = table.locate(key);
+        let bucket = &mut table.buckets[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if hit {
+            crate::resp::bulk(out, bucket.rows()[i].value.as_slice());
+        } else {
+            view::absent(view::View::Value, three, out);
+        }
+        m += 1;
+    }
+}
+
+#[total]
+fn stage_erase_one(table: &mut Cache, log: &mut Option<Journal>, top: &crate::cluster::Topology,
+    key: &[u8], now: u64, rem: &mut usize) -> bool
+    requires shape { length table.old.buckets ≡ 4096 }
+    requires valid_top { specs.Configured top.now }
+    requires klen { length key.now ≤ 512 }
+    requires time { now ≤ 9223372036854775807 }
+    requires local { specs.Local top.now key.now }
+    requires rem_ok { 28 + length key.now ≤ rem.old }
+    requires room {
+        elim log.old [
+            None ↦ ⊤
+          | Some j ↦ (16 ≤ j.synced + length j.pending)
+              × (j.synced + length j.pending + rem.old ≤ 1073741824)
+        ]
+    }
+    ensures shape { length table.new.buckets ≡ 4096 }
+    ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
+    ensures suffix { specs.LogSuffix top.now table.old.buckets table.new.buckets log.old log.new }
+    ensures rem_next { rem.new ≡ rem.old - cond result (28 + length key.now) 0 }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + cond result (28 + length key.now) 0
+    }
+    ensures room_next {
+        elim log.new [
+            None ↦ ⊤
+          | Some k ↦ (16 ≤ k.synced + length k.pending)
+              × (k.synced + length k.pending + rem.new ≤ 1073741824)
+        ]
+    }
+{
+    let loc = table.locate(key);
+    let bucket = &mut table.buckets[loc.0];
+    bucket.adjust(now);
+    let mask = bucket.mask(loc.1, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if !hit { return false; }
+    if let Some(j) = log {
+        let _ = j.stage(loc.0, i, key, b"", 0);
+    }
+    *rem -= RECORD + key.len();
+    policy::erase(&mut table.buckets[loc.0], i);
+    true
+}
+
+#[total]
+pub fn erase_multi(table: &mut Cache, log: &mut Option<Journal>, top: &crate::cluster::Topology,
+    request: &crate::resp::Frame<'_>, now: u64, out: &mut Vec<u8>)
+    requires shape { length table.old.buckets ≡ 4096 }
+    requires valid_top { specs.Configured top.now }
+    requires count_ok { (3 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    requires local { specs.LocalAll top.now request.now 1 }
+    requires keys_ok {
+        (k : ℕ) → 1 ≤ k → k < request.now.count →
+            length (get_or request.now.args k record { now = [] }).now ≤ 512
+    }
+    ensures shape { length table.new.buckets ≡ 4096 }
+    ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + specs.del_multi_cost request.now
+    }
+    ensures suffix { specs.LogSuffix top.now table.old.buckets table.new.buckets log.old log.new }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut need = 0usize;
+    let mut need_clock = false;
+    let floor = match log { Some(j) => j.floor, None => 0 };
+    let mut k = 1usize;
+    while k < request.count {
+        let key = request.args[k];
+        if !key_dup_before(&request.args, k) {
+            let loc = table.locate(key);
+            let bucket = &mut table.buckets[loc.0];
+            bucket.adjust(now);
+            let mask = bucket.mask(loc.1, now);
+            let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+            if hit {
+                need += RECORD + key.len();
+            } else if log.is_some() && moment(bucket.rows(), i, false, key, 0, now, floor) == now {
+                need_clock = true;
+            }
+        }
+        k += 1;
+    }
+    if !reserve_clock(log, if need_clock { now } else { 0 }, now, need, top, table) {
+        out.extend_from_slice(b"-OOM journal full\r\n");
+        return;
+    }
+    let mut rem = need;
+    let mut deleted = 0usize;
+    let mut m = 1usize;
+    while m < request.count {
+        let key = request.args[m];
+        if rem >= RECORD + key.len() && stage_erase_one(table, log, top, key, now, &mut rem) {
+            deleted += 1;
+        }
+        m += 1;
+    }
+    out.push(b':');
+    crate::resp::decimal(out, deleted);
+    out.extend_from_slice(b"\r\n");
+}
+
+#[total]
+fn stage_put_one(table: &mut Cache, log: &mut Option<Journal>, top: &crate::cluster::Topology,
+    key: &[u8], val: &[u8], now: u64, rem: &mut usize) -> bool
+    requires shape { length table.old.buckets ≡ 4096 }
+    requires valid_top { specs.Configured top.now }
+    requires sizes { (length key.now ≤ 512) × (length val.now ≤ 4096) }
+    requires time { now ≤ 9223372036854775807 }
+    requires local { specs.Local top.now key.now }
+    requires rem_ok { 28 + length key.now + length val.now ≤ rem.old }
+    requires room {
+        elim log.old [
+            None ↦ ⊤
+          | Some j ↦ (16 ≤ j.synced + length j.pending)
+              × (j.synced + length j.pending + rem.old ≤ 1073741824)
+        ]
+    }
+    ensures shape { length table.new.buckets ≡ 4096 }
+    ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
+    ensures suffix { specs.LogSuffix top.now table.old.buckets table.new.buckets log.old log.new }
+    ensures rem_next { rem.new ≡ rem.old - (28 + length key.now + length val.now) }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + (28 + length key.now + length val.now)
+    }
+    ensures room_next {
+        elim log.new [
+            None ↦ ⊤
+          | Some k ↦ (16 ≤ k.synced + length k.pending)
+              × (k.synced + length k.pending + rem.new ≤ 1073741824)
+        ]
+    }
+{
+    let loc = table.locate(key);
+    let bucket = &mut table.buckets[loc.0];
+    bucket.adjust(now);
+    let mask = bucket.mask(loc.1, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if i == WAYS {
+        *rem -= RECORD + key.len() + val.len();
+        return false;
+    }
+    if let Some(j) = log {
+        if !hit && has_stale(bucket.rows(), now, j.floor) {
+            *rem -= RECORD + key.len() + val.len();
+            return false;
+        }
+        let _ = j.stage(loc.0, i, key, val, u64::MAX);
+    }
+    *rem -= RECORD + key.len() + val.len();
+    policy::install(&mut table.buckets[loc.0], i, key, val, u64::MAX, loc.1, hit);
+    true
+}
+
+#[total]
+pub fn write_multi(table: &mut Cache, log: &mut Option<Journal>, top: &crate::cluster::Topology,
+    request: &crate::resp::Frame<'_>, now: u64, nx: bool, out: &mut Vec<u8>)
+    requires shape { length table.old.buckets ≡ 4096 }
+    requires valid_top { specs.Configured top.now }
+    requires count_ok { (request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    requires local { specs.LocalAll top.now request.now 2 }
+    requires pairs_ok {
+        (k : ℕ) → 1 + 2 * k < request.now.count →
+            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096)
+    }
+    requires cost_ok { specs.mset_cost request.now ≤ 12072 }
+    ensures shape { length table.new.buckets ≡ 4096 }
+    ensures valid { specs.Sound table.old.buckets → specs.Sound table.new.buckets }
+    ensures space {
+        specs.charge log.new now ≤ specs.charge log.old now + specs.mset_cost request.now
+    }
+    ensures suffix { specs.LogSuffix top.now table.old.buckets table.new.buckets log.old log.new }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let floor = match log { Some(j) => j.floor, None => 0 };
+    let mut sum = 28usize.saturating_add(request.args[1].len()).saturating_add(request.args[2].len());
+    if request.count >= 5 { sum = sum.saturating_add(28usize.saturating_add(request.args[3].len()).saturating_add(request.args[4].len())); }
+    if request.count >= 7 { sum = sum.saturating_add(28usize.saturating_add(request.args[5].len()).saturating_add(request.args[6].len())); }
+    if sum > 12072 {
+        out.extend_from_slice(crate::command::SIZE);
+        return;
+    }
+    let mut active = [false; 3];
+    let mut buckets = [0usize; 3];
+    let mut hits = [false; 3];
+    let mut need_clock = false;
+    let mut need = 0usize;
+    let mut p = 0usize;
+    while 1 + 2 * p < request.count {
+        let key = request.args[1 + 2 * p];
+        let val = request.args[2 + 2 * p];
+        let loc = table.locate(key);
+        let bucket = &mut table.buckets[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if nx && hit {
+            out.extend_from_slice(b":0\r\n");
+            return;
+        }
+        if nx && !hit && log.is_some() && moment(bucket.rows(), i, false, key, 0, now, floor) == now {
+            need_clock = true;
+        }
+        if !key_dup_after(&request.args, 1 + 2 * p, request.count) {
+            active[p] = true;
+            buckets[p] = loc.0;
+            hits[p] = hit;
+            need += RECORD + key.len() + val.len();
+            if !hit && log.is_some() && has_stale(bucket.rows(), now, floor) {
+                need_clock = true;
+            }
+        }
+        p += 1;
+    }
+    // Verify every target bucket has room for all new distinct keys before mutating anything.
+    if active[0] && !hits[0] {
+        let b = buckets[0];
+        let mut need_slots = 1usize;
+        if active[1] && !hits[1] && buckets[1] == b { need_slots += 1; }
+        if active[2] && !hits[2] && buckets[2] == b { need_slots += 1; }
+        if table.buckets[b].rows().len() > WAYS || vacant_slots(table.buckets[b].rows(), now) < need_slots {
+            out.extend_from_slice(b"-OOM bucket full\r\n");
+            return;
+        }
+    }
+    if active[1] && !hits[1] {
+        let b = buckets[1];
+        let mut need_slots = 1usize;
+        if active[2] && !hits[2] && buckets[2] == b { need_slots += 1; }
+        if table.buckets[b].rows().len() > WAYS || vacant_slots(table.buckets[b].rows(), now) < need_slots {
+            out.extend_from_slice(b"-OOM bucket full\r\n");
+            return;
+        }
+    }
+    if active[2] && !hits[2] {
+        let b = buckets[2];
+        if table.buckets[b].rows().len() > WAYS || vacant_slots(table.buckets[b].rows(), now) < 1 {
+            out.extend_from_slice(b"-OOM bucket full\r\n");
+            return;
+        }
+    }
+    if need > 12072 {
+        out.extend_from_slice(crate::command::SIZE);
+        return;
+    }
+    if !reserve_clock(log, if need_clock { now } else { 0 }, now, need, top, table) {
+        out.extend_from_slice(b"-OOM journal full\r\n");
+        return;
+    }
+    let mut rem = need;
+    let mut s = 0usize;
+    while s < p {
+        if active[s] {
+            let key = request.args[1 + 2 * s];
+            let val = request.args[2 + 2 * s];
+            if rem >= RECORD + key.len() + val.len() {
+                let _ = stage_put_one(table, log, top, key, val, now, &mut rem);
+            }
+        }
+        s += 1;
+    }
+    if nx { out.extend_from_slice(b":1\r\n"); }
+    else { out.extend_from_slice(b"+OK\r\n"); }
 }

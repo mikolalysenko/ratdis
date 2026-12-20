@@ -8,7 +8,7 @@ from Rattle.ratdis.specs.Routing use Local, Moved
 pub from Rattle.ratdis.specs.Options use arg, Lease
 from Rattle.ratdis.specs.Options use SetOptions, plain_flags
 from Rattle.ratdis.specs.Request use Positive, decimal
-from Rattle.ratdis.specs.View use parse_signed
+from Rattle.ratdis.specs.View use parse_signed, ttl_positive
 from Rattle.core.specs.Text.Str use SameButCase, in_lowercase
 from Rattle.core.specs.Text.Char use to_ascii_lowercase
 from native.List use get_or, get_elem?, length
@@ -58,6 +58,7 @@ Extra w v remove =
     ⊎ ((w ≡ [ 117, 110, 108, 105, 110, 107 ]) × (v ≡ view-View.Count) × (remove ≡ true))
     ⊎ ((w ≡ [ 101, 120, 112, 105, 114, 101, 116, 105, 109, 101 ]) × (v ≡ view-View.Expiry true false) × (remove ≡ false))
     ⊎ ((w ≡ [ 112, 101, 120, 112, 105, 114, 101, 116, 105, 109, 101 ]) × (v ≡ view-View.Expiry true true) × (remove ≡ false))
+    ⊎ ((w ≡ [ 116, 111, 117, 99, 104 ]) × (v ≡ view-View.Count) × (remove ≡ false))
 
 abbrev pub ExtraWord : List ℕ → Type 0
 ExtraWord w = (v : view-View) × (d : Bool) × Extra w v d
@@ -69,7 +70,10 @@ StringWord w =
     ⊎ (w ≡ [ 115, 101, 116, 110, 120 ])
     ⊎ (w ≡ [ 103, 101, 116, 115, 101, 116 ])
     ⊎ (w ≡ [ 103, 101, 116, 114, 97, 110, 103, 101 ])
+    ⊎ (w ≡ [ 115, 117, 98, 115, 116, 114 ])
     ⊎ (w ≡ [ 97, 112, 112, 101, 110, 100 ])
+    ⊎ (w ≡ [ 115, 101, 116, 114, 97, 110, 103, 101 ])
+    ⊎ (w ≡ [ 103, 101, 116, 101, 120 ])
     ⊎ (w ≡ [ 105, 110, 99, 114 ])
     ⊎ (w ≡ [ 100, 101, 99, 114 ])
     ⊎ (w ≡ [ 105, 110, 99, 114, 98, 121 ])
@@ -80,14 +84,34 @@ StringWord w =
     ⊎ (w ≡ [ 101, 120, 112, 105, 114, 101, 97, 116 ])
     ⊎ (w ≡ [ 112, 101, 120, 112, 105, 114, 101, 97, 116 ])
 
+abbrev pub MultiWord : List ℕ → Type 0
+MultiWord w =
+    (w ≡ [ 109, 103, 101, 116 ])
+    ⊎ (w ≡ [ 109, 115, 101, 116 ])
+    ⊎ (w ≡ [ 109, 115, 101, 116, 110, 120 ])
+    ⊎ (w ≡ [ 100, 101, 108 ])
+    ⊎ (w ≡ [ 101, 120, 105, 115, 116, 115 ])
+    ⊎ (w ≡ [ 117, 110, 108, 105, 110, 107 ])
+    ⊎ (w ≡ [ 116, 111, 117, 99, 104 ])
+
+abbrev pub MultiFrame : resp-Frame → Type 0
+MultiFrame f =
+    let w = name f in
+    ((w ≡ [ 109, 103, 101, 116 ]) × (2 ≤ f.count) × (f.count ≤ 7))
+    ⊎ (((w ≡ [ 109, 115, 101, 116 ]) ⊎ (w ≡ [ 109, 115, 101, 116, 110, 120 ]))
+        × ((f.count ≡ 3) ⊎ (f.count ≡ 5) ⊎ (f.count ≡ 7)))
+    ⊎ (((w ≡ [ 100, 101, 108 ]) ⊎ (w ≡ [ 101, 120, 105, 115, 116, 115 ])
+        ⊎ (w ≡ [ 117, 110, 108, 105, 110, 107 ]) ⊎ (w ≡ [ 116, 111, 117, 99, 104 ]))
+        × (3 ≤ f.count) × (f.count ≤ 7))
+
 abbrev pub nx_flags : setopt-Flags
-nx_flags = record { nx = true; xx = false; get = false; keep = false }
+nx_flags = record { nx = true; xx = false; get = false; keep = false; past = false }
 
 abbrev pub xx_flags : setopt-Flags
-xx_flags = record { nx = false; xx = true; get = false; keep = false }
+xx_flags = record { nx = false; xx = true; get = false; keep = false; past = false }
 
 abbrev pub get_flags : setopt-Flags
-get_flags = record { nx = false; xx = false; get = true; keep = false }
+get_flags = record { nx = false; xx = false; get = true; keep = false; past = false }
 
 abbrev pub ttl_at : ℕ → List ℕ → Bool → Bool → Result (Option ℕ) Bool
 ttl_at now text seconds absolute =
@@ -117,6 +141,9 @@ ExpireCommand f now q seconds absolute =
       | Ok (Some end) ↦ (q.deadline ≡ end) × (q.delete ≡ false) × (q.flags ≡ xx_flags) × (q.kind ≡ kv-Kind.Retime)
     ]
 
+abbrev is_word : List ℕ → List ℕ → Bool
+is_word a b = Rattle.ratdis.specs.Store.same_key a b
+
 abbrev pub StringCommand : resp-Frame → ℕ → kv-Action → Type 0
 StringCommand f now q =
     let key = arg f 1 in
@@ -139,8 +166,35 @@ StringCommand f now q =
         × (sn : Bool) × (sm : ℕ) × (en : Bool) × (em : ℕ)
         × (parse_signed (arg f 2) ≡ Some (sn, sm)) × (parse_signed (arg f 3) ≡ Some (en, em))
         × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = false; view = view-View.Range sn sm en em; flags = plain_flags; kind = kv-Kind.Plain }))
+    ⊎ ((w ≡ [ 115, 117, 98, 115, 116, 114 ]) × (f.count ≡ 4)
+        × (sn : Bool) × (sm : ℕ) × (en : Bool) × (em : ℕ)
+        × (parse_signed (arg f 2) ≡ Some (sn, sm)) × (parse_signed (arg f 3) ≡ Some (en, em))
+        × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = false; view = view-View.Range sn sm en em; flags = plain_flags; kind = kv-Kind.Plain }))
     ⊎ ((w ≡ [ 97, 112, 112, 101, 110, 100 ]) × (f.count ≡ 3) × (length (arg f 2) ≤ 4096)
         × (q ≡ record { key = record { now = key }; value = record { now = arg f 2 }; deadline = 18446744073709551615; delete = false; view = view-View.Length; flags = plain_flags; kind = kv-Kind.Append }))
+    ⊎ ((w ≡ [ 115, 101, 116, 114, 97, 110, 103, 101 ]) × (f.count ≡ 4) × (length (arg f 3) ≤ 4096)
+        × (off : ℕ) × (parse_signed (arg f 2) ≡ Some (false, off))
+        × (0 < length (arg f 3) → off + length (arg f 3) ≤ 4096)
+        × (q ≡ record { key = record { now = key }; value = record { now = arg f 3 }; deadline = 18446744073709551615; delete = false; view = view-View.Length; flags = plain_flags; kind = kv-Kind.SetRange off }))
+    ⊎ ((w ≡ [ 103, 101, 116, 101, 120 ])
+        × ( ((f.count ≡ 2)
+              × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.Plain }))
+          ⊎ ((f.count ≡ 3) × (fold (arg f 2) ≡ [ 112, 101, 114, 115, 105, 115, 116 ])
+              × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx false 18446744073709551615 }))
+          ⊎ ((f.count ≡ 4)
+              × (let opt = fold (arg f 2) in
+                 let is_ex = is_word opt [ 101, 120 ] in
+                 let is_px = is_word opt [ 112, 120 ] in
+                 let is_exat = is_word opt [ 101, 120, 97, 116 ] in
+                 let is_pxat = is_word opt [ 112, 120, 97, 116 ] in
+                 ((is_ex || is_px || is_exat || is_pxat) ≡ true)
+                 × (let res = ttl_positive now (arg f 3) (is_ex || is_exat) (is_exat || is_pxat) in
+                    elim res [
+                        Err false ↦ q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx true 0 }
+                      | Err true ↦ q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx true 1 }
+                      | Ok None ↦ q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx false 0 }
+                      | Ok (Some end) ↦ q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 18446744073709551615; delete = false; view = view-View.Value; flags = plain_flags; kind = kv-Kind.GetEx false end }
+                    ]))) ))
     ⊎ ((w ≡ [ 105, 110, 99, 114 ]) × (f.count ≡ 2)
         × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = false; view = view-View.Count; flags = plain_flags; kind = kv-Kind.Arith false 1 }))
     ⊎ ((w ≡ [ 100, 101, 99, 114 ]) × (f.count ≡ 2)
@@ -171,13 +225,31 @@ Command f now q =
         × (q ≡ record { key = record { now = key }; value = record { now = [] }; deadline = 0; delete = true; view = view-View.Count; flags = plain_flags; kind = kv-Kind.Plain }))
     ⊎ ((name f ≡ [ 115, 101, 116 ]) × (length value ≤ 4096)
         × SetOptions f now q.flags q.deadline
-        × (q.key.now ≡ key) × (q.value.now ≡ value) × (q.delete ≡ false) × (q.view ≡ view-View.Value) × (q.kind ≡ kv-Kind.Plain))
+        × (q.key.now ≡ key) × (q.view ≡ view-View.Value) × (q.kind ≡ kv-Kind.Plain)
+        × (((q.deadline ≡ 0) × (q.flags.past ≡ true) × (q.delete ≡ true) × (q.value.now ≡ []))
+          ⊎ ((0 < q.deadline) × (q.flags.past ≡ false) × (q.delete ≡ false) × (q.value.now ≡ value))))
     ⊎ ((f.count ≡ 2) × Extra (name f) q.view q.delete × (q.deadline ≡ 0) × (q.flags ≡ plain_flags)
         × (q.key.now ≡ key) × (q.value.now ≡ []) × (q.kind ≡ kv-Kind.Plain))
     ⊎ StringCommand f now q)
 
-abbrev is_word : List ℕ → List ℕ → Bool
-is_word a b = Rattle.ratdis.specs.Store.same_key a b
+abbrev pub del_multi_cost : resp-Frame → ℕ
+del_multi_cost f =
+    let k1 = cond (ltb 1 f.count) (28 + length (arg f 1)) 0 in
+    let k2 = cond (ltb 2 f.count) (28 + length (arg f 2)) 0 in
+    let k3 = cond (ltb 3 f.count) (28 + length (arg f 3)) 0 in
+    let k4 = cond (ltb 4 f.count) (28 + length (arg f 4)) 0 in
+    let k5 = cond (ltb 5 f.count) (28 + length (arg f 5)) 0 in
+    let k6 = cond (ltb 6 f.count) (28 + length (arg f 6)) 0 in
+    let sum = k1 + k2 + k3 + k4 + k5 + k6 in
+    cond (leb sum 3240) sum 0
+
+abbrev pub mset_cost : resp-Frame → ℕ
+mset_cost f =
+    let p1 = cond (leb 3 f.count) (28 + length (arg f 1) + length (arg f 2)) 0 in
+    let p2 = cond (leb 5 f.count) (28 + length (arg f 3) + length (arg f 4)) 0 in
+    let p3 = cond (leb 7 f.count) (28 + length (arg f 5) + length (arg f 6)) 0 in
+    let sum = p1 + p2 + p3 in
+    cond (leb sum 12072) sum 0
 
 abbrev pub cost : resp-Frame → ℕ
 cost f =
@@ -186,10 +258,15 @@ cost f =
     let v2 = length (arg f 2) in
     let v3 = length (arg f 3) in
     cond (is_word w [ 103, 101, 116 ]) 0
-    (cond (is_word w [ 100, 101, 108 ] || is_word w [ 117, 110, 108, 105, 110, 107 ] || is_word w [ 103, 101, 116, 100, 101, 108 ])
+    (cond (is_word w [ 100, 101, 108 ] || is_word w [ 117, 110, 108, 105, 110, 107 ])
+        (cond (eqb f.count 2 && leb k 512) (28 + k)
+            (cond (leb 3 f.count && leb f.count 7) (del_multi_cost f) 0))
+    (cond (is_word w [ 103, 101, 116, 100, 101, 108 ])
         (cond (eqb f.count 2 && leb k 512) (28 + k) 0)
     (cond (is_word w [ 115, 101, 116 ])
         (cond (leb 3 f.count && leb k 512 && leb v2 4096) (28 + k + v2) 0)
+    (cond (is_word w [ 109, 115, 101, 116 ] || is_word w [ 109, 115, 101, 116, 110, 120 ])
+        (cond (eqb f.count 3 || eqb f.count 5 || eqb f.count 7) (mset_cost f) 0)
     (cond (is_word w [ 115, 101, 116, 110, 120 ] || is_word w [ 103, 101, 116, 115, 101, 116 ])
         (cond (eqb f.count 3 && leb k 512 && leb v2 4096) (28 + k + v2) 0)
     (cond (is_word w [ 115, 101, 116, 101, 120 ] || is_word w [ 112, 115, 101, 116, 101, 120 ])
@@ -199,9 +276,10 @@ cost f =
         (cond (leb 2 f.count && leb k 512) (49 + k) 0)
     (cond (is_word w [ 101, 120, 112, 105, 114, 101 ] || is_word w [ 112, 101, 120, 112, 105, 114, 101 ]
         || is_word w [ 101, 120, 112, 105, 114, 101, 97, 116 ] || is_word w [ 112, 101, 120, 112, 105, 114, 101, 97, 116 ]
-        || is_word w [ 112, 101, 114, 115, 105, 115, 116 ] || is_word w [ 97, 112, 112, 101, 110, 100 ])
+        || is_word w [ 112, 101, 114, 115, 105, 115, 116 ] || is_word w [ 97, 112, 112, 101, 110, 100 ]
+        || is_word w [ 115, 101, 116, 114, 97, 110, 103, 101 ] || is_word w [ 103, 101, 116, 101, 120 ])
         (cond (leb 2 f.count && leb k 512) (4124 + k) 0)
-    0))))))
+    0))))))))
 
 abbrev pub Handled : command-Store → command-Store → kv-Action → ℕ → Bool → List ℕ → List ℕ → Type 0
 Handled before after q now three prefix output =

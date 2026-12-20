@@ -1,5 +1,5 @@
 -- The public operation is atomic even at the last byte of the journal.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌, min
 from Rattle.ratdis.specs.Key use cache-Entry
 from Rattle.ratdis.types use journal-Journal, kv-Action, kv-Kind, setopt-Flags, view-View
 from Rattle.core.specs.Traits.Cmp use list_eq, is_eq, nat_cmp
@@ -11,7 +11,7 @@ from Rattle.ratdis.specs.Map use Unique, OnlyAt
 from Rattle.ratdis.specs.Transition use clear, put, Table
 from Rattle.ratdis.specs.Hash use bucket
 from native.Bool use ltb, leb, eqb
-from native.List use set, set-get_or, length-append, length, get_or, get_elem?, get_elem?-eq-get_or
+from native.List use set, set-get_or, length-append, length, get_or, get_elem?, get_elem?-eq-get_or, take, drop, replicate
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_end
 from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
 from RattleGenerated.Prelude use Some, None, Option, ⊤
@@ -98,6 +98,10 @@ Suitable q now =
     × ((q.deadline ≤ 9223372036854775807) ⊎ (q.deadline ≡ 18446744073709551615))
     × (q.deadline ≡ 0 → q.value.now ≡ [])
     × (q.delete ≡ true → q.deadline ≡ 0)
+    × elim q.kind [
+        kv-Kind.GetEx err target ↦ (err ≡ false → 0 < target → now < target)
+      | _ ↦ ⊤
+    ]
 
 abbrev pub at_index : List cache-Entry → ℕ → cache-Entry
 at_index es i = get_or es i record { key = []; value = []; deadline = 0 }
@@ -116,6 +120,13 @@ overflow_err = [ 45, 69, 82, 82, 32, 105, 110, 99, 114, 101, 109, 101, 110, 116,
 abbrev pub size_err : List ℕ
 size_err = [ 45, 69, 82, 82, 32, 105, 116, 101, 109, 32, 116, 111, 111, 32, 108, 97, 114, 103, 101, 13, 10 ]
 
+abbrev pub invalid_ttl_getex_err : List ℕ
+invalid_ttl_getex_err = [ 45, 69, 82, 82, 32, 105, 110, 118, 97, 108, 105, 100, 32, 101, 120, 112, 105, 114, 101, 32, 116, 105, 109, 101, 32, 105, 110, 32, 39, 103, 101, 116, 101, 120, 39, 32, 99, 111, 109, 109, 97, 110, 100, 13, 10 ]
+
+abbrev pub setrange_bytes : List ℕ → ℕ → List ℕ → List ℕ
+setrange_bytes old offset val =
+    take (min offset (length old)) old ++ replicate (offset - length old) 0 ++ val ++ drop (offset + length val) old
+
 abbrev pub keep_deadline : ℕ → ℕ
 keep_deadline d = cond (leb d 9223372036854775807 || eqb d 18446744073709551615) d 18446744073709551615
 
@@ -126,6 +137,8 @@ action_cost q =
       | kv-Kind.Retime ↦ 4124 + length q.key.now
       | kv-Kind.Arith _ _ ↦ 49 + length q.key.now
       | kv-Kind.Append ↦ 4124 + length q.key.now
+      | kv-Kind.GetEx _ _ ↦ 4124 + length q.key.now
+      | kv-Kind.SetRange _ ↦ 4124 + length q.key.now
     ]
 
 abbrev pub WellFormed : kv-Action → Type 0
@@ -137,6 +150,12 @@ WellFormed q =
           × (q.flags.nx ≡ false) × (q.view ≡ view-View.Count)
       | kv-Kind.Arith neg mag ↦ valid_int neg mag × (q.delete ≡ false)
       | kv-Kind.Append ↦ q.delete ≡ false
+      | kv-Kind.GetEx err target ↦
+          (q.delete ≡ false) × (q.view ≡ view-View.Value)
+          × ((err ≡ true × ((target ≡ 0) ⊎ (target ≡ 1)))
+            ⊎ (err ≡ false × ((target ≡ 0) ⊎ (target ≤ 9223372036854775807) ⊎ (target ≡ 18446744073709551615))))
+      | kv-Kind.SetRange offset ↦
+          (q.delete ≡ false) × (0 < length q.value.now → offset + length q.value.now ≤ 4096)
     ]
 
 abbrev pub arith_result : Bool → List ℕ → Bool → ℕ → Option (Bool × ℕ)
@@ -157,7 +176,7 @@ effective q es i hit =
             record {
                 key = q.key; value = cond skip record { now = [] } q.value;
                 deadline = cond skip 0 (cond keep old.deadline q.deadline);
-                delete = q.delete; view = q.view; flags = q.flags; kind = kv-Kind.Plain
+                delete = cond skip false q.delete; view = q.view; flags = q.flags; kind = kv-Kind.Plain
             }
       | kv-Kind.Retime ↦
             let already = eqb q.deadline 18446744073709551615 && eqb old.deadline 18446744073709551615 in
@@ -189,6 +208,26 @@ effective q es i hit =
                 key = q.key; value = record { now = cond fit bytes [] };
                 deadline = cond fit (cond hit (keep_deadline old.deadline) 18446744073709551615) 0;
                 delete = false; view = q.view; flags = q.flags; kind = kv-Kind.Append
+            }
+      | kv-Kind.GetEx err target ↦
+            let skip = not hit || err || (ltb 0 target && not (leb (length old.value) 4096))
+                || (eqb target 18446744073709551615 && eqb old.deadline 18446744073709551615) in
+            let erase = hit && not err && eqb target 0 in
+            record {
+                key = q.key; value = record { now = cond (skip || erase) [] old.value };
+                deadline = cond (skip || erase) 0 target;
+                delete = erase; view = q.view; flags = q.flags; kind = kv-Kind.GetEx err target
+            }
+      | kv-Kind.SetRange offset ↦
+            let empty = eqb (length q.value.now) 0 in
+            let fit = not hit || leb (length old.value) 4096 in
+            let bytes = cond hit (setrange_bytes old.value offset q.value.now)
+                (replicate offset 0 ++ q.value.now) in
+            let skip = empty || not fit in
+            record {
+                key = q.key; value = record { now = cond skip [] bytes };
+                deadline = cond skip 0 (cond hit (keep_deadline old.deadline) 18446744073709551615);
+                delete = false; view = q.view; flags = q.flags; kind = kv-Kind.SetRange offset
             }
     ]
 
@@ -283,9 +322,11 @@ Answer es b i hit q now log three =
                             view-View.Count ↦ [ 58, 49, 13, 10 ]
                           | _ ↦ [ 43, 79, 75, 13, 10 ]
                         ])
-                        (cond (blocked q.flags hit && not q.flags.get) (missing q.view three)
-                            (cond hit (found q.view old.value old.deadline now)
-                                (missing q.view three))))
+                        (cond (q.flags.past && not q.flags.get && not (blocked q.flags hit))
+                            [ 43, 79, 75, 13, 10 ]
+                            (cond (blocked q.flags hit && not q.flags.get) (missing q.view three)
+                                (cond hit (found q.view old.value old.deadline now)
+                                    (missing q.view three)))))
                     [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
       | kv-Kind.Retime ↦
             cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
@@ -307,6 +348,24 @@ Answer es b i hit q now log three =
             ]
       | kv-Kind.Append ↦
             cond (eqb q.deadline 0) size_err
+                (cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
+                    (cond (allowed es b i hit q now log) (number_reply (length q.value.now))
+                        [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]))
+      | kv-Kind.GetEx err target ↦
+            cond (not hit)
+                (cond (allowed es b i false q now log) (missing view-View.Value three)
+                    [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+                (cond err
+                    (cond (eqb target 0) integer_err invalid_ttl_getex_err)
+                    (cond (ltb 0 target && not (leb (length old.value) 4096)) size_err
+                        (cond (allowed es b i true q now log) (bulk old.value)
+                            [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])))
+      | kv-Kind.SetRange _ ↦
+            cond (eqb q.deadline 0)
+                (cond (not hit)
+                    (cond (allowed es b i false q now log) (number_reply 0)
+                        [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ])
+                    (cond (leb (length old.value) 4096) (number_reply (length old.value)) size_err))
                 (cond (full q i) [ 45, 79, 79, 77, 32, 98, 117, 99, 107, 101, 116, 32, 102, 117, 108, 108, 13, 10 ]
                     (cond (allowed es b i hit q now log) (number_reply (length q.value.now))
                         [ 45, 79, 79, 77, 32, 106, 111, 117, 114, 110, 97, 108, 32, 102, 117, 108, 108, 13, 10 ]))
@@ -339,22 +398,28 @@ answer_nonempty es b i hit q now log three =
           | kv-Kind.Retime ↦ grind only eq
           | kv-Kind.Arith _ _ ↦ grind only (eq, length-append)
           | kv-Kind.Append ↦ grind only (eq, length-append)
+          | kv-Kind.GetEx _ _ ↦ grind only (eq, m, length-append)
+          | kv-Kind.SetRange _ ↦ grind only (eq, length-append)
         ] in
     by_kind q.kind refl
 
 answer_three_kind : (es : List cache-Entry) (b i : ℕ) (hit : Bool) (q : kv-Action) (now : ℕ)
     (log : Option journal-Journal) (three : Bool) (k : kv-Kind) → q.kind ≡ k → k ≢ kv-Kind.Plain →
+    ((e : Bool) (t : ℕ) → k ≢ kv-Kind.GetEx e t) →
     Answer es b i hit q now log false ≡ Answer es b i hit q now log three
-answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Plain _ notp = absurd (notp refl)
-answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Retime eq _ = grind only eq
-answer_three_kind _ _ _ _ _ _ _ _ (kv-Kind.Arith _ _) eq _ = grind only eq
-answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Append eq _ = grind only eq
+answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Plain _ notp _ = absurd (notp refl)
+answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Retime eq _ _ = grind only eq
+answer_three_kind _ _ _ _ _ _ _ _ (kv-Kind.Arith _ _) eq _ _ = grind only eq
+answer_three_kind _ _ _ _ _ _ _ _ kv-Kind.Append eq _ _ = grind only eq
+answer_three_kind _ _ _ _ _ _ _ _ (kv-Kind.GetEx e t) _ _ notg = absurd (notg e t refl)
+answer_three_kind _ _ _ _ _ _ _ _ (kv-Kind.SetRange _) eq _ _ = grind only eq
 
 pub answer_three : (es : List cache-Entry) (b i : ℕ) (hit : Bool) (q : kv-Action) (now : ℕ)
     (log : Option journal-Journal) (three : Bool) → q.kind ≢ kv-Kind.Plain →
+    ((e : Bool) (t : ℕ) → q.kind ≢ kv-Kind.GetEx e t) →
     Answer es b i hit q now log false ≡ Answer es b i hit q now log three
-answer_three es b i hit q now log three ne =
-    answer_three_kind es b i hit q now log three q.kind refl ne
+answer_three es b i hit q now log three ne ng =
+    answer_three_kind es b i hit q now log three q.kind refl ne ng
 
 pub step_installed : (es after : List cache-Entry) (b i : ℕ) (hit : Bool) (chosen : kv-Action) (now : ℕ) (log : Option journal-Journal) →
     after ≡ changed es b i hit chosen now log → i ≤ length es →

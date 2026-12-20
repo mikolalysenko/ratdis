@@ -158,7 +158,7 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.c.command("SET", key, "old"), b"OK")
         invalid = [("SET", key), ("SET", key, "v", "NXX"),
                    ("SET", key, "v", "KEEPTTL", "1"), ("GET", key, "extra"),
-                   ("DEL", key, key), ("unknown",), ("SET", key, b"x" * 4097),
+                   ("DEL",), ("unknown",), ("SET", key, b"x" * 4097),
                    ("SET", key + b"!", b"v"), ("GET", key + b"!")]
         for ttl in (0, -1, b"", b"0x1", b"+1", b"01", b"1 ", 2**64, 2**63-1, b"9"*40):
             invalid.append(("SET", key, "v", "PX", ttl))
@@ -325,7 +325,7 @@ class Cache(unittest.TestCase):
                 for field in (b"proto", b"role", b"mode"):
                     self.assertEqual(gm[field], wm[field], (proto, field))
                 self.assertEqual(gm[b"modules"], [])
-                self.assertEqual(self.c.command("COMMAND", "COUNT"), 36)
+                self.assertEqual(self.c.command("COMMAND", "COUNT"), 43)
                 self.assertGreater(reference.command("COMMAND", "COUNT"), 0)
                 info = self.c.command("INFO", "SERVER")
                 self.assertIsInstance(info, bytes)

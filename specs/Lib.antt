@@ -14,7 +14,7 @@ pub from Service use service
 pub mod Client
 pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
 pub mod Pipeline
-pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred
+pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred, Suffix as LogSuffix, Recorded, steady
 pub mod Clock
 pub from Clock use millis, Tick, Sample, Starting, Started, Measured
 pub mod Multiplex
@@ -23,13 +23,13 @@ pub mod Batch
 pub from Batch use Seen, flagged, Extended, Admitted, Exhausted
 pub mod Discovery
 pub mod Routing
-pub from Routing use Local, Moved, Configured, RouteTable, Hosts, Advertised, Destinations, rows, row, endpoint, hex, node
+pub from Routing use Local, LocalAll, Moved, Configured, RouteTable, Hosts, Advertised, Destinations, rows, row, endpoint, hex, node, crossslot_err
 pub mod Options
 pub from Options use plain_flags, set_token, scanned_options, set_tail, SetOptions
 pub mod Short
 pub from Short use Codes
 pub mod Dispatch
-pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, StringWord, ExpireCommand, StringCommand, Command, Handled, cost, ttl_at, nx_flags, xx_flags, get_flags
+pub from Dispatch use name, fold, arg, Lease, Extra, ExtraWord, StringWord, MultiWord, MultiFrame, ExpireCommand, StringCommand, Command, Handled, del_multi_cost, mset_cost, cost, ttl_at, nx_flags, xx_flags, get_flags
 pub mod Copy
 pub from Copy use Span, Doing, Block, Copied
 pub mod Rename
@@ -58,7 +58,7 @@ pub mod ValidatedTrace
 pub mod Identity
 pub from Identity use incarnation, JournalTarget, Maintained
 pub mod Bridge
-pub from Bridge use Delta, Recorded
+pub from Bridge use Delta, Recorded, Clean, expired_count, vacant, combine, clock_suffix, erase_suffix, put_suffix, vacant_put
 pub mod Interleave
 pub mod Continuity
 pub from Continuity use Publication
@@ -68,9 +68,9 @@ pub mod KeyHistory
 pub mod PipelineKeys
 pub mod GroupKeys
 pub mod View
-pub from View use number_reply, of_signed, signed_reply, valid_int, add_int, parse_signed, SignedValue, is_positive, range_bounds, expiry_value, missing, found
+pub from View use number_reply, of_signed, signed_reply, valid_int, add_int, parse_signed, SignedValue, is_positive, range_bounds, expiry_value, missing, found, ttl_positive
 pub mod Store
-pub from Store use blocked, effective, SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, moment_at, keep_deadline, action_cost, WellFormed, arith_result, integer_err, overflow_err, size_err, same_key, ActionLog, Answer, changed, Choice, bulk
+pub from Store use blocked, effective, SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, moment_at, keep_deadline, action_cost, WellFormed, arith_result, integer_err, overflow_err, size_err, invalid_ttl_getex_err, setrange_bytes, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod BulkHeader
 pub from BulkHeader use BulkDigits
 pub mod Request
