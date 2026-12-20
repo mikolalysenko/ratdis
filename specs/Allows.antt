@@ -27,6 +27,7 @@ allowances = [
   ("reshape::measure", allocations),
   ("cache", allocations),
   ("volatile", allocations),
+  ("coll_live", allocations),
   ("prefix", allocations),
   ("siphash", allocations),
   ("collections", allocations),

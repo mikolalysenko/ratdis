@@ -177,7 +177,7 @@ enum Keys {
 }
 
 // Name, arity (negative for a minimum), command flag, and key access.
-const TABLE: [(&[u8], &[u8], &[u8], Keys); 47] = [
+const TABLE: [(&[u8], &[u8], &[u8], Keys); 72] = [
     (b"get", b"2", b"readonly", Keys::Read),
     (b"set", b"-3", b"write", Keys::Write),
     (b"del", b"-2", b"write", Keys::MultiRemove),
@@ -225,6 +225,31 @@ const TABLE: [(&[u8], &[u8], &[u8], Keys); 47] = [
     (b"time", b"1", b"fast", Keys::None),
     (b"role", b"1", b"fast", Keys::None),
     (b"reset", b"1", b"fast", Keys::None),
+    (b"hset", b"-4", b"write", Keys::ModifyUpdate),
+    (b"hget", b"3", b"readonly", Keys::Read),
+    (b"hdel", b"-3", b"write", Keys::Take),
+    (b"hexists", b"3", b"readonly", Keys::Read),
+    (b"hlen", b"2", b"readonly", Keys::Read),
+    (b"hgetall", b"2", b"readonly", Keys::Read),
+    (b"hmget", b"-3", b"readonly", Keys::Read),
+    (b"hincrby", b"4", b"write", Keys::Modify),
+    (b"lpush", b"-3", b"write", Keys::ModifyUpdate),
+    (b"rpush", b"-3", b"write", Keys::ModifyUpdate),
+    (b"lpop", b"2", b"write", Keys::Take),
+    (b"rpop", b"2", b"write", Keys::Take),
+    (b"llen", b"2", b"readonly", Keys::Read),
+    (b"lrange", b"4", b"readonly", Keys::Read),
+    (b"lindex", b"3", b"readonly", Keys::Read),
+    (b"sadd", b"-3", b"write", Keys::ModifyUpdate),
+    (b"srem", b"-3", b"write", Keys::Take),
+    (b"sismember", b"3", b"readonly", Keys::Read),
+    (b"smembers", b"2", b"readonly", Keys::Read),
+    (b"scard", b"2", b"readonly", Keys::Read),
+    (b"zadd", b"-4", b"write", Keys::ModifyUpdate),
+    (b"zrem", b"-3", b"write", Keys::Take),
+    (b"zscore", b"3", b"readonly", Keys::Read),
+    (b"zrange", b"-4", b"readonly", Keys::Read),
+    (b"zcard", b"2", b"readonly", Keys::Read),
 ];
 
 #[total]
@@ -274,7 +299,7 @@ fn flags(out: &mut Vec<u8>, keys: Keys, three: bool) {
 
 #[total]
 fn entry(out: &mut Vec<u8>, i: usize, three: bool)
-    requires { i < 47 }
+    requires { i < 72 }
 {
     let (name, arity, flag, keys) = TABLE[i];
     out.extend_from_slice(b"*10\r\n");

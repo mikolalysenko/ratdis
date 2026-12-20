@@ -8,6 +8,7 @@ mod checksum;
 mod client;
 mod clock;
 mod cluster;
+mod coll_live;
 mod collections;
 mod command;
 mod consensus;

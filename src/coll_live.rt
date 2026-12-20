@@ -1,0 +1,988 @@
+// Live volatile-mode dispatch for the 25 Redis collection commands backed by
+// the pure codec/engine in `src/collections.rt` and `KeyedBucket::kinds`.
+// Durable and quorum modes reject these commands explicitly so collection kind
+// tags can never be lost across WAL replay or replication.
+#![dialect(Rattle)]
+use crate::cache::{Cache, MAX_KEY, MAX_VALUE, WAYS};
+use crate::cluster::Topology;
+use crate::collections::{self, Error, Field, Score, TAG_HASH, TAG_LIST, TAG_SET, TAG_ZSET};
+use crate::command::{self, word};
+use crate::filter::KeyedBucket;
+use crate::kv;
+use crate::policy;
+use crate::resp::{self, Frame};
+ghost { from native.List use get_elem?, get_or };
+
+pub const WRONGTYPE: &[u8] = b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+pub const NOT_VOLATILE: &[u8] = b"-ERR collections require volatile mode\r\n";
+const HASH_INT: &[u8] = b"-ERR hash value is not an integer\r\n";
+const INVALID_FLOAT: &[u8] = b"-ERR value is not a valid float\r\n";
+const OOM_FULL: &[u8] = b"-OOM bucket full\r\n";
+const MALFORMED: &[u8] = b"-ERR malformed collection\r\n";
+
+#[total]
+pub fn is_collection(name: &[u8]) -> bool
+    ensures not_ctl {
+        result ≡ true →
+            (specs.fold name.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.fold name.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.fold name.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.fold name.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.fold name.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.fold name.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.fold name.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.fold name.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.fold name.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+{
+    word(name, b"HSET") || word(name, b"HGET") || word(name, b"HDEL")
+        || word(name, b"HEXISTS") || word(name, b"HLEN") || word(name, b"HGETALL")
+        || word(name, b"HMGET") || word(name, b"HINCRBY")
+        || word(name, b"LPUSH") || word(name, b"RPUSH") || word(name, b"LPOP")
+        || word(name, b"RPOP") || word(name, b"LLEN") || word(name, b"LRANGE")
+        || word(name, b"LINDEX")
+        || word(name, b"SADD") || word(name, b"SREM") || word(name, b"SISMEMBER")
+        || word(name, b"SMEMBERS") || word(name, b"SCARD")
+        || word(name, b"ZADD") || word(name, b"ZREM") || word(name, b"ZSCORE")
+        || word(name, b"ZRANGE") || word(name, b"ZCARD")
+}
+
+#[inline]
+#[total]
+pub fn write_type(kind: u8, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match kind {
+        1 => out.extend_from_slice(b"+hash\r\n"),
+        2 => out.extend_from_slice(b"+list\r\n"),
+        3 => out.extend_from_slice(b"+set\r\n"),
+        4 => out.extend_from_slice(b"+zset\r\n"),
+        _ => out.extend_from_slice(b"+string\r\n"),
+    }
+}
+
+#[inline]
+#[total]
+fn write_null(three: bool, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    if three { out.extend_from_slice(b"_\r\n"); }
+    else { out.extend_from_slice(b"$-1\r\n"); }
+}
+
+#[inline]
+#[total]
+fn write_header_byte(tag: u8, n: usize, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    out.push(tag);
+    resp::decimal(out, n);
+    out.extend_from_slice(b"\r\n");
+}
+
+#[inline]
+#[total]
+fn write_int(n: usize, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    write_header_byte(b':', n, out);
+}
+
+#[total]
+fn write_score_line(score: Score, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let text = collections::format_score(score);
+    out.push(b':');
+    out.extend_from_slice(text.as_slice());
+    out.extend_from_slice(b"\r\n");
+}
+
+#[total]
+fn write_score_reply(score: Score, three: bool, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let text = collections::format_score(score);
+    if three {
+        out.push(b',');
+        out.extend_from_slice(text.as_slice());
+        out.extend_from_slice(b"\r\n");
+    } else {
+        resp::bulk(out, text.as_slice());
+    }
+}
+
+#[total]
+fn write_err(err: Error, hash_val: bool, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match err {
+        Error::WrongType => out.extend_from_slice(WRONGTYPE),
+        Error::Overflow => out.extend_from_slice(command::OVERFLOW),
+        Error::InvalidInt => out.extend_from_slice(if hash_val { HASH_INT } else { command::INTEGER }),
+        Error::InvalidFloat => out.extend_from_slice(INVALID_FLOAT),
+        Error::TooLarge => out.extend_from_slice(command::SIZE),
+        Error::Malformed => out.extend_from_slice(MALFORMED),
+    }
+}
+
+#[total]
+fn write_hgetall(entries: &[Field], three: bool, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    if three {
+        write_header_byte(b'%', entries.len(), out);
+    } else {
+        write_header_byte(b'*', entries.len().saturating_mul(2), out);
+    }
+    let mut idx = 0usize;
+    while idx < entries.len() {
+        resp::bulk(out, entries[idx].key.as_slice());
+        resp::bulk(out, entries[idx].value.as_slice());
+        idx += 1;
+    }
+}
+
+#[total]
+fn write_hmget(vals: &[Option<Vec<u8>>], three: bool, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    write_header_byte(b'*', vals.len(), out);
+    let mut idx = 0usize;
+    while idx < vals.len() {
+        match &vals[idx] {
+            Some(v) => resp::bulk(out, v.as_slice()),
+            None => write_null(three, out),
+        }
+        idx += 1;
+    }
+}
+
+#[total]
+fn write_bulks(items: &[Vec<u8>], tag: u8, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    write_header_byte(tag, items.len(), out);
+    let mut idx = 0usize;
+    while idx < items.len() {
+        resp::bulk(out, items[idx].as_slice());
+        idx += 1;
+    }
+}
+
+#[total]
+fn write_zrange(entries: &[(Vec<u8>, Option<Score>)], withscores: bool, three: bool, out: &mut Vec<u8>)
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    if withscores && !three {
+        write_header_byte(b'*', entries.len().saturating_mul(2), out);
+    } else {
+        write_header_byte(b'*', entries.len(), out);
+    }
+    let mut idx = 0usize;
+    while idx < entries.len() {
+        if let Some(sc) = entries[idx].1 {
+            if three { out.extend_from_slice(b"*2\r\n"); }
+            resp::bulk(out, entries[idx].0.as_slice());
+            write_score_reply(sc, three, out);
+        } else {
+            resp::bulk(out, entries[idx].0.as_slice());
+        }
+        idx += 1;
+    }
+}
+
+#[total]
+fn store_value(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], encoded: &[u8], kind: u8, i: usize, hit: bool, now: u64, out: &mut Vec<u8>) -> bool
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output {
+        (result ≡ true → out.new ≡ out.old)
+        × (result ≡ false → (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply))
+    }
+{
+    if encoded.len() > MAX_VALUE {
+        out.extend_from_slice(command::SIZE);
+        return false;
+    }
+    if i == WAYS {
+        if !evict {
+            out.extend_from_slice(OOM_FULL);
+            return false;
+        }
+        let v = bucket.evict_slot();
+        bucket.install(v, key, encoded, u64::MAX, tag, false);
+        bucket.set_kind(v, kind);
+        return true;
+    }
+    let deadline = if hit { kv::keep_deadline(bucket.rows()[i].deadline) } else { u64::MAX };
+    bucket.install(i, key, encoded, deadline, tag, hit);
+    bucket.set_kind(i, kind);
+    true
+}
+
+#[total]
+fn apply_mut_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], kind: u8, i: usize, hit: bool, now: u64,
+    res: Result<(usize, Option<Vec<u8>>), Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, false, out),
+        Ok((n, Some(enc))) => {
+            if store_value(bucket, b, tag, evict, key, enc.as_slice(), kind, i, hit, now, out) {
+                write_int(n, out);
+            }
+        }
+        Ok((n, None)) => {
+            if hit { bucket.erase(i); }
+            write_int(n, out);
+        }
+    }
+}
+
+#[total]
+fn apply_rem_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], kind: u8, i: usize, hit: bool, now: u64,
+    res: Result<(usize, Option<Vec<u8>>), Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, false, out),
+        Ok((removed, Some(enc))) => {
+            if removed == 0 {
+                out.extend_from_slice(b":0\r\n");
+            } else if store_value(bucket, b, tag, evict, key, enc.as_slice(), kind, i, hit, now, out) {
+                write_int(removed, out);
+            }
+        }
+        Ok((removed, None)) => {
+            if hit { bucket.erase(i); }
+            write_int(removed, out);
+        }
+    }
+}
+
+#[total]
+fn apply_pop_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], kind: u8, i: usize, hit: bool, now: u64, three: bool,
+    res: Result<(Option<Vec<u8>>, Option<Vec<u8>>), Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, false, out),
+        Ok((Some(elem), Some(enc))) => {
+            if store_value(bucket, b, tag, evict, key, enc.as_slice(), kind, i, hit, now, out) {
+                resp::bulk(out, elem.as_slice());
+            }
+        }
+        Ok((Some(elem), None)) => {
+            if hit { bucket.erase(i); }
+            resp::bulk(out, elem.as_slice());
+        }
+        Ok((None, None)) => {
+            if hit { bucket.erase(i); }
+            write_null(three, out);
+        }
+        Ok((None, Some(_))) => out.extend_from_slice(MALFORMED),
+    }
+}
+
+#[total]
+fn apply_hincrby_result(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], i: usize, hit: bool, now: u64,
+    res: Result<(Score, Vec<u8>), Error>, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires key_fit { length key.now ≤ 512 }
+    requires selection { specs.Choice bucket.old.cells key.now now i hit }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match res {
+        Err(e) => write_err(e, true, out),
+        Ok((score, enc)) => {
+            if store_value(bucket, b, tag, evict, key, enc.as_slice(), TAG_HASH, i, hit, now, out) {
+                write_score_line(score, out);
+            }
+        }
+    }
+}
+
+#[total]
+fn tail_args<'a>(args: &[&'a [u8]; 7], count: usize) -> [&'a [u8]; 5] {
+    let mut items: [&'a [u8]; 5] = [b""; 5];
+    if count > 2 { items[0] = args[2]; }
+    if count > 3 { items[1] = args[3]; }
+    if count > 4 { items[2] = args[4]; }
+    if count > 5 { items[3] = args[5]; }
+    if count > 6 { items[4] = args[6]; }
+    items
+}
+
+#[total]
+fn run_hash(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Frame<'_>, op: u8, now: u64, three: bool, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires count { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires key_fit { length (get_or request.now.args 1 record { now = [] }).now ≤ 512 }
+    requires fingerprint {
+        tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now
+    }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let key = request.args[1];
+    bucket.adjust(now);
+    prove! { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now };
+    let mask = bucket.mask(tag, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if hit && bucket.kind(i) != TAG_HASH {
+        out.extend_from_slice(WRONGTYPE);
+        return;
+    }
+    let existing = if hit { Some(bucket.rows()[i].value.as_slice()) } else { None };
+    match op {
+        // HSET
+        0 => {
+            let res = if request.count == 4 {
+                let pairs: [(&[u8], &[u8]); 1] = [(request.args[2], request.args[3])];
+                collections::hset(existing, &pairs)
+            } else {
+                let pairs: [(&[u8], &[u8]); 2] = [
+                    (request.args[2], request.args[3]),
+                    (request.args[4], request.args[5]),
+                ];
+                collections::hset(existing, &pairs)
+            };
+            apply_mut_result(bucket, b, tag, evict, key, TAG_HASH, i, hit, now, res, out);
+        }
+        // HGET
+        1 => {
+            if !hit { write_null(three, out); return; }
+            match collections::hget(existing, request.args[2]) {
+                Err(e) => write_err(e, false, out),
+                Ok(Some(v)) => resp::bulk(out, v.as_slice()),
+                Ok(None) => write_null(three, out),
+            }
+        }
+        // HDEL
+        2 => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            let fields = tail_args(&request.args, request.count);
+            let n = request.count - 2;
+            let res = collections::hdel(existing, &fields[..n]);
+            apply_rem_result(bucket, b, tag, evict, key, TAG_HASH, i, hit, now, res, out);
+        }
+        // HEXISTS
+        3 => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::hexists(existing, request.args[2]) {
+                Err(e) => write_err(e, false, out),
+                Ok(true) => out.extend_from_slice(b":1\r\n"),
+                Ok(false) => out.extend_from_slice(b":0\r\n"),
+            }
+        }
+        // HLEN
+        4 => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::hlen(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(n) => write_int(n, out),
+            }
+        }
+        // HGETALL
+        5 => {
+            if !hit {
+                if three { out.extend_from_slice(b"%0\r\n"); }
+                else { out.extend_from_slice(b"*0\r\n"); }
+                return;
+            }
+            match collections::hgetall(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(entries) => write_hgetall(entries.as_slice(), three, out),
+            }
+        }
+        // HMGET
+        6 => {
+            let fields = tail_args(&request.args, request.count);
+            let n = request.count - 2;
+            match collections::hmget(existing, &fields[..n]) {
+                Err(e) => write_err(e, false, out),
+                Ok(vals) => write_hmget(vals.as_slice(), three, out),
+            }
+        }
+        // HINCRBY
+        _ => {
+            if let Err(_) = collections::parse_int(request.args[3]) {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            }
+            let res = collections::hincrby(existing, request.args[2], request.args[3]);
+            apply_hincrby_result(bucket, b, tag, evict, key, i, hit, now, res, out);
+        }
+    }
+}
+
+#[total]
+fn run_list(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Frame<'_>, op: u8, now: u64, three: bool, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires count { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires key_fit { length (get_or request.now.args 1 record { now = [] }).now ≤ 512 }
+    requires fingerprint {
+        tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now
+    }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let key = request.args[1];
+    bucket.adjust(now);
+    prove! { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now };
+    let mask = bucket.mask(tag, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if hit && bucket.kind(i) != TAG_LIST {
+        out.extend_from_slice(WRONGTYPE);
+        return;
+    }
+    let existing = if hit { Some(bucket.rows()[i].value.as_slice()) } else { None };
+    match op {
+        // LPUSH / RPUSH
+        0 | 1 => {
+            let items = tail_args(&request.args, request.count);
+            let n = request.count - 2;
+            let res = if op == 0 {
+                collections::lpush(existing, &items[..n])
+            } else {
+                collections::rpush(existing, &items[..n])
+            };
+            apply_mut_result(bucket, b, tag, evict, key, TAG_LIST, i, hit, now, res, out);
+        }
+        // LPOP / RPOP
+        2 | 3 => {
+            if !hit { write_null(three, out); return; }
+            let res = if op == 2 { collections::lpop(existing) } else { collections::rpop(existing) };
+            apply_pop_result(bucket, b, tag, evict, key, TAG_LIST, i, hit, now, three, res, out);
+        }
+        // LLEN
+        4 => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::llen(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(n) => write_int(n, out),
+            }
+        }
+        // LRANGE
+        5 => {
+            let Ok(start) = collections::parse_int(request.args[2]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            let Ok(stop) = collections::parse_int(request.args[3]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            if !hit { out.extend_from_slice(b"*0\r\n"); return; }
+            match collections::lrange(existing, start, stop) {
+                Err(e) => write_err(e, false, out),
+                Ok(items) => write_bulks(items.as_slice(), b'*', out),
+            }
+        }
+        // LINDEX
+        _ => {
+            if !hit { write_null(three, out); return; }
+            let Ok(index) = collections::parse_int(request.args[2]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            match collections::lindex(existing, index) {
+                Err(e) => write_err(e, false, out),
+                Ok(Some(elem)) => resp::bulk(out, elem.as_slice()),
+                Ok(None) => write_null(three, out),
+            }
+        }
+    }
+}
+
+#[total]
+fn run_set(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Frame<'_>, op: u8, now: u64, three: bool, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires count { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires key_fit { length (get_or request.now.args 1 record { now = [] }).now ≤ 512 }
+    requires fingerprint {
+        tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now
+    }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let key = request.args[1];
+    bucket.adjust(now);
+    prove! { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now };
+    let mask = bucket.mask(tag, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if hit && bucket.kind(i) != TAG_SET {
+        out.extend_from_slice(WRONGTYPE);
+        return;
+    }
+    let existing = if hit { Some(bucket.rows()[i].value.as_slice()) } else { None };
+    match op {
+        // SADD
+        0 => {
+            let items = tail_args(&request.args, request.count);
+            let n = request.count - 2;
+            let res = collections::sadd(existing, &items[..n]);
+            apply_mut_result(bucket, b, tag, evict, key, TAG_SET, i, hit, now, res, out);
+        }
+        // SREM
+        1 => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            let items = tail_args(&request.args, request.count);
+            let n = request.count - 2;
+            let res = collections::srem(existing, &items[..n]);
+            apply_rem_result(bucket, b, tag, evict, key, TAG_SET, i, hit, now, res, out);
+        }
+        // SISMEMBER
+        2 => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::sismember(existing, request.args[2]) {
+                Err(e) => write_err(e, false, out),
+                Ok(true) => out.extend_from_slice(b":1\r\n"),
+                Ok(false) => out.extend_from_slice(b":0\r\n"),
+            }
+        }
+        // SMEMBERS
+        3 => {
+            if !hit {
+                if three { out.extend_from_slice(b"~0\r\n"); }
+                else { out.extend_from_slice(b"*0\r\n"); }
+                return;
+            }
+            match collections::smembers(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(members) => write_bulks(members.as_slice(), if three { b'~' } else { b'*' }, out),
+            }
+        }
+        // SCARD
+        _ => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::scard(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(n) => write_int(n, out),
+            }
+        }
+    }
+}
+
+#[total]
+fn run_zset(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Frame<'_>, op: u8, now: u64, three: bool, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires count { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires key_fit { length (get_or request.now.args 1 record { now = [] }).now ≤ 512 }
+    requires fingerprint {
+        tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now
+    }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let key = request.args[1];
+    bucket.adjust(now);
+    prove! { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now };
+    let mask = bucket.mask(tag, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if hit && bucket.kind(i) != TAG_ZSET {
+        out.extend_from_slice(WRONGTYPE);
+        return;
+    }
+    let existing = if hit { Some(bucket.rows()[i].value.as_slice()) } else { None };
+    match op {
+        // ZADD
+        0 => {
+            let Ok(s0) = collections::parse_score(request.args[2]) else {
+                out.extend_from_slice(INVALID_FLOAT);
+                return;
+            };
+            let res = if request.count == 4 {
+                let items: [(Score, &[u8]); 1] = [(s0, request.args[3])];
+                collections::zadd(existing, &items)
+            } else {
+                let Ok(s1) = collections::parse_score(request.args[4]) else {
+                    out.extend_from_slice(INVALID_FLOAT);
+                    return;
+                };
+                let items: [(Score, &[u8]); 2] = [(s0, request.args[3]), (s1, request.args[5])];
+                collections::zadd(existing, &items)
+            };
+            apply_mut_result(bucket, b, tag, evict, key, TAG_ZSET, i, hit, now, res, out);
+        }
+        // ZREM
+        1 => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            let items = tail_args(&request.args, request.count);
+            let n = request.count - 2;
+            let res = collections::zrem(existing, &items[..n]);
+            apply_rem_result(bucket, b, tag, evict, key, TAG_ZSET, i, hit, now, res, out);
+        }
+        // ZSCORE
+        2 => {
+            if !hit { write_null(three, out); return; }
+            match collections::zscore(existing, request.args[2]) {
+                Err(e) => write_err(e, false, out),
+                Ok(Some(sc)) => write_score_reply(sc, three, out),
+                Ok(None) => write_null(three, out),
+            }
+        }
+        // ZRANGE
+        3 => {
+            let Ok(start) = collections::parse_int(request.args[2]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            let Ok(stop) = collections::parse_int(request.args[3]) else {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            };
+            let withscores = request.count == 5;
+            if !hit { out.extend_from_slice(b"*0\r\n"); return; }
+            match collections::zrange(existing, start, stop, withscores) {
+                Err(e) => write_err(e, false, out),
+                Ok(entries) => write_zrange(entries.as_slice(), withscores, three, out),
+            }
+        }
+        // ZCARD
+        _ => {
+            if !hit { out.extend_from_slice(b":0\r\n"); return; }
+            match collections::zcard(existing) {
+                Err(e) => write_err(e, false, out),
+                Ok(n) => write_int(n, out),
+            }
+        }
+    }
+}
+
+#[total]
+fn decode_cmd(request: &Frame<'_>) -> Option<(u8, u8, Option<&'static [u8]>)>
+    requires count { 1 ≤ request.now.count }
+    ensures not_ctl {
+        result ≢ None →
+            (specs.name request.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.name request.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.name request.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.name request.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.name request.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.name request.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.name request.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.name request.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.name request.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+    ensures count_ok {
+        elim result [
+            Some triple ↦ elim triple.2 [
+                None ↦ (2 ≤ request.now.count) × (request.now.count ≤ 7)
+              | Some e ↦ 0 < length e.now
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    let name = request.args[0];
+    let c = request.count;
+    // Hash
+    if word(name, b"HSET") {
+        let err = if c < 4 || c > 6 || c % 2 != 0 { Some(b"-ERR wrong number of arguments for 'hset' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 0, err));
+    }
+    if word(name, b"HGET") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'hget' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 1, err));
+    }
+    if word(name, b"HDEL") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'hdel' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 2, err));
+    }
+    if word(name, b"HEXISTS") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'hexists' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 3, err));
+    }
+    if word(name, b"HLEN") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'hlen' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 4, err));
+    }
+    if word(name, b"HGETALL") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'hgetall' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 5, err));
+    }
+    if word(name, b"HMGET") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'hmget' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 6, err));
+    }
+    if word(name, b"HINCRBY") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'hincrby' command\r\n".as_slice()) } else { None };
+        return Some((TAG_HASH, 7, err));
+    }
+    // List
+    if word(name, b"LPUSH") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'lpush' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 0, err));
+    }
+    if word(name, b"RPUSH") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'rpush' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 1, err));
+    }
+    if word(name, b"LPOP") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'lpop' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 2, err));
+    }
+    if word(name, b"RPOP") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'rpop' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 3, err));
+    }
+    if word(name, b"LLEN") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'llen' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 4, err));
+    }
+    if word(name, b"LRANGE") {
+        let err = if c != 4 { Some(b"-ERR wrong number of arguments for 'lrange' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 5, err));
+    }
+    if word(name, b"LINDEX") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'lindex' command\r\n".as_slice()) } else { None };
+        return Some((TAG_LIST, 6, err));
+    }
+    // Set
+    if word(name, b"SADD") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'sadd' command\r\n".as_slice()) } else { None };
+        return Some((TAG_SET, 0, err));
+    }
+    if word(name, b"SREM") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'srem' command\r\n".as_slice()) } else { None };
+        return Some((TAG_SET, 1, err));
+    }
+    if word(name, b"SISMEMBER") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'sismember' command\r\n".as_slice()) } else { None };
+        return Some((TAG_SET, 2, err));
+    }
+    if word(name, b"SMEMBERS") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'smembers' command\r\n".as_slice()) } else { None };
+        return Some((TAG_SET, 3, err));
+    }
+    if word(name, b"SCARD") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'scard' command\r\n".as_slice()) } else { None };
+        return Some((TAG_SET, 4, err));
+    }
+    // ZSet
+    if word(name, b"ZADD") {
+        let err = if c < 4 {
+            Some(b"-ERR wrong number of arguments for 'zadd' command\r\n".as_slice())
+        } else if c > 6 || c % 2 != 0 {
+            Some(command::BAD)
+        } else { None };
+        return Some((TAG_ZSET, 0, err));
+    }
+    if word(name, b"ZREM") {
+        let err = if c < 3 || c > 7 { Some(b"-ERR wrong number of arguments for 'zrem' command\r\n".as_slice()) } else { None };
+        return Some((TAG_ZSET, 1, err));
+    }
+    if word(name, b"ZSCORE") {
+        let err = if c != 3 { Some(b"-ERR wrong number of arguments for 'zscore' command\r\n".as_slice()) } else { None };
+        return Some((TAG_ZSET, 2, err));
+    }
+    if word(name, b"ZRANGE") {
+        let err = if c < 4 {
+            Some(b"-ERR wrong number of arguments for 'zrange' command\r\n".as_slice())
+        } else if c > 5 || (c == 5 && !word(request.args[4], b"WITHSCORES")) {
+            Some(command::BAD)
+        } else { None };
+        return Some((TAG_ZSET, 3, err));
+    }
+    if word(name, b"ZCARD") {
+        let err = if c != 2 { Some(b"-ERR wrong number of arguments for 'zcard' command\r\n".as_slice()) } else { None };
+        return Some((TAG_ZSET, 4, err));
+    }
+    None
+}
+
+#[total]
+fn run_kind(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Frame<'_>, kind: u8, op: u8, now: u64, three: bool, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires count { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires key_fit { length (get_or request.now.args 1 record { now = [] }).now ≤ 512 }
+    requires fingerprint {
+        tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now
+    }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 (get_or request.now.args 1 record { now = [] }).now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    match kind {
+        TAG_HASH => run_hash(bucket, b, tag, evict, request, op, now, three, out),
+        TAG_LIST => run_list(bucket, b, tag, evict, request, op, now, three, out),
+        TAG_SET => run_set(bucket, b, tag, evict, request, op, now, three, out),
+        _ => run_zset(bucket, b, tag, evict, request, op, now, three, out),
+    }
+}
+
+#[total]
+pub fn dispatch(cache: &mut Cache, topology: &Topology, request: &Frame<'_>,
+    now: u64, three: bool, out: &mut Vec<u8>) -> bool
+    requires time { now ≤ 9223372036854775807 }
+    requires count { 1 ≤ request.now.count }
+    requires configured { specs.Configured topology.now }
+    requires keyed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    ensures keyed {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures not_ctl {
+        result ≡ true →
+            (specs.name request.now ≢ [ 112, 105, 110, 103 ])
+            × (specs.name request.now ≢ [ 101, 99, 104, 111 ])
+            × (specs.name request.now ≢ [ 113, 117, 105, 116 ])
+            × (specs.name request.now ≢ [ 115, 101, 108, 101, 99, 116 ])
+            × (specs.name request.now ≢ [ 99, 108, 117, 115, 116, 101, 114 ])
+            × (specs.name request.now ≢ [ 114, 101, 115, 101, 116 ])
+            × (specs.name request.now ≢ [ 104, 101, 108, 108, 111 ])
+            × (specs.name request.now ≢ [ 109, 117, 108, 116, 105 ])
+            × (specs.name request.now ≢ [ 119, 97, 116, 99, 104 ])
+    }
+    ensures output {
+        (result ≡ false → out.new ≡ out.old)
+        × (result ≡ true → (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply))
+    }
+{
+    let Some((kind, op, maybe_err)) = decode_cmd(request) else {
+        return false;
+    };
+    if let Some(err) = maybe_err {
+        out.extend_from_slice(err);
+        return true;
+    }
+    let key = request.args[1];
+    if key.len() > MAX_KEY {
+        out.extend_from_slice(command::SIZE);
+        return true;
+    }
+    if topology.redirect(key, out) {
+        return true;
+    }
+    let loc = cache.locate_any(key);
+    let evict = cache.evict;
+    run_kind(&mut cache.keyed[loc.0], loc.0, loc.1, evict, request, kind, op, now, three, out);
+    true
+}

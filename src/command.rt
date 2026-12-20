@@ -896,6 +896,10 @@ impl Store {
                     }
                     return;
                 }
+                if crate::coll_live::is_collection(request.args[0]) {
+                    out.extend_from_slice(crate::coll_live::NOT_VOLATILE);
+                    return;
+                }
                 session.control(request, &self.topology, &self.journal, now, stats, out);
                 return;
             }

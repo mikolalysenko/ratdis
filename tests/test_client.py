@@ -110,15 +110,19 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(c.command("COMMAND", "INFO", "get", "unknown", "SeT"),
                                  [rows[b"get"], None, rows[b"set"]])
                 flags = {
-                    **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime", b"getrange", b"substr", b"mget"], [b"RO", b"access"]),
+                    **dict.fromkeys([b"get", b"ttl", b"pttl", b"expiretime", b"pexpiretime", b"getrange", b"substr", b"mget",
+                                     b"hget", b"hexists", b"hlen", b"hgetall", b"hmget",
+                                     b"llen", b"lrange", b"lindex",
+                                     b"sismember", b"smembers", b"scard",
+                                     b"zscore", b"zrange", b"zcard"], [b"RO", b"access"]),
                     **dict.fromkeys([b"type", b"exists", b"touch", b"strlen"], [b"RO"]),
                     **dict.fromkeys([b"del", b"unlink"], [b"RM", b"delete"]),
                     **dict.fromkeys([b"set", b"setex", b"psetex", b"setnx", b"mset"], [b"OW", b"update"]),
                     b"msetnx": [b"OW", b"insert"],
                     **dict.fromkeys([b"getset", b"getex", b"append", b"incr", b"decr", b"incrby", b"decrby",
-                                     b"expire", b"pexpire", b"expireat", b"pexpireat", b"persist"], [b"RW", b"access", b"update"]),
-                    b"setrange": [b"RW", b"update"],
-                    b"getdel": [b"RW", b"access", b"delete"],
+                                     b"expire", b"pexpire", b"expireat", b"pexpireat", b"persist", b"hincrby"], [b"RW", b"access", b"update"]),
+                    **dict.fromkeys([b"setrange", b"hset", b"lpush", b"rpush", b"sadd", b"zadd"], [b"RW", b"update"]),
+                    **dict.fromkeys([b"getdel", b"hdel", b"lpop", b"rpop", b"srem", b"zrem"], [b"RW", b"access", b"delete"]),
                 }
                 arities = {
                     b"set": -3, b"setex": 4, b"psetex": 4, b"getrange": 4, b"substr": 4,
@@ -126,6 +130,10 @@ class Discovery(unittest.TestCase):
                     b"touch": -2, b"mget": -2, b"mset": -3, b"msetnx": -3,
                     b"setnx": 3, b"getset": 3, b"append": 3, b"incrby": 3, b"decrby": 3,
                     b"expire": 3, b"pexpire": 3, b"expireat": 3, b"pexpireat": 3,
+                    b"hset": -4, b"hget": 3, b"hdel": -3, b"hexists": 3, b"hmget": -3, b"hincrby": 4,
+                    b"lpush": -3, b"rpush": -3, b"lrange": 4, b"lindex": 3,
+                    b"sadd": -3, b"srem": -3, b"sismember": 3,
+                    b"zadd": -4, b"zrem": -3, b"zscore": 3, b"zrange": -4,
                 }
                 multi1 = {b"del", b"exists", b"unlink", b"touch", b"mget"}
                 multi2 = {b"mset", b"msetnx"}

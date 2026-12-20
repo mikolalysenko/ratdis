@@ -150,6 +150,7 @@ impl Bucket {
 // Volatile-mode bucket keyed by SipHash-2-4 (k0, k1) with a per-bucket clock cursor.
 pub struct KeyedBucket {
     pub tags: [u8; WAYS],
+    pub kinds: [u8; WAYS],
     pub until: u64,
     pub cells: Vec<Entry>,
     pub k0: u64,
@@ -180,7 +181,27 @@ impl KeyedBucket {
     pub fn new(k0: u64, k1: u64) -> Self
         ensures { (result.cells ≡ []) × (result.k0 ≡ k0) × (result.k1 ≡ k1) × (result.clock < 16) }
     {
-        Self { tags: [0; WAYS], until: u64::MAX, cells: Vec::new(), k0, k1, clock: 0 }
+        Self { tags: [0; WAYS], kinds: [0; WAYS], until: u64::MAX, cells: Vec::new(), k0, k1, clock: 0 }
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn kind(&self, i: usize) -> u8
+        requires { i < 16 }
+    {
+        self.kinds[i]
+    }
+
+    #[total]
+    #[inline(always)]
+    pub fn set_kind(&mut self, i: usize, kind: u8)
+        requires { i < 16 }
+        ensures meta {
+            (self.new.cells ≡ self.old.cells) × (self.new.k0 ≡ self.old.k0)
+            × (self.new.k1 ≡ self.old.k1) × (self.new.clock ≡ self.old.clock)
+        }
+    {
+        self.kinds[i] = kind;
     }
 
     #[total]
@@ -302,6 +323,7 @@ impl KeyedBucket {
             }
             e.deadline = deadline;
         }
+        self.kinds[i] = 0;
     }
 
     #[total]
@@ -358,6 +380,7 @@ impl KeyedBucket {
         }
     {
         self.tags[i] = 0;
+        self.kinds[i] = 0;
         self.cells[i] = Entry { key: Key::new(b""), value: Vec::new(), deadline: 0 };
     }
 }
