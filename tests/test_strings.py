@@ -182,15 +182,16 @@ class Strings(unittest.TestCase):
             self.assertEqual(c.command("EXPIREAT", k513, "10"), b"ERR item too large")
             self.assertEqual(c.command("PEXPIREAT", k513, "10"), b"ERR item too large")
             self.assertEqual(c.command("PERSIST", k513), b"ERR item too large")
-            # Full bucket check.
+            # Full bucket check (durable mode uses deterministic FNV-1a).
             keys = colliders(17)
-            self.assertEqual(c.pipeline([("SET", k, "1") for k in keys[:16]]), [b"OK"] * 16)
-            self.assertEqual(c.command("SETNX", keys[-1], "v"), b"OOM bucket full")
-            self.assertEqual(c.command("INCR", keys[-1]), b"OOM bucket full")
-            self.assertEqual(c.command("APPEND", keys[-1], "v"), b"OOM bucket full")
-            self.assertEqual(c.command("EXPIRE", keys[-1], "10"), 0)
-            self.assertEqual(c.command("INCR", keys[0]), 2)
-            self.assertEqual(c.command("EXPIRE", keys[0], "0"), 1)
+            with tempfile.TemporaryDirectory() as d, server("--dir", d, "--init") as (dport, _), Client(dport) as dc:
+                self.assertEqual(dc.pipeline([("SET", k, "1") for k in keys[:16]]), [b"OK"] * 16)
+                self.assertEqual(dc.command("SETNX", keys[-1], "v"), b"OOM bucket full")
+                self.assertEqual(dc.command("INCR", keys[-1]), b"OOM bucket full")
+                self.assertEqual(dc.command("APPEND", keys[-1], "v"), b"OOM bucket full")
+                self.assertEqual(dc.command("EXPIRE", keys[-1], "10"), 0)
+                self.assertEqual(dc.command("INCR", keys[0]), 2)
+                self.assertEqual(dc.command("EXPIRE", keys[0], "0"), 1)
 
     def test_durability_restart_and_wal_invariants(self):
         with tempfile.TemporaryDirectory() as d:

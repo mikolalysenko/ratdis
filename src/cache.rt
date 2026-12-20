@@ -79,11 +79,14 @@ pub struct Entry {
     pub deadline: u64,
 }
 
-use crate::filter::Bucket;
+use crate::filter::{Bucket, KeyedBucket};
 
 pub struct Cache {
     pub buckets: Vec<Bucket>,
     prefix: crate::prefix::Prefix,
+    pub seed: Option<(u64, u64)>,
+    pub evict: bool,
+    pub keyed: Vec<KeyedBucket>,
 }
 
 // The local table hashes every byte, including bytes outside cluster hash tags.
@@ -141,6 +144,7 @@ impl Cache {
     pub fn new() -> Self
         ensures unique { specs.Sound result.buckets }
         ensures count { length result.buckets ≡ 4096 }
+        ensures seed { result.seed ≡ None }
         ensures empty {
             (i : ℕ) (es : List specs.cache-Entry) →
             get_elem? result.buckets i ≡ Some es → length es ≡ 0
@@ -156,10 +160,26 @@ impl Cache {
     }
 
     #[total]
+    pub fn new_volatile(k0: u64, k1: u64, evict: bool) -> Self
+        ensures seed { result.seed ≡ Some (k0, k1) }
+        ensures evict { result.evict ≡ evict }
+        ensures sound { specs.KeyedSound k0 k1 result.keyed }
+    {
+        let mut keyed = Vec::with_capacity(BUCKETS);
+        let mut i = 0usize;
+        while i < BUCKETS {
+            keyed.push(KeyedBucket::new(k0, k1));
+            i += 1;
+        }
+        Self { buckets: Vec::new(), prefix: crate::prefix::Prefix::new(), seed: Some((k0, k1)), evict, keyed }
+    }
+
+    #[total]
     pub fn from_buckets(buckets: Vec<Bucket>) -> Self
         ensures { result.buckets ≡ buckets }
+        ensures seed { result.seed ≡ None }
     {
-        Self { buckets, prefix: crate::prefix::Prefix::new() }
+        Self { buckets, prefix: crate::prefix::Prefix::new(), seed: None, evict: false, keyed: Vec::new() }
     }
 
     #[inline(always)]
@@ -171,6 +191,20 @@ impl Cache {
         ensures unchanged { self.new ≡ self.old }
     {
         position(key, self.prefix.hash(key))
+    }
+
+    #[inline(always)]
+    #[total]
+    pub fn locate_any(&mut self, key: &[u8]) -> (usize, u8)
+        ensures { result.0 ≡ specs.bucket_with self.old.seed key.now }
+        ensures bound { result.0 < 4096 }
+        ensures fingerprint { result.1 ≡ specs.fingerprint_with self.old.seed key.now }
+        ensures unchanged { self.new ≡ self.old }
+    {
+        match self.seed {
+            Some((k0, k1)) => crate::siphash::locate(k0, k1, key),
+            None => position(key, self.prefix.hash(key)),
+        }
     }
 
     #[total]

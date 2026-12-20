@@ -243,23 +243,24 @@ class StringsExtended(unittest.TestCase):
             for op in ("MSET", "MSETNX"):
                 self.assertEqual(c.command(op, "a", "1", k513, "2"), b"ERR item too large", op)
                 self.assertEqual(c.command(op, "a", "1", "b", v4097), b"ERR item too large", op)
-            # Full bucket atomicity for MSET & MSETNX
+            # Full bucket atomicity for MSET & MSETNX (durable mode uses deterministic FNV-1a).
             keys = colliders(18)
-            self.assertEqual(c.pipeline([("SET", k, "old") for k in keys[:15]]), [b"OK"] * 15)
-            # 1 free slot left; MSET of 2 new keys must fail atomically!
-            self.assertEqual(c.command("MSET", keys[15], "bad1", keys[16], "bad2"), b"OOM bucket full")
-            self.assertEqual(c.command("MGET", keys[15], keys[16]), [None, None])
-            # Updating an existing key + adding 1 new key fits!
-            self.assertEqual(c.command("MSET", keys[0], "upd", keys[15], "new"), b"OK")
-            self.assertEqual(c.command("MGET", keys[0], keys[15]), [b"upd", b"new"])
-            # Now bucket is full; updating 2 existing keys still fits!
-            self.assertEqual(c.command("MSET", keys[0], "u1", keys[1], "u2"), b"OK")
-            # Existing + new must fail atomically without updating keys[0]!
-            self.assertEqual(c.command("MSET", keys[0], "nope", keys[16], "nope"), b"OOM bucket full")
-            self.assertEqual(c.command("GET", keys[0]), b"u1")
-            self.assertIsNone(c.command("GET", keys[16]))
-            # SETRANGE on full bucket
-            self.assertEqual(c.command("SETRANGE", keys[16], "0", "x"), b"OOM bucket full")
+            with tempfile.TemporaryDirectory() as d, server("--dir", d, "--init") as (dport, _), Client(dport) as dc:
+                self.assertEqual(dc.pipeline([("SET", k, "old") for k in keys[:15]]), [b"OK"] * 15)
+                # 1 free slot left; MSET of 2 new keys must fail atomically!
+                self.assertEqual(dc.command("MSET", keys[15], "bad1", keys[16], "bad2"), b"OOM bucket full")
+                self.assertEqual(dc.command("MGET", keys[15], keys[16]), [None, None])
+                # Updating an existing key + adding 1 new key fits!
+                self.assertEqual(dc.command("MSET", keys[0], "upd", keys[15], "new"), b"OK")
+                self.assertEqual(dc.command("MGET", keys[0], keys[15]), [b"upd", b"new"])
+                # Now bucket is full; updating 2 existing keys still fits!
+                self.assertEqual(dc.command("MSET", keys[0], "u1", keys[1], "u2"), b"OK")
+                # Existing + new must fail atomically without updating keys[0]!
+                self.assertEqual(dc.command("MSET", keys[0], "nope", keys[16], "nope"), b"OOM bucket full")
+                self.assertEqual(dc.command("GET", keys[0]), b"u1")
+                self.assertIsNone(dc.command("GET", keys[16]))
+                # SETRANGE on full bucket
+                self.assertEqual(dc.command("SETRANGE", keys[16], "0", "x"), b"OOM bucket full")
             # 8-element array exceeds ARGS=7 frame limit -> protocol error
             with Client(port) as peer:
                 peer.sock.sendall(frame("MGET", "a", "b", "c", "d", "e", "f", "g"))

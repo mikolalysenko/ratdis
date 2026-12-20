@@ -38,12 +38,17 @@ from Rattle.ratdis.crate.given use
     kv-read_exists-given, kv-read_mget-given, kv-erase_multi-given, kv-write_multi-given, journal-crc-given, journal-intact-given, journal-window-given, journal-replay-io-given, journal-replay-given, policy-probe-given, policy-valid_bucket-given, resp-decimal-given, resp-format_int-given, resp-number-given, resp-parse-given
 from Rattle.ratdis.crate.given use journal-impl-Journal-snapshot-given, journal-impl-Journal-snapshot-io-given, journal-impl-Journal-pack-given, journal-vacuum-given, journal-trim-given, storage-component-given, storage-segment-given, frontier-copy-given, frontier-copy-io-given, cache-placed-given, discovery-commands-given, discovery-lookup-given, client-printable-given, mux-unpack-given, net-merge-given, net-queue-given, net-gather-given, net-gather-io-given, net-serve-given, net-consume-given, cache-impl-Cache-valid-given
 from Rattle.std.contracts use string-String-read-Hidden
-from Rattle.ratdis.specs.Key use cache-Entry
+from Rattle.ratdis.specs.Key use cache-Entry, filter-KeyedBucket
 from native.Bits use test_bit
 from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
-from Rattle.ratdis.crate.given use filter-refresh-given
-from Rattle.ratdis.specs.Filter use Tracked
+from Rattle.ratdis.crate.given use filter-refresh-given, filter-refresh_keyed-given,
+    filter-impl-KeyedBucket-evict_slot_avoiding-given, cache-impl-Cache-new_volatile-given,
+    volatile-live_count-given, volatile-read_exists-given, volatile-read_mget-given,
+    volatile-erase_multi-given, volatile-write_multi-given,
+    net-consume_volatile-given, net-serve_volatile-given
+from Rattle.ratdis.specs.Filter use Tracked, TrackedFor
+from Rattle.ratdis.specs.Store use KeyedRow, KeyedSound, PlacedFor
 from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init, BytesEqPrefix, Tag, covers, LogSuffix, Clean, expired_count, del_multi_cost, mset_cost, replicate
 from Prim.Native.Nat use ◌^◌, ◌/◌, ◌%◌, min
 from std.List use ◌++◌
@@ -1112,4 +1117,128 @@ abbrev pub collections-zrange {𝓁} : collections-zrange-given {𝓁, _}
 collections-zrange = record {
   loop-i = λ now. (now.i ≤ now.hi) × (now.hi ≤ length now.entries);
   loop-i-measure = λ now. now.hi - now.i;
+}
+
+abbrev pub filter-refresh_keyed {𝓁} : filter-refresh_keyed-given {𝓁, _}
+filter-refresh_keyed = record {
+  loop-i = λ cur. (cur.i ≤ length cur.cells.now) × (length cur.cells.now ≤ 16)
+    × ((cur.now < cur.next) ⊎ (cur.now ≡ 18446744073709551615))
+    × ((j : ℕ) (e : cache-Entry) → get_elem? cur.cells.now j ≡ Some e →
+        TrackedFor (Some (cur.k0, cur.k1)) (get_elem? cur.tags.old j) e (cond (ltb j cur.i) cur.next 0));
+  loop-i-measure = λ cur. length cur.cells - cur.i;
+}
+
+abbrev pub filter-impl-KeyedBucket-evict_slot_avoiding {𝓁} : filter-impl-KeyedBucket-evict_slot_avoiding-given {𝓁, _}
+filter-impl-KeyedBucket-evict_slot_avoiding = record {
+  loop-steps = λ cur. (cur.steps ≤ 3) × (cur.v < 16);
+  loop-steps-measure = λ cur. 3 - cur.steps;
+}
+
+abbrev pub cache-impl-Cache-new_volatile {𝓁} : cache-impl-Cache-new_volatile-given {𝓁, _}
+cache-impl-Cache-new_volatile = record {
+  loop-i = λ now.
+    (now.i ≤ 4096) × (length now.keyed ≡ now.i)
+    × ((j : ℕ) (kb : filter-KeyedBucket) → get_elem? now.keyed j ≡ Some kb → KeyedRow now.k0 now.k1 j kb);
+  loop-i-measure = λ now. 4096 - now.i;
+}
+
+abbrev pub volatile-live_count {𝓁} : volatile-live_count-given {𝓁, _}
+volatile-live_count = record {
+  loop-b = λ cur. (cur.b ≤ 4096) × (cur.count ≤ cur.b * 16);
+  loop-b-measure = λ cur. 4096 - cur.b;
+  loop-j = λ cur. (cur.b < 4096) × (cur.j ≤ length cur.rows.now) × (length cur.rows.now ≤ 16)
+    × (cur.count ≤ cur.b * 16 + cur.j);
+  loop-j-measure = λ cur. length cur.rows - cur.j;
+}
+
+abbrev pub volatile-read_exists {𝓁} : volatile-read_exists-given {𝓁, _}
+volatile-read_exists = record {
+  loop-k = λ cur.
+    (1 ≤ cur.k) × (cur.k ≤ cur.request.now.count)
+    × (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed)
+    × (cur.hits ≤ cur.k - 1);
+  loop-k-measure = λ cur. cur.request.count - cur.k;
+}
+
+abbrev pub volatile-read_mget {𝓁} : volatile-read_mget-given {𝓁, _}
+volatile-read_mget = record {
+  loop-m = λ cur.
+    (1 ≤ cur.m) × (cur.m ≤ cur.request.now.count)
+    × (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-m-measure = λ cur. cur.request.count - cur.m;
+}
+
+abbrev pub volatile-erase_multi {𝓁} : volatile-erase_multi-given {𝓁, _}
+volatile-erase_multi = record {
+  loop-m = λ cur.
+    (1 ≤ cur.m) × (cur.m ≤ cur.request.now.count)
+    × (cur.deleted ≤ cur.m - 1)
+    × (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed);
+  loop-m-measure = λ cur. cur.request.count - cur.m;
+}
+
+abbrev pub volatile-write_multi {𝓁} : volatile-write_multi-given {𝓁, _}
+volatile-write_multi = record {
+  loop-p = λ cur.
+    (cur.p ≤ 3) × (1 + 2 * cur.p ≤ cur.request.now.count + 1)
+    × (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed)
+    × ((j : ℕ) → j < 3 → get_or cur.buckets j 0 < 4096);
+  loop-p-measure = λ cur. 3 - cur.p;
+  loop-s = λ cur.
+    (cur.s ≤ cur.p) × (cur.p ≤ 3)
+    × (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed);
+  loop-s-measure = λ cur. cur.p - cur.s;
+}
+
+abbrev pub net-consume_volatile {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → net-consume_volatile-given {𝓁, _} generics
+net-consume_volatile generics = record {
+  loop-pos = λ cur.
+    (cur.cache.old.seed ≡ cur.args.cache.old.seed)
+    × (cur.cache.old.evict ≡ cur.args.cache.old.evict)
+    × ((k0 k1 : ℕ) → cur.args.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 cur.args.cache.old.keyed → KeyedSound k0 k1 cur.cache.old.keyed)
+    × (cur.pos ≤ length cur.bytes.now);
+  loop-pos-measure = λ cur. length cur.bytes - cur.pos;
+}
+
+abbrev pub net-serve_volatile {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    (generics : _) → net-serve_volatile-given {𝓁, _} generics
+net-serve_volatile generics = record {
+  loop-n = λ now.
+    (now.none.old ≡ None)
+    × ((k0 k1 : ℕ) × (now.cache.old.seed ≡ Some (k0, k1)) × KeyedSound k0 k1 now.cache.old.keyed)
+    × Configured now.topology.now × Inventory now.peers now.free;
+  loop-j = λ now.
+    (now.none.old ≡ None)
+    × ((k0 k1 : ℕ) × (now.cache.old.seed ≡ Some (k0, k1)) × KeyedSound k0 k1 now.cache.old.keyed)
+    × Configured now.topology.now × Inventory now.peers now.free;
+  loop-j-2 = λ now.
+    (now.none.old ≡ None)
+    × ((k0 k1 : ℕ) × (now.cache.old.seed ≡ Some (k0, k1)) × KeyedSound k0 k1 now.cache.old.keyed)
+    × Configured now.topology.now × Inventory now.peers now.free;
+  loop-j-3 = λ now.
+    (now.none.old ≡ None)
+    × ((k0 k1 : ℕ) × (now.cache.old.seed ≡ Some (k0, k1)) × KeyedSound k0 k1 now.cache.old.keyed)
+    × Configured now.topology.now × Inventory now.peers now.free;
+  loop-j-4 = λ now.
+    (now.none.old ≡ None)
+    × ((k0 k1 : ℕ) × (now.cache.old.seed ≡ Some (k0, k1)) × KeyedSound k0 k1 now.cache.old.keyed)
+    × Configured now.topology.now × Inventory now.peers now.free;
 }

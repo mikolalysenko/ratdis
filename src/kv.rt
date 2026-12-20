@@ -75,7 +75,7 @@ fn moment(entries: &[Entry], i: usize, hit: bool, key: &[u8], deadline: u64, now
 
 #[inline]
 #[total]
-fn keep_deadline(d: u64) -> u64
+pub(crate) fn keep_deadline(d: u64) -> u64
     ensures {
         result ≡ cond (leb d 9223372036854775807 || eqb d 18446744073709551615) d 18446744073709551615
     }
@@ -85,7 +85,7 @@ fn keep_deadline(d: u64) -> u64
 
 #[inline]
 #[total]
-fn blocked(flags: crate::setopt::Flags, hit: bool) -> bool
+pub(crate) fn blocked(flags: crate::setopt::Flags, hit: bool) -> bool
     ensures { result ≡ specs.blocked flags hit }
 {
     (flags.nx && hit) || (flags.xx && !hit)
@@ -96,7 +96,7 @@ fn blocked(flags: crate::setopt::Flags, hit: bool) -> bool
 // durability, including the time floor on an observed expiry.
 #[inline]
 #[total]
-fn decide<'a>(request: &Action<'a>, entries: &[Entry], i: usize, hit: bool, now: u64) -> Action<'a>
+pub(crate) fn decide<'a>(request: &Action<'a>, entries: &[Entry], i: usize, hit: bool, now: u64) -> Action<'a>
     requires {
         specs.Choice entries.now request.now.key.now now i hit × specs.Suitable request.now now
         × (request.now.kind ≡ types.kv-Kind.Plain)
@@ -425,7 +425,7 @@ fn access_getex(entries: &mut Bucket, log: &mut Option<Journal>, b: usize, tag: 
 }
 
 #[total]
-fn build_setrange(old: &[u8], offset: usize, val: &[u8]) -> Vec<u8>
+pub(crate) fn build_setrange(old: &[u8], offset: usize, val: &[u8]) -> Vec<u8>
     requires { (length old.now ≤ 4096) × (offset + length val.now ≤ 4096) }
     ensures exact { result ≡ specs.setrange_bytes old.now offset val.now }
     ensures size { length result ≤ 4096 }
@@ -449,7 +449,7 @@ fn build_setrange(old: &[u8], offset: usize, val: &[u8]) -> Vec<u8>
 }
 
 #[total]
-fn zeros_plus(offset: usize, val: &[u8]) -> Vec<u8>
+pub(crate) fn zeros_plus(offset: usize, val: &[u8]) -> Vec<u8>
     requires { offset + length val.now ≤ 4096 }
     ensures exact { result ≡ specs.replicate offset 0 ++ val.now }
     ensures size { length result ≤ 4096 }
@@ -722,7 +722,7 @@ fn reserve_clock(log: &mut Option<Journal>, when: u64, now: u64, extra: usize,
 }
 
 #[total]
-fn vacant_slots(entries: &[Entry], now: u64) -> usize
+pub(crate) fn vacant_slots(entries: &[Entry], now: u64) -> usize
     requires { length entries.now ≤ 16 }
     ensures exact { result ≡ specs.vacant entries.now now }
 {
@@ -751,7 +751,7 @@ fn has_stale(entries: &[Entry], now: u64, floor: u64) -> bool
 }
 
 #[total]
-fn key_dup_before(args: &[&[u8]; 7], k: usize) -> bool
+pub(crate) fn key_dup_before(args: &[&[u8]; 7], k: usize) -> bool
     requires { (1 ≤ k) × (k < 7) }
 {
     if k > 1 && policy::same(args[1], args[k]) { return true; }
@@ -763,7 +763,7 @@ fn key_dup_before(args: &[&[u8]; 7], k: usize) -> bool
 }
 
 #[total]
-fn key_dup_after(args: &[&[u8]; 7], k: usize, count: usize) -> bool
+pub(crate) fn key_dup_after(args: &[&[u8]; 7], k: usize, count: usize) -> bool
     requires { (count ≤ 7) × (1 ≤ k) × (k < count) }
     ensures sound {
         result ≡ false → (j : ℕ) → k < j → j < count → (j - k) % 2 ≡ 0 →

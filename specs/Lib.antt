@@ -70,7 +70,7 @@ pub mod GroupKeys
 pub mod View
 pub from View use number_reply, of_signed, signed_reply, valid_int, add_int, parse_signed, SignedValue, is_positive, range_bounds, expiry_value, missing, found, ttl_positive
 pub mod Store
-pub from Store use blocked, effective, SameTarget, charge, Served, Empty, Sound, Placed, Resident, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, moment_at, keep_deadline, action_cost, WellFormed, arith_result, integer_err, overflow_err, size_err, invalid_ttl_getex_err, setrange_bytes, same_key, ActionLog, Answer, changed, Choice, bulk
+pub from Store use blocked, effective, SameTarget, charge, Served, Empty, Sound, Placed, Resident, ResidentFor, PlacedFor, SoundFor, KeyedRow, KeyedSound, Cell, Saved, can_save, Suitable, full, allowed, writing, change, moment, moment_at, keep_deadline, action_cost, WellFormed, arith_result, integer_err, overflow_err, size_err, invalid_ttl_getex_err, setrange_bytes, same_key, ActionLog, Answer, changed, Choice, bulk
 pub mod BulkHeader
 pub from BulkHeader use BulkDigits
 pub mod Request
@@ -131,7 +131,7 @@ pub from Mask use First
 pub mod Key
 pub from Key use cache-Entry
 pub mod Filter
-pub from Filter use Indexed, Tracked, control_tag, fingerprint
+pub from Filter use Indexed, Tracked, IndexedFor, TrackedFor, control_tag, fingerprint, fingerprint_with
 pub mod Hash
 pub mod SipHash
 pub from SipHash use add64, rotl64, sip_round, sip_init, absorb_word, absorb_blocks, word64, tail_word, sip_finalize, siphash24, sip_bucket, sip_fingerprint
@@ -144,7 +144,7 @@ pub from Collections use max_value, header_len, tag_hash, tag_list, tag_set, tag
     dec_blob, coll_range_bounds, coll_index_pos, parse_score_spec
 pub mod Checksum
 pub from Checksum use word as four_crc, word16, wide16, wide32, SplitWord
-pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, crc32c
+pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, hash_with, bucket_with, bits32, crc_state, crc32c
 
 pub from Rattle.core.specs.Numbers.Decimal use of_natural
 pub from Rattle.std.specs.System.Io use Own

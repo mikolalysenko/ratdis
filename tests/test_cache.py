@@ -203,16 +203,17 @@ class Cache(unittest.TestCase):
 
     def test_full_bucket_does_not_evict_or_alias(self):
         keys = colliders(17)
-        for k in keys[:16]:
-            self.assertEqual(self.c.command("SET", k, k), b"OK")
-        self.assertTrue(self.c.command("SET", keys[-1], "bad").startswith(b"OOM"))
-        self.assertEqual(self.c.pipeline([("GET", k) for k in keys]), keys[:16] + [None])
-        self.assertEqual(self.c.command("DEL", keys[0]), 1)
-        self.assertEqual(self.c.command("SET", keys[15], "overwrite"), b"OK")
-        self.assertEqual(self.c.command("SET", keys[16], "new"), b"OK")
-        self.assertEqual(self.c.command("GET", keys[15]), b"overwrite")
-        self.assertEqual(self.c.command("GET", keys[16]), b"new")
-        self.assertIsNone(self.c.command("GET", keys[0]))
+        with tempfile.TemporaryDirectory() as d, server("--dir", d, "--init") as (port, _), Client(port) as c:
+            for k in keys[:16]:
+                self.assertEqual(c.command("SET", k, k), b"OK")
+            self.assertTrue(c.command("SET", keys[-1], "bad").startswith(b"OOM"))
+            self.assertEqual(c.pipeline([("GET", k) for k in keys]), keys[:16] + [None])
+            self.assertEqual(c.command("DEL", keys[0]), 1)
+            self.assertEqual(c.command("SET", keys[15], "overwrite"), b"OK")
+            self.assertEqual(c.command("SET", keys[16], "new"), b"OK")
+            self.assertEqual(c.command("GET", keys[15]), b"overwrite")
+            self.assertEqual(c.command("GET", keys[16]), b"new")
+            self.assertIsNone(c.command("GET", keys[0]))
 
     def test_backpressure_and_order(self):
         value = bytes(range(256)) * 16

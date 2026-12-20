@@ -1,5 +1,5 @@
 -- The cache, journal and proofs share this logical byte-string entry.
-from Rattle.ratdis.types use cache-Entry as Entry, cluster-Topology as Topology
+from Rattle.ratdis.types use cache-Entry as Entry, cluster-Topology as Topology, filter-KeyedBucket as KeyedBucket
 from Prim.Native.Nat use ℕ
 from std.List use List
 
@@ -9,3 +9,6 @@ cache-Entry = Entry (List ℕ)
 -- The same inline byte string stores the canonical MOVED endpoints.
 abbrev pub cluster-Topology : Type 0
 cluster-Topology = Topology (List ℕ)
+
+abbrev pub filter-KeyedBucket : Type 0
+filter-KeyedBucket = KeyedBucket (List ℕ)

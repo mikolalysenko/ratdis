@@ -1,0 +1,670 @@
+// Volatile-mode command execution backed by SipHash-2-4 keyed buckets and
+// opt-in per-bucket clock eviction. Durable/replicated/voter modes never call
+// this module and keep their exact FNV-1a and single-record WAL semantics.
+#![dialect(Rattle)]
+use crate::cache::{Cache, MAX_VALUE, WAYS};
+use crate::client::Session;
+use crate::cluster::Topology;
+use crate::command::{self, MultiKind, Plan, word};
+use crate::discovery::Stats;
+use crate::filter::KeyedBucket;
+use crate::kv::{self, Action, Kind};
+use crate::policy;
+use crate::resp::Frame;
+use crate::view;
+ghost { from native.List use get_elem?, get_or };
+
+#[total]
+fn access_retime(bucket: &mut KeyedBucket, b: usize, tag: u8,
+    request: &Action<'_>, i: usize, hit: bool, now: u64, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 request.now.key.now }
+    requires selection { specs.Choice bucket.old.cells request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now
+        × (request.now.kind ≡ types.kv-Kind.Retime)
+        × (0 < request.now.deadline)
+        × (request.now.delete ≡ false)
+    }
+    ensures meta {
+        (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1)
+        × (bucket.new.clock ≡ bucket.old.clock)
+    }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 request.now.key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    if !hit {
+        out.extend_from_slice(b":0\r\n");
+        return;
+    }
+    if bucket.rows()[i].value.len() > MAX_VALUE {
+        out.extend_from_slice(command::SIZE);
+        return;
+    }
+    if request.deadline == u64::MAX && bucket.rows()[i].deadline == u64::MAX {
+        out.extend_from_slice(b":0\r\n");
+        return;
+    }
+    out.extend_from_slice(b":1\r\n");
+    bucket.retime(i, request.deadline, tag);
+}
+
+#[total]
+fn access_arith(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Action<'_>, neg: bool, mag: u64, i: usize, hit: bool, now: u64, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 request.now.key.now }
+    requires selection { specs.Choice bucket.old.cells request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now
+        × (request.now.kind ≡ types.kv-Kind.Arith neg mag)
+        × specs.valid_int neg mag
+        × (request.now.delete ≡ false)
+    }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 request.now.key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let base = if hit {
+        match command::parse_int(bucket.rows()[i].value.as_slice()) {
+            Some(pair) => pair,
+            None => {
+                out.extend_from_slice(command::INTEGER);
+                return;
+            }
+        }
+    } else {
+        (false, 0)
+    };
+    let Some((rn, rm)) = command::add_int(base.0, base.1, neg, mag) else {
+        out.extend_from_slice(command::OVERFLOW);
+        return;
+    };
+    if i == WAYS && !evict {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return;
+    }
+    let deadline = if hit { kv::keep_deadline(bucket.rows()[i].deadline) } else { u64::MAX };
+    let mut buf = [0u8; 21];
+    let start = crate::resp::format_int(rn, rm, &mut buf);
+    let val = &buf[start..];
+    out.push(b':');
+    out.extend_from_slice(val);
+    out.extend_from_slice(b"\r\n");
+    if i == WAYS {
+        let v = bucket.evict_slot();
+        bucket.install(v, request.key, val, deadline, tag, false);
+    } else {
+        bucket.install(i, request.key, val, deadline, tag, hit);
+    }
+}
+
+#[total]
+fn access_append(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Action<'_>, i: usize, hit: bool, now: u64, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 request.now.key.now }
+    requires selection { specs.Choice bucket.old.cells request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now
+        × (request.now.kind ≡ types.kv-Kind.Append)
+        × (request.now.delete ≡ false)
+    }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 request.now.key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    if hit {
+        let old_len = bucket.rows()[i].value.len();
+        if old_len > MAX_VALUE || request.value.len() > MAX_VALUE - old_len {
+            out.extend_from_slice(command::SIZE);
+            return;
+        }
+        let deadline = kv::keep_deadline(bucket.rows()[i].deadline);
+        let mut merged = Vec::with_capacity(old_len + request.value.len());
+        merged.extend_from_slice(bucket.rows()[i].value.as_slice());
+        merged.extend_from_slice(request.value);
+        out.push(b':');
+        crate::resp::decimal(out, merged.len());
+        out.extend_from_slice(b"\r\n");
+        bucket.install(i, request.key, &merged, deadline, tag, true);
+        return;
+    }
+    if i == WAYS && !evict {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return;
+    }
+    out.push(b':');
+    crate::resp::decimal(out, request.value.len());
+    out.extend_from_slice(b"\r\n");
+    if i == WAYS {
+        let v = bucket.evict_slot();
+        bucket.install(v, request.key, request.value, u64::MAX, tag, false);
+    } else {
+        bucket.install(i, request.key, request.value, u64::MAX, tag, false);
+    }
+}
+
+#[total]
+fn access_getex(bucket: &mut KeyedBucket, b: usize, tag: u8,
+    request: &Action<'_>, err: bool, target: u64, i: usize, hit: bool, now: u64, three: bool,
+    out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 request.now.key.now }
+    requires selection { specs.Choice bucket.old.cells request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now × specs.WellFormed request.now
+        × (request.now.kind ≡ types.kv-Kind.GetEx err target)
+    }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 request.now.key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    if !hit {
+        view::absent(view::View::Value, three, out);
+        return;
+    }
+    if err {
+        if target == 0 { out.extend_from_slice(command::INTEGER); }
+        else { out.extend_from_slice(b"-ERR invalid expire time in 'getex' command\r\n"); }
+        return;
+    }
+    if target == 0 {
+        crate::resp::bulk(out, bucket.rows()[i].value.as_slice());
+        bucket.erase(i);
+        return;
+    }
+    if bucket.rows()[i].value.len() > MAX_VALUE {
+        out.extend_from_slice(command::SIZE);
+        return;
+    }
+    if target == u64::MAX && bucket.rows()[i].deadline == u64::MAX {
+        crate::resp::bulk(out, bucket.rows()[i].value.as_slice());
+        return;
+    }
+    crate::resp::bulk(out, bucket.rows()[i].value.as_slice());
+    bucket.retime(i, target, tag);
+}
+
+#[total]
+fn access_setrange(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Action<'_>, offset: u64, i: usize, hit: bool, now: u64, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 request.now.key.now }
+    requires selection { specs.Choice bucket.old.cells request.now.key.now now i hit }
+    requires request {
+        specs.Suitable request.now now × specs.WellFormed request.now
+        × (request.now.kind ≡ types.kv-Kind.SetRange offset)
+    }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 request.now.key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    if request.value.is_empty() {
+        if hit {
+            let old_len = bucket.rows()[i].value.len();
+            if old_len > MAX_VALUE {
+                out.extend_from_slice(command::SIZE);
+                return;
+            }
+            out.push(b':');
+            crate::resp::decimal(out, old_len);
+            out.extend_from_slice(b"\r\n");
+            return;
+        }
+        out.extend_from_slice(b":0\r\n");
+        return;
+    }
+    let off = offset as usize;
+    if hit {
+        let old_len = bucket.rows()[i].value.len();
+        if old_len > MAX_VALUE {
+            out.extend_from_slice(command::SIZE);
+            return;
+        }
+        let deadline = kv::keep_deadline(bucket.rows()[i].deadline);
+        let merged = kv::build_setrange(bucket.rows()[i].value.as_slice(), off, request.value);
+        out.push(b':');
+        crate::resp::decimal(out, merged.len());
+        out.extend_from_slice(b"\r\n");
+        bucket.install(i, request.key, &merged, deadline, tag, true);
+        return;
+    }
+    if i == WAYS && !evict {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return;
+    }
+    let merged = kv::zeros_plus(off, request.value);
+    out.push(b':');
+    crate::resp::decimal(out, merged.len());
+    out.extend_from_slice(b"\r\n");
+    if i == WAYS {
+        let v = bucket.evict_slot();
+        bucket.install(v, request.key, &merged, u64::MAX, tag, false);
+    } else {
+        bucket.install(i, request.key, &merged, u64::MAX, tag, false);
+    }
+}
+
+#[total]
+fn access(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    request: &Action<'_>, now: u64, three: bool, out: &mut Vec<u8>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 request.now.key.now }
+    requires request { specs.Suitable request.now now × specs.WellFormed request.now }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 request.now.key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    bucket.adjust(now);
+    let mask = bucket.mask(tag, now);
+    let (i, hit) = policy::probe(bucket.rows(), request.key, now, mask);
+    match request.kind {
+        Kind::Retime => { access_retime(bucket, b, tag, request, i, hit, now, out); return; }
+        Kind::Arith(neg, mag) => { access_arith(bucket, b, tag, evict, request, neg, mag, i, hit, now, out); return; }
+        Kind::Append => { access_append(bucket, b, tag, evict, request, i, hit, now, out); return; }
+        Kind::GetEx(err, target) => { access_getex(bucket, b, tag, request, err, target, i, hit, now, three, out); return; }
+        Kind::SetRange(offset) => { access_setrange(bucket, b, tag, evict, request, offset, i, hit, now, out); return; }
+        Kind::Plain => {}
+    }
+    let chosen;
+    let q = if request.flags.nx || request.flags.xx || request.flags.keep {
+        chosen = kv::decide(request, bucket.rows(), i, hit, now);
+        &chosen
+    } else { request };
+    let set = q.deadline != 0;
+    if set && i == WAYS && !evict {
+        out.extend_from_slice(b"-OOM bucket full\r\n");
+        return;
+    }
+    if set && !q.flags.get {
+        if let view::View::Count = q.view { out.extend_from_slice(b":1\r\n"); }
+        else { out.extend_from_slice(b"+OK\r\n"); }
+    } else if q.flags.past && !q.flags.get && !kv::blocked(q.flags, hit) {
+        out.extend_from_slice(b"+OK\r\n");
+    } else if !q.flags.get && kv::blocked(q.flags, hit) {
+        view::absent(q.view, three, out);
+    } else if hit {
+        let e = &bucket.rows()[i];
+        view::present(q.view, e.value.as_slice(), e.deadline, now, out);
+    } else {
+        view::absent(q.view, three, out);
+    }
+    if set {
+        if i == WAYS {
+            let v = bucket.evict_slot();
+            bucket.install(v, q.key, q.value, q.deadline, tag, false);
+        } else {
+            bucket.install(i, q.key, q.value, q.deadline, tag, hit);
+        }
+    } else if q.delete && hit {
+        bucket.erase(i);
+    }
+}
+
+#[total]
+fn live_count(cache: &Cache, now: u64) -> usize
+    requires shape { length cache.now.keyed ≡ 4096 }
+    ensures bound { result ≤ 65536 }
+{
+    let mut count = 0usize;
+    let mut b = 0usize;
+    while b < cache.keyed.len() {
+        let rows = cache.keyed[b].rows();
+        let mut j = 0usize;
+        while j < rows.len() {
+            if policy::live(rows[j].deadline, now) {
+                count += 1;
+            }
+            j += 1;
+        }
+        b += 1;
+    }
+    count
+}
+
+#[total]
+fn read_exists(cache: &mut Cache, request: &Frame<'_>, now: u64, out: &mut Vec<u8>)
+    requires seed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    requires count_ok { (3 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures preserved {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut hits = 0usize;
+    let mut k = 1usize;
+    while k < request.count {
+        let key = request.args[k];
+        let loc = cache.locate_any(key);
+        let bucket = &mut cache.keyed[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (_, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if hit { hits += 1; }
+        k += 1;
+    }
+    out.push(b':');
+    crate::resp::decimal(out, hits);
+    out.extend_from_slice(b"\r\n");
+}
+
+#[total]
+fn read_mget(cache: &mut Cache, request: &Frame<'_>, now: u64, three: bool, out: &mut Vec<u8>)
+    requires seed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    requires count_ok { (2 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures preserved {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    out.push(b'*');
+    crate::resp::decimal(out, request.count - 1);
+    out.extend_from_slice(b"\r\n");
+    let mut m = 1usize;
+    while m < request.count {
+        let key = request.args[m];
+        let loc = cache.locate_any(key);
+        let bucket = &mut cache.keyed[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if hit {
+            crate::resp::bulk(out, bucket.rows()[i].value.as_slice());
+        } else {
+            view::absent(view::View::Value, three, out);
+        }
+        m += 1;
+    }
+}
+
+#[total]
+fn erase_multi(cache: &mut Cache, request: &Frame<'_>, now: u64, out: &mut Vec<u8>)
+    requires seed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    requires count_ok { (3 ≤ request.now.count) × (request.now.count ≤ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    requires keys_ok {
+        (k : ℕ) → 1 ≤ k → k < request.now.count →
+            length (get_or request.now.args k record { now = [] }).now ≤ 512
+    }
+    ensures preserved {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut deleted = 0usize;
+    let mut m = 1usize;
+    while m < request.count {
+        let key = request.args[m];
+        if !kv::key_dup_before(&request.args, m) {
+            let loc = cache.locate_any(key);
+            let bucket = &mut cache.keyed[loc.0];
+            bucket.adjust(now);
+            let mask = bucket.mask(loc.1, now);
+            let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+            if hit {
+                bucket.erase(i);
+                deleted += 1;
+            }
+        }
+        m += 1;
+    }
+    out.push(b':');
+    crate::resp::decimal(out, deleted);
+    out.extend_from_slice(b"\r\n");
+}
+
+#[total]
+fn put_one(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
+    key: &[u8], val: &[u8], now: u64, skip1: Option<&[u8]>, skip2: Option<&[u8]>)
+    requires address { b < 4096 }
+    requires fingerprint { tag ≡ specs.sip_fingerprint bucket.old.k0 bucket.old.k1 key.now }
+    requires sizes { (length key.now ≤ 512) × (length val.now ≤ 4096) }
+    requires time { now ≤ 9223372036854775807 }
+    ensures meta { (bucket.new.k0 ≡ bucket.old.k0) × (bucket.new.k1 ≡ bucket.old.k1) }
+    ensures placement {
+        specs.sip_bucket bucket.old.k0 bucket.old.k1 key.now ≡ b →
+        specs.PlacedFor (Some (bucket.old.k0, bucket.old.k1)) bucket.old.cells b →
+        specs.PlacedFor (Some (bucket.new.k0, bucket.new.k1)) bucket.new.cells b
+    }
+    ensures preserves {
+        length bucket.old.cells ≤ 16 → specs.Unique bucket.old.cells 0 →
+        (length bucket.new.cells ≤ 16) × specs.Unique bucket.new.cells 0
+    }
+{
+    bucket.adjust(now);
+    let mask = bucket.mask(tag, now);
+    let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
+    if i == WAYS {
+        if evict && bucket.rows().len() == WAYS {
+            let v = bucket.evict_slot_avoiding(skip1, skip2);
+            bucket.install(v, key, val, u64::MAX, tag, false);
+        }
+        return;
+    }
+    bucket.install(i, key, val, u64::MAX, tag, hit);
+}
+
+#[total]
+fn write_multi(cache: &mut Cache, request: &Frame<'_>, now: u64, nx: bool, out: &mut Vec<u8>)
+    requires seed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    requires count_ok { (request.now.count ≡ 3) ⊎ (request.now.count ≡ 5) ⊎ (request.now.count ≡ 7) }
+    requires time { now ≤ 9223372036854775807 }
+    requires pairs_ok {
+        (k : ℕ) → 1 + 2 * k < request.now.count →
+            (length (get_or request.now.args (1 + 2 * k) record { now = [] }).now ≤ 512)
+            × (length (get_or request.now.args (2 + 2 * k) record { now = [] }).now ≤ 4096)
+    }
+    ensures preserved {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+{
+    let mut sum = 28usize.saturating_add(request.args[1].len()).saturating_add(request.args[2].len());
+    if request.count >= 5 {
+        sum = sum.saturating_add(28usize.saturating_add(request.args[3].len()).saturating_add(request.args[4].len()));
+    }
+    if request.count >= 7 {
+        sum = sum.saturating_add(28usize.saturating_add(request.args[5].len()).saturating_add(request.args[6].len()));
+    }
+    if sum > 12072 {
+        out.extend_from_slice(command::SIZE);
+        return;
+    }
+    let mut active = [false; 3];
+    let mut buckets = [0usize; 3];
+    let mut hits = [false; 3];
+    let mut p = 0usize;
+    while 1 + 2 * p < request.count {
+        let key = request.args[1 + 2 * p];
+        let loc = cache.locate_any(key);
+        let bucket = &mut cache.keyed[loc.0];
+        bucket.adjust(now);
+        let mask = bucket.mask(loc.1, now);
+        let (_, hit) = policy::probe(bucket.rows(), key, now, mask);
+        if nx && hit {
+            out.extend_from_slice(b":0\r\n");
+            return;
+        }
+        if !kv::key_dup_after(&request.args, 1 + 2 * p, request.count) {
+            active[p] = true;
+            buckets[p] = loc.0;
+            hits[p] = hit;
+        }
+        p += 1;
+    }
+    let evict = cache.evict;
+    if !evict {
+        if active[0] && !hits[0] {
+            let b = buckets[0];
+            let mut need_slots = 1usize;
+            if active[1] && !hits[1] && buckets[1] == b { need_slots += 1; }
+            if active[2] && !hits[2] && buckets[2] == b { need_slots += 1; }
+            if cache.keyed[b].rows().len() > WAYS || kv::vacant_slots(cache.keyed[b].rows(), now) < need_slots {
+                out.extend_from_slice(b"-OOM bucket full\r\n");
+                return;
+            }
+        }
+        if active[1] && !hits[1] {
+            let b = buckets[1];
+            let mut need_slots = 1usize;
+            if active[2] && !hits[2] && buckets[2] == b { need_slots += 1; }
+            if cache.keyed[b].rows().len() > WAYS || kv::vacant_slots(cache.keyed[b].rows(), now) < need_slots {
+                out.extend_from_slice(b"-OOM bucket full\r\n");
+                return;
+            }
+        }
+        if active[2] && !hits[2] {
+            let b = buckets[2];
+            if cache.keyed[b].rows().len() > WAYS || kv::vacant_slots(cache.keyed[b].rows(), now) < 1 {
+                out.extend_from_slice(b"-OOM bucket full\r\n");
+                return;
+            }
+        }
+    }
+    let mut s = 0usize;
+    while s < p {
+        if active[s] {
+            let key = request.args[1 + 2 * s];
+            let val = request.args[2 + 2 * s];
+            let mut skip1: Option<&[u8]> = None;
+            let mut skip2: Option<&[u8]> = None;
+            if s != 0 && active[0] {
+                skip1 = Some(request.args[1]);
+            }
+            if s != 1 && active[1] {
+                if skip1.is_none() { skip1 = Some(request.args[3]); }
+                else { skip2 = Some(request.args[3]); }
+            }
+            if s != 2 && active[2] {
+                if skip1.is_none() { skip1 = Some(request.args[5]); }
+                else { skip2 = Some(request.args[5]); }
+            }
+            let loc = cache.locate_any(key);
+            put_one(&mut cache.keyed[loc.0], loc.0, loc.1, evict, key, val, now, skip1, skip2);
+        }
+        s += 1;
+    }
+    if nx { out.extend_from_slice(b":1\r\n"); }
+    else { out.extend_from_slice(b"+OK\r\n"); }
+}
+
+#[total]
+pub fn execute(cache: &mut Cache, topology: &Topology, journal: &Option<crate::journal::Journal>,
+    request: &Frame<'_>, session: &mut Session, now: u64, stats: &Stats, out: &mut Vec<u8>)
+    requires open { session.old.close ≡ false }
+    requires time { now ≤ 9223372036854775807 }
+    requires count { 1 ≤ request.now.count }
+    requires configured { specs.Configured topology.now }
+    requires lengths { specs.Sizes request.now.args request.now.count request.now.used }
+    requires none { journal.now ≡ None }
+    requires keyed { (k0 k1 : ℕ) × (cache.old.seed ≡ Some (k0, k1)) × specs.KeyedSound k0 k1 cache.old.keyed }
+    ensures protocol { specs.Protocol request.now session.old session.new }
+    ensures keyed {
+        (cache.new.seed ≡ cache.old.seed) × (cache.new.evict ≡ cache.old.evict)
+        × ((k0 k1 : ℕ) → cache.old.seed ≡ Some (k0, k1) →
+            specs.KeyedSound k0 k1 cache.old.keyed → specs.KeyedSound k0 k1 cache.new.keyed)
+    }
+    ensures output {
+        (reply : List ℕ) × (out.new ≡ out.old ++ reply)
+        × specs.Control request.now topology.now reply
+    }
+{
+    let action = match command::plan(request, now) {
+        Plan::Reply(bytes) => { out.extend_from_slice(bytes); return; }
+        Plan::Control => {
+            if word(request.args[0], b"DBSIZE") {
+                if request.count != 1 {
+                    out.extend_from_slice(b"-ERR wrong number of arguments for 'dbsize' command\r\n");
+                } else {
+                    let n = live_count(cache, now);
+                    let mut reply = b":".to_vec();
+                    crate::resp::decimal(&mut reply, n);
+                    reply.extend_from_slice(b"\r\n");
+                    out.extend_from_slice(&reply);
+                }
+                return;
+            }
+            session.control(request, topology, journal, now, stats, out);
+            return;
+        }
+        Plan::Multi(mk) => {
+            let step = match mk {
+                MultiKind::Mset | MultiKind::MsetNx => 2,
+                _ => 1,
+            };
+            if topology.redirect_all(request, step, out) { return; }
+            match mk {
+                MultiKind::Mget => read_mget(cache, request, now, session.three, out),
+                MultiKind::Exists => read_exists(cache, request, now, out),
+                MultiKind::Del => erase_multi(cache, request, now, out),
+                MultiKind::Mset => write_multi(cache, request, now, false, out),
+                MultiKind::MsetNx => write_multi(cache, request, now, true, out),
+            }
+            return;
+        }
+        Plan::Data(q) => q,
+    };
+    if topology.redirect(action.key, out) { return; }
+    let loc = cache.locate_any(action.key);
+    let evict = cache.evict;
+    access(&mut cache.keyed[loc.0], loc.0, loc.1, evict, &action, now, session.three, out);
+}

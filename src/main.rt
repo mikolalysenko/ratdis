@@ -40,10 +40,11 @@ mod transport;
 mod vote;
 mod voter;
 mod view;
+mod volatile;
 
 pub const VERSION: &str = "0.1.0";
 const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N] [--max-clients N]
-              [--bind IP] [--advertise IP,IP,...]
+              [--bind IP] [--advertise IP,IP,...] [--evict]
               [--dir DIRECTORY [--init | --init-only | --check | --recover] [--compact-at-mib N]]
               [--quorum GROUP IP:PORT IP:PORT IP:PORT [--standby] [--auth-file PATH]]
        ratdis --voter GROUP MEMBER OWNER COUNT --dir DIRECTORY --port PORT
@@ -61,6 +62,7 @@ Listen on localhost (default port 6380). Default idle timeout is 300 seconds.
 A complete command or successful write renews it. Use --idle-seconds 0 to disable.
 Use --cluster BASE COUNT for 2 through 16384 owners on consecutive ports.
 Default 128 clients. Request 1 to 16384, with 16 file descriptors reserved.
+Use --evict in volatile mode (no --dir) for opt-in per-bucket clock eviction.
 Use a private directory (0700). Initialize once. --check validates without repair.
 After resolving a storage error, --recover rewrites the validated prefix offline.
 Compact after 512 MiB by default. Set either limit to zero to disable it.
@@ -134,6 +136,7 @@ struct Options {
     compact: usize,
     idle: u64,
     clients: usize,
+    evict: bool,
     topology: cluster::Topology,
 }
 
@@ -163,6 +166,7 @@ fn options() -> Option<Options>
     let mut compact = None;
     let mut idle = None;
     let mut clients = None;
+    let mut evict = false;
     while let Some(arg) = args.next() {
         if arg == "--port" && port.is_none() {
             port = Some(natural(args.next()?)?.parse::<u16>().ok()?);
@@ -186,6 +190,8 @@ fn options() -> Option<Options>
             idle = Some(natural(args.next()?)?.parse::<u32>().ok()? as u64 * 1000);
         } else if arg == "--standby" && !standby {
             standby = true;
+        } else if arg == "--evict" && !evict {
+            evict = true;
         } else if arg == "--quorum" && group.is_none() {
             let number = natural(args.next()?)?.parse::<u64>().ok()?;
             let a = replication::endpoint(args.next()?.as_str())?;
@@ -217,6 +223,9 @@ fn options() -> Option<Options>
         }
     }
     if (init || offline || compact.is_some()) && directory.is_none() { return None; }
+    if evict && (directory.is_some() || voter.is_some() || group.is_some() || init || offline || compact.is_some()) {
+        return None;
+    }
     if standby && group.is_none() { return None; }
     if auth_file.is_some() && group.is_none() && voter.is_none() { return None; }
     if group.is_some() && (directory.is_none() || offline || init || voter.is_some()) { return None; }
@@ -241,7 +250,7 @@ fn options() -> Option<Options>
     }
     let topology = cluster::Topology::new(port, base, count, hosts)?;
     Some(Options { port, bind, voter, group, auth_file, standby, directory, init, topology, offline, recover,
-        clients: clients.unwrap_or(128), compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000) })
+        clients: clients.unwrap_or(128), compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000), evict })
 }
 
 #[total]
@@ -312,6 +321,16 @@ fn collections_check(args: &[String]) -> io::Result<()> {
     writeln!(io::stdout(), "ratdis: collections OK")
 }
 
+#[never_panics]
+#[unconfined]
+fn random_seed() -> io::Result<(u64, u64)> {
+    let mut buf = [0u8; 16];
+    if std::os::linux::getrandom(&mut buf, 0) != 16 {
+        return Err(io::Error::new(io::ErrorKind::Other, "getrandom failed for hash seed"));
+    }
+    Ok((journal::read_u64(&buf, 0), journal::read_u64(&buf, 8)))
+}
+
 #[unconfined]
 fn run() -> io::Result<()> {
     let mut flags = std::env::args().skip(1);
@@ -362,7 +381,7 @@ fn run() -> io::Result<()> {
             if first == "--help" { return writeln!(io::stdout(), "{USAGE}"); }
         }
     }
-    let Some(Options { port, bind, voter, group, auth_file, standby, directory, init, topology, offline, recover, compact, idle, clients }) = options() else {
+    let Some(Options { port, bind, voter, group, auth_file, standby, directory, init, topology, offline, recover, compact, idle, clients, evict }) = options() else {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -374,9 +393,9 @@ fn run() -> io::Result<()> {
         let dir = directory.ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
         return voter::run(storage::Directory::lock(dir.as_str())?, id, offline, recover, (bind, port), key);
     }
-    let mut cache = cache::Cache::new();
-    let journal = match directory {
+    match directory {
         Some(dir) => {
+            let mut cache = cache::Cache::new();
             let state = storage::Directory::lock(dir.as_str())?;
             let log = if let Some(mut config) = group {
                 config.key = key;
@@ -394,13 +413,18 @@ fn run() -> io::Result<()> {
                 let bytes = log.bytes();
                 return writeln!(io::stdout(), "ratdis: journal OK ({bytes} bytes)");
             }
-            Some(log)
+            let clock = clock::Clock::start(log.floor)?;
+            let listener = TcpListener::bind((bind, port))?;
+            let mut store = command::Store { cache, journal: Some(log), topology };
+            net::serve(listener, &mut store, idle, clock, clients)
         }
-        None => None,
-    };
-    let floor = journal.as_ref().map_or(0, |log| log.floor);
-    let clock = clock::Clock::start(floor)?;
-    let listener = TcpListener::bind((bind, port))?;
-    let mut store = command::Store { cache, journal, topology };
-    net::serve(listener, &mut store, idle, clock, clients)
+        None => {
+            let (k0, k1) = random_seed()?;
+            let mut cache = cache::Cache::new_volatile(k0, k1, evict);
+            let clock = clock::Clock::start(0)?;
+            let listener = TcpListener::bind((bind, port))?;
+            let mut none: Option<journal::Journal> = None;
+            net::serve_volatile(listener, &mut cache, &topology, &mut none, idle, clock, clients)
+        }
+    }
 }

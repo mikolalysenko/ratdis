@@ -151,6 +151,19 @@ pub fn fingerprint(k0: u64, k1: u64, key: &[u8]) -> u8
     (((mixed >> 16) % 256) as u8).max(1)
 }
 
+#[inline(always)]
+#[total]
+pub fn locate(k0: u64, k1: u64, key: &[u8]) -> (usize, u8)
+    ensures { result.0 ≡ specs.sip_bucket k0 k1 key.now }
+    ensures bound { result.0 < 4096 }
+    ensures fingerprint { result.1 ≡ specs.sip_fingerprint k0 k1 key.now }
+    ensures nonzero { 0 < result.1 }
+{
+    let h = siphash24(k0, k1, key);
+    let mixed = h ^ (h >> 32);
+    ((mixed as usize) & 4095, (((mixed >> 16) % 256) as u8).max(1))
+}
+
 #[total]
 pub fn check_vectors() -> bool {
     let mut buf = [0u8; 64];

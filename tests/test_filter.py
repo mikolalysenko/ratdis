@@ -105,7 +105,8 @@ class LookupFilter(unittest.TestCase):
                    7717268, 8384922, 8386453]
         keys = [n.to_bytes(4, "little") for n in numbers]
         self.assertEqual({(bucket(k), tag(k)) for k in keys}, {(0, 1)})
-        with server() as (port, _), Client(port) as c:
+        with TemporaryDirectory() as directory, \
+                server("--dir", directory, "--init") as (port, _), Client(port) as c:
             self.assertEqual(c.pipeline([("SET", k, k) for k in keys[:16]]), [b"OK"] * 16)
             self.assertIsInstance(c.command("SET", keys[16], b"wrong"), Error)
             self.assertEqual(c.pipeline([("GET", k) for k in keys]), keys[:16] + [None])
