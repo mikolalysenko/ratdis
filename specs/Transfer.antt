@@ -4,8 +4,9 @@ from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.ratdis.types use replication-Identity, replication-Message
 from Rattle.ratdis.specs.Wire use Envelope, wire_fields
 from Rattle.std.specs.System.Io use Exchange
-from Rattle.std.specs.System.Linux use Appends, request, Gave
-from RattleIntegers.Integer use pos
+from Rattle.std.specs.System.Linux use request, Gave
+from Rattle.ratdis.specs.Retry use Retrying, Retried, max_eintr
+from RattleIntegers.Integer use pos, negsuc
 from RattleGenerated.Prelude use Option, Some, None
 from native.List use length, get_or, take_of_length-le
 from std.List use List, [], ◌∷◌
@@ -14,24 +15,25 @@ from std.Path use ◌≡◌
 from std.Logic use ◌⊎◌, ◌≢◌
 
 abbrev pub Pull : ℕ → ℕ → List Exchange → List Exchange → Type 0
-Pull fd size = Appends (request "recvfrom_no_address" [ fd, size, 256, 0 ] [])
+Pull fd size = Retrying (request "recvfrom_no_address" [ fd, size, 256, 0 ] [])
 
 abbrev pub Push : ℕ → List ℕ → List Exchange → List Exchange → Type 0
-Push fd bytes = Appends (request "sendto" [ fd, length bytes, 16384, 0, 0 ] [ bytes ])
+Push fd bytes = Retrying (request "sendto" [ fd, length bytes, 16384, 0, 0 ] [ bytes ])
 
 abbrev pub Pulled : ℕ → ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
 Pulled fd n bytes before after ok =
-    (r : Pull fd n before after)
+    (r : Retried (request "recvfrom_no_address" [ fd, n, 256, 0 ] []) before after)
     × (((ok ≡ true) × (r.call.result ≡ pos n) × (get_or r.call.received 0 [] ≡ bytes))
         ⊎ ((ok ≡ false) × (r.call.result ≢ pos n)))
 
 abbrev pub Pushed : ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
 Pushed fd bytes before after ok =
-    (s : Push fd bytes before after)
+    (s : Retried (request "sendto" [ fd, length bytes, 16384, 0, 0 ] [ bytes ]) before after)
     × (((ok ≡ true) × (s.call.result ≡ pos (length bytes)))
         ⊎ ((ok ≡ false) × (s.call.result ≢ pos (length bytes))))
 
-pub entire : (fd n : ℕ) (before after : List Exchange) (r : Pull fd n before after)
+pub entire : (fd n : ℕ) (before after : List Exchange)
+    (r : Retried (request "recvfrom_no_address" [ fd, n, 256, 0 ] []) before after)
     (old new : List ℕ) → length old ≡ n → Gave r.call [ (old, new) ] (pos n) →
     get_or r.call.received 0 [] ≡ new
 entire fd n before after r old new size gave =
@@ -42,7 +44,7 @@ entire fd n before after r old new size gave =
 
 abbrev pub Incoming : ℕ → replication-Identity → List Exchange → List Exchange → Option replication-Message → Type 0
 Incoming fd id before after answer =
-    (r : Pull fd 60 before after)
+    (r : Retried (request "recvfrom_no_address" [ fd, 60, 256, 0 ] []) before after)
     × let bytes = get_or r.call.received 0 [] in
         elim answer [
             Some m ↦ (r.call.result ≡ pos 60) × Envelope id bytes × (m ≡ wire_fields bytes)

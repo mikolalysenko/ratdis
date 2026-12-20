@@ -1,0 +1,303 @@
+-- Bounded retry of transient EINTR (-4) interrupts and short-transfer
+-- loops on raw Linux storage and replication syscalls. Real errors,
+-- zero-byte progress, out-of-range counts and exhausted EINTR retries
+-- fail closed without weakening call ordering or byte exactness.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, IsCall, request
+from RattleDenotation.Platform use SystemRequest
+from RattleIntegers.Integer use pos, negsuc, ℤ
+from native.List use length, take, drop, get_or, length-append, length-drop, length-take,
+    take-length, take-append_of_le, take-take, drop-take, take-add
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+
+-- Exact consecutive EINTR retry cap shared by runtime helpers and specs.
+abbrev pub max_eintr : ℕ
+max_eintr = 64
+
+abbrev pub FsyncReq : ℕ → SystemRequest
+FsyncReq fd = request "fsync" [ fd ] []
+
+abbrev pub FdatasyncReq : ℕ → SystemRequest
+FdatasyncReq fd = request "fdatasync" [ fd ] []
+
+abbrev pub FsetxattrReq : ℕ → List ℕ → List ℕ → ℕ → SystemRequest
+FsetxattrReq fd name val flags = request "fsetxattr" [ fd, 1, length val, flags ] [ name, val ]
+
+abbrev pub FgetxattrReq : ℕ → List ℕ → ℕ → SystemRequest
+FgetxattrReq fd name size = request "fgetxattr" [ fd, size ] [ name ]
+
+abbrev pub Renameat2Req : ℕ → List ℕ → List ℕ → ℕ → SystemRequest
+Renameat2Req dir x y flags = request "renameat2" [ dir, dir, flags ] [ x, y ]
+
+-- Zero or more EINTR (-4) responses to the exact same request.
+abbrev pub Eintr : SystemRequest → List Exchange → List Exchange → ℕ → Type 0
+Eintr _ before after zero = before ≡ after
+Eintr asked before after (suc k) =
+    (mid : List Exchange) × Eintr asked before mid k
+    × (c : Appends asked mid after) × (c.call.result ≡ negsuc 3)
+
+-- Up to max_eintr EINTR retries followed by the current/final exchange.
+pub record Retrying (asked : SystemRequest) (before after : List Exchange) : Type 0 where
+    pub count : ℕ
+    pub bound : count ≤ max_eintr
+    pub settled : List Exchange
+    pub retries : Eintr asked before settled count
+    pub call : Exchange
+    pub is_call : IsCall asked call
+    pub is_next : settled ++ [ call ] ≡ after
+
+-- Same as Retrying, plus proof that EINTR did not stop before max_eintr.
+pub record Retried (asked : SystemRequest) (before after : List Exchange) : Type 0 where
+    pub count : ℕ
+    pub bound : count ≤ max_eintr
+    pub settled : List Exchange
+    pub retries : Eintr asked before settled count
+    pub call : Exchange
+    pub is_call : IsCall asked call
+    pub is_next : settled ++ [ call ] ≡ after
+    pub terminal : count < max_eintr → call.result ≢ negsuc 3
+
+pub to_retrying : (asked : SystemRequest) (before after : List Exchange) →
+    Retried asked before after → Retrying asked before after
+to_retrying asked before after r = record {
+    count = r.count; bound = r.bound; settled = r.settled;
+    retries = r.retries; call = r.call; is_call = r.is_call; is_next = r.is_next
+}
+
+pub eintr_retains : (asked : SystemRequest) (before after : List Exchange) (k : ℕ) →
+    Eintr asked before after k →
+    (length before + k ≡ length after) × (take (length before) after ≡ before)
+eintr_retains asked before after zero eq = (grind only eq, grind only (eq, take-length before))
+eintr_retains asked before after (suc k) step =
+    let prev = eintr_retains asked before step.0 k step.1 in
+    let c = step.2 in
+    (grind only (prev.0, c.is_next, length-append step.0 [ c.call ]),
+        grind only (prev.0, prev.1, c.is_next, take-append_of_le (length before) step.0 [ c.call ] (omega only prev.0)))
+
+pub retrying_retains : (asked : SystemRequest) (before after : List Exchange) →
+    Retrying asked before after →
+    (length before + 1 ≤ length after)
+    × (length after ≤ length before + max_eintr + 1)
+    × (take (length before) after ≡ before)
+retrying_retains asked before after r =
+    let prev = eintr_retains asked before r.settled r.count r.retries in
+    (grind only (prev.0, r.is_next, length-append r.settled [ r.call ]),
+        grind only (prev.0, r.bound, r.is_next, length-append r.settled [ r.call ]),
+        grind only (prev.0, prev.1, r.is_next, take-append_of_le (length before) r.settled [ r.call ] (omega only prev.0)))
+
+pub retried_retains : (asked : SystemRequest) (before after : List Exchange) →
+    Retried asked before after →
+    (length before + 1 ≤ length after)
+    × (length after ≤ length before + max_eintr + 1)
+    × (take (length before) after ≡ before)
+retried_retains asked before after r =
+    retrying_retains asked before after (to_retrying asked before after r)
+
+-- Failure classification for bounded byte-transfer loops: zero progress,
+-- out-of-range positive count, or any negative errno.
+abbrev pub BadResult : ℕ → ℤ → Type 0
+BadResult rem z =
+    (z ≡ pos 0)
+    ⊎ ((k : ℕ) × (z ≡ pos k) × (rem < k))
+    ⊎ ((k : ℕ) × (z ≡ negsuc k))
+
+pub bad_not_full : (rem : ℕ) (z : ℤ) → 0 < rem → BadResult rem z → z ≢ pos rem
+bad_not_full rem z pos_rem bad eq =
+    elim bad [
+        inl zero_res ↦ absurd (grind only (pos_rem, zero_res, eq))
+      | inr rest ↦ elim rest [
+            inl big ↦ absurd (grind only (big.1, big.2, eq))
+          | inr neg ↦ absurd (grind only (neg.1, eq))
+        ]
+    ]
+
+-- Snoc-style trace of completed write_all progress chunks.
+abbrev pub WriteSteps : (fd : ℕ) → List ℕ → List Exchange → ℕ → List Exchange → ℕ → Type 0
+WriteSteps _ _ before sent after zero = (sent ≡ 0) × (before ≡ after)
+WriteSteps fd bytes before sent after (suc chunks) =
+    (prev k : ℕ) × (mid : List Exchange)
+    × WriteSteps fd bytes before prev mid chunks
+    × (0 < k) × (prev + k ≡ sent) × (sent ≤ length bytes)
+    × (r : Retried (request "write" [ fd, length (drop prev bytes) ] [ drop prev bytes ]) mid after)
+    × (r.call.result ≡ pos k)
+
+pub record WriteDone (fd : ℕ) (bytes : List ℕ) (before : List Exchange) (sent : ℕ) (after : List Exchange) : Type 0 where
+    pub chunks : ℕ
+    pub steps : WriteSteps fd bytes before sent after chunks
+    pub lower : length before + chunks ≤ length after
+    pub upper : length after ≤ length before + (max_eintr + 1) * chunks
+    pub count_le : chunks ≤ sent
+    pub prefix : take (length before) after ≡ before
+
+pub write_begin : (fd : ℕ) (bytes : List ℕ) (log : List Exchange) → WriteDone fd bytes log 0 log
+write_begin fd bytes log = record {
+    chunks = 0; steps = (refl, refl); lower = omega; upper = omega;
+    count_le = omega; prefix = take-length log
+}
+
+pub write_more : (fd : ℕ) (bytes : List ℕ) (before mid after : List Exchange) (prev k : ℕ) →
+    (old : WriteDone fd bytes before prev mid) →
+    0 < k → prev + k ≤ length bytes →
+    (r : Retried (request "write" [ fd, length (drop prev bytes) ] [ drop prev bytes ]) mid after) →
+    r.call.result ≡ pos k →
+    WriteDone fd bytes before (prev + k) after
+write_more fd bytes before mid after prev k old pos_k fits r ok =
+    let step = retried_retains _ mid after r in
+    let keep : take (length before) after ≡ before =
+        grind only (old.lower, old.prefix, step.2,
+            take-take (length before) (length mid) after) in
+    record {
+        chunks = suc old.chunks;
+        steps = (prev, k, mid, old.steps, pos_k, refl, fits, r, ok);
+        lower = omega only (old.lower, step.0);
+        upper = omega only (old.upper, step.1);
+        count_le = omega only (old.count_le, pos_k);
+        prefix = keep
+    }
+
+abbrev pub WritingAll : (fd : ℕ) → List ℕ → List Exchange → List Exchange → Type 0
+WritingAll fd bytes before log =
+    (sent : ℕ) × (mid : List Exchange) × (sent < length bytes)
+    × WriteDone fd bytes before sent mid
+    × Retrying (request "write" [ fd, length (drop sent bytes) ] [ drop sent bytes ]) mid log
+
+abbrev pub WriteRun : (fd : ℕ) → List ℕ → List Exchange → List Exchange → Bool → Type 0
+WriteRun fd bytes before after ok =
+    ((ok ≡ true) × WriteDone fd bytes before (length bytes) after)
+    ⊎ ((ok ≡ false) × (sent : ℕ) × (mid : List Exchange) × (sent < length bytes)
+        × WriteDone fd bytes before sent mid
+        × (r : Retried (request "write" [ fd, length (drop sent bytes) ] [ drop sent bytes ]) mid after)
+        × BadResult (length bytes - sent) r.call.result)
+
+write_steps_nonempty : (fd : ℕ) (bytes : List ℕ) (before after : List Exchange) (sent chunks : ℕ) →
+    0 < sent → WriteSteps fd bytes before sent after chunks → 0 < chunks
+write_steps_nonempty _ _ _ _ _ zero pos_s steps = absurd (omega only (pos_s, steps.0))
+write_steps_nonempty _ _ _ _ _ (suc _) _ _ = omega
+
+pub write_run_retains : (fd : ℕ) (bytes : List ℕ) (before after : List Exchange) (ok : Bool) →
+    WriteRun fd bytes before after ok →
+    (length before ≤ length after)
+    × (0 < length bytes → length before + 1 ≤ length after)
+    × (length after ≤ length before + (max_eintr + 1) * length bytes)
+    × (take (length before) after ≡ before)
+write_run_retains fd bytes before after ok run =
+    elim run [
+        inl good ↦
+            let d = good.1 in
+            (omega only d.lower,
+             λ pos_len. omega only (d.lower, write_steps_nonempty fd bytes before after (length bytes) d.chunks pos_len d.steps),
+             omega only (d.upper, d.count_le),
+             d.prefix)
+      | inr bad ↦
+            let d = bad.4 in
+            let r = bad.5 in
+            let step = retried_retains _ bad.2 after r in
+            let keep : take (length before) after ≡ before =
+                grind only (d.lower, d.prefix, step.2,
+                    take-take (length before) (length bad.2) after) in
+            (omega only (d.lower, step.0),
+             λ _. omega only (d.lower, step.0),
+             omega only (d.upper, d.count_le, bad.3, step.1),
+             keep)
+    ]
+
+-- Snoc-style trace of completed pread_all progress chunks.
+abbrev pub ReadSteps : (fd base at total : ℕ) → List Exchange → ℕ → List ℕ → List Exchange → ℕ → Type 0
+ReadSteps _ _ _ _ before got out after zero = (got ≡ 0) × (out ≡ []) × (before ≡ after)
+ReadSteps fd base at total before got out after (suc chunks) =
+    (prev k : ℕ) × (earlier : List ℕ) × (mid : List Exchange)
+    × ReadSteps fd base at total before prev earlier mid chunks
+    × (0 < k) × (prev + k ≡ got) × (got ≤ total)
+    × (r : Retried (request "pread64" [ fd, total - prev, base + at + prev ] []) mid after)
+    × (r.call.result ≡ pos k)
+    × (k ≤ length (get_or r.call.received 0 []))
+    × (out ≡ earlier ++ take k (get_or r.call.received 0 []))
+
+pub record ReadDone (fd base at total : ℕ) (before : List Exchange) (got : ℕ) (out : List ℕ) (after : List Exchange) : Type 0 where
+    pub chunks : ℕ
+    pub steps : ReadSteps fd base at total before got out after chunks
+    pub lower : length before + chunks ≤ length after
+    pub upper : length after ≤ length before + (max_eintr + 1) * chunks
+    pub count_le : chunks ≤ got
+    pub size : length out ≡ got
+    pub prefix : take (length before) after ≡ before
+
+pub read_begin : (fd base at total : ℕ) (log : List Exchange) → ReadDone fd base at total log 0 [] log
+read_begin fd base at total log = record {
+    chunks = 0; steps = (refl, refl, refl); lower = omega; upper = omega;
+    count_le = omega; size = refl; prefix = take-length log
+}
+
+pub read_more : (fd base at total : ℕ) (before mid after : List Exchange)
+    (prev k : ℕ) (earlier out : List ℕ) →
+    (old : ReadDone fd base at total before prev earlier mid) →
+    0 < k → prev + k ≤ total →
+    (r : Retried (request "pread64" [ fd, total - prev, base + at + prev ] []) mid after) →
+    r.call.result ≡ pos k →
+    k ≤ length (get_or r.call.received 0 []) →
+    out ≡ earlier ++ take k (get_or r.call.received 0 []) →
+    ReadDone fd base at total before (prev + k) out after
+read_more fd base at total before mid after prev k earlier out old pos_k fits r ok avail eq =
+    let step = retried_retains _ mid after r in
+    let keep : take (length before) after ≡ before =
+        grind only (old.lower, old.prefix, step.2,
+            take-take (length before) (length mid) after) in
+    record {
+        chunks = suc old.chunks;
+        steps = (prev, k, earlier, mid, old.steps, pos_k, refl, fits, r, ok, avail, eq);
+        lower = omega only (old.lower, step.0);
+        upper = omega only (old.upper, step.1);
+        count_le = omega only (old.count_le, pos_k);
+        size = grind only (old.size, eq, avail, length-append, length-take);
+        prefix = keep
+    }
+
+abbrev pub ReadingAll : (fd base at n : ℕ) → List Exchange → List Exchange → Type 0
+ReadingAll fd base at n before log =
+    (got : ℕ) × (prev : List ℕ) × (mid : List Exchange) × (got < n)
+    × ReadDone fd base at n before got prev mid
+    × Retrying (request "pread64" [ fd, n - got, base + at + got ] []) mid log
+
+abbrev pub ReadRun : (fd base at n : ℕ) → List ℕ → List Exchange → List Exchange → Bool → Type 0
+ReadRun fd base at n out before after ok =
+    ((ok ≡ true) × (length out ≡ n) × ReadDone fd base at n before n out after)
+    ⊎ ((ok ≡ false) × (got : ℕ) × (prev : List ℕ) × (mid : List Exchange) × (got < n)
+        × ReadDone fd base at n before got prev mid
+        × (r : Retried (request "pread64" [ fd, n - got, base + at + got ] []) mid after)
+        × BadResult (n - got) r.call.result)
+
+read_steps_nonempty : (fd base at total : ℕ) (before after : List Exchange) (got chunks : ℕ) (out : List ℕ) →
+    0 < got → ReadSteps fd base at total before got out after chunks → 0 < chunks
+read_steps_nonempty _ _ _ _ _ _ _ zero _ pos_g steps = absurd (omega only (pos_g, steps.0))
+read_steps_nonempty _ _ _ _ _ _ _ (suc _) _ _ _ = omega
+
+pub read_run_retains : (fd base at n : ℕ) (out : List ℕ) (before after : List Exchange) (ok : Bool) →
+    ReadRun fd base at n out before after ok →
+    (length before ≤ length after)
+    × (0 < n → length before + 1 ≤ length after)
+    × (length after ≤ length before + (max_eintr + 1) * n)
+    × (take (length before) after ≡ before)
+read_run_retains fd base at n out before after ok run =
+    elim run [
+        inl good ↦
+            let d = good.2 in
+            (omega only d.lower,
+             λ pos_len. omega only (d.lower, read_steps_nonempty fd base at n before after n d.chunks out pos_len d.steps),
+             omega only (d.upper, d.count_le),
+             d.prefix)
+      | inr bad ↦
+            let d = bad.5 in
+            let r = bad.6 in
+            let step = retried_retains _ bad.3 after r in
+            let keep : take (length before) after ≡ before =
+                grind only (d.lower, d.prefix, step.2,
+                    take-take (length before) (length bad.3) after) in
+            (omega only (d.lower, step.0),
+             λ _. omega only (d.lower, step.0),
+             omega only (d.upper, d.count_le, bad.4, step.1),
+             keep)
+    ]

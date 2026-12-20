@@ -6,7 +6,8 @@ from Rattle.ratdis.types use journal-Journal
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use request, Appends
 from Rattle.ratdis.specs.Copy use Put
-from RattleIntegers.Integer use pos
+from Rattle.ratdis.specs.Retry use Eintr, Retried, WriteSteps, WriteDone, WritingAll, WriteRun, max_eintr, eintr_retains, retried_retains
+from RattleIntegers.Integer use pos, negsuc
 from Rattle.ratdis.specs.Recovery use Mutation, width, encoded
 from Rattle.ratdis.specs.Codec use Legal, exact_width
 from Rattle.ratdis.specs.Store use SameTarget, Resident, Sound, stamp, Empty
@@ -16,7 +17,7 @@ from Rattle.ratdis.specs.Transition use Table, start, Run, apply, Enabled, singl
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_front, at_bound, take_next, at_back, at_drop
 from RattleGenerated.Prelude use Some
 from native.List use length, take, drop, set, get_elem?, get_or, get_elem?-eq-get_or, set-get_or, set-set,
-    length-set, length-take, length-append, take-length, drop_of_length-le, length-drop,
+    length-set, length-take, length-append, take-length, take-add, drop_of_length-le, length-drop,
     take_left, drop_left, drop-drop, length-eq-zero_iff, set-eq-take-append-cons-drop
 from native.Bool use ltb, eqb
 from std.Bool use cond, true, false, Bool
@@ -180,19 +181,25 @@ ready t b es now sound selected shape found =
     (omega only (shape, at_bound t b found), ok.0, λ i e at.
         (ok.2 i e at, omega only (selected b i e (es, found, at))))
 
-abbrev pub payload : Exchange → List ℕ
-payload call = get_or call.request.sent 0 []
+abbrev pub chunk_bytes : Exchange → List ℕ
+chunk_bytes call =
+    elim call.result [
+        pos k ↦ take k (get_or call.request.sent 0 [])
+      | negsuc _ ↦ []
+    ]
 
 abbrev pub Good : ℕ → List Exchange → Type 0
 Good _ [] = zero ≡ zero
 Good fd (x ∷ xs) =
-    let bytes = payload x in
-    (x.request ≡ request "write" [ fd, length bytes ] [ bytes ]) × (x.result ≡ pos (length bytes))
-    × (0 < length bytes) × (length bytes ≤ 139711) × Good fd xs
+    let bytes = get_or x.request.sent 0 [] in
+    (x.request ≡ request "write" [ fd, length bytes ] [ bytes ])
+    × (0 < length bytes) × (length bytes ≤ 139711)
+    × ((x.result ≡ negsuc 3) ⊎ ((k : ℕ) × (0 < k) × (k ≤ length bytes) × (x.result ≡ pos k)))
+    × Good fd xs
 
 abbrev pub emitted : List Exchange → List ℕ
 emitted [] = []
-emitted (x ∷ xs) = payload x ++ emitted xs
+emitted (x ∷ xs) = chunk_bytes x ++ emitted xs
 
 pub record Written (fd : ℕ) (before after : List Exchange) (bytes : List ℕ) : Type 0 where
     pub calls : List Exchange
@@ -206,7 +213,7 @@ add _ [] _ _ more = (more, refl)
 add fd (x ∷ xs) ys prefix suffix =
     let later = add fd xs ys prefix.4 suffix in
     ((prefix.0, prefix.1, prefix.2, prefix.3, later.0),
-        grind only (later.1, append_assoc (payload x) (emitted xs) (emitted ys)))
+        grind only (later.1, append_assoc (chunk_bytes x) (emitted xs) (emitted ys)))
 
 pub join : (fd : ℕ) (before mid after : List Exchange) (xs ys : List ℕ) →
     Written fd before mid xs → Written fd mid after ys → Written fd before after (xs ++ ys)
@@ -219,27 +226,76 @@ join fd before mid after xs ys a b =
         content = grind only (a.content, b.content, all.1)
     }
 
+pub eintr_good : (fd : ℕ) (rem : List ℕ) (before after : List Exchange) (retries : ℕ) →
+    0 < length rem → length rem ≤ 139711 →
+    Eintr (request "write" [ fd, length rem ] [ rem ]) before after retries →
+    (calls : List Exchange) × (before ++ calls ≡ after) × Good fd calls × (emitted calls ≡ [])
+eintr_good _ _ before after zero _ _ eq =
+    ([], grind only (eq, append-nil before), refl, refl)
+eintr_good fd rem before after (suc retries) lo hi step =
+    let prev = eintr_good fd rem before step.0 retries lo hi step.1 in
+    let c = step.2 in
+    let one : Good fd [ c.call ] = (grind only c.is_call.0, grind only (c.is_call.0, lo),
+        grind only (c.is_call.0, hi), inl step.3, refl) in
+    let joined = add fd prev.0 [ c.call ] prev.2 one in
+    (prev.0 ++ [ c.call ],
+        grind only (prev.1, c.is_next, append_assoc before prev.0 [ c.call ]),
+        joined.0,
+        grind only (joined.1, prev.3, step.3))
+
+pub write_steps_good : (fd : ℕ) (bytes : List ℕ) (before after : List Exchange) (chunks sent : ℕ) →
+    0 < length bytes → length bytes ≤ 139711 →
+    WriteSteps fd bytes before sent after chunks →
+    Written fd before after (take sent bytes)
+write_steps_good _ bytes before after zero sent _ _ steps =
+    record { calls = []; history = grind only (steps.1, append-nil before);
+        valid = refl; content = grind only steps.0 }
+write_steps_good fd bytes before after (suc chunks) sent lo hi steps =
+    let prev = steps.0 in
+    let k = steps.1 in
+    let mid = steps.2 in
+    let r = steps.7 in
+    let rem = drop prev bytes in
+    let rem_lo : 0 < length rem = omega only (steps.4, steps.5, steps.6, length-drop prev bytes) in
+    let rem_hi : length rem ≤ 139711 = omega only (hi, length-drop prev bytes) in
+    let prior = write_steps_good fd bytes before mid chunks prev lo hi steps.3 in
+    let retries = eintr_good fd rem mid r.settled r.count rem_lo rem_hi r.retries in
+    let one_good : Good fd [ r.call ] = (grind only r.is_call.0, grind only (r.is_call.0, rem_lo),
+        grind only (r.is_call.0, rem_hi),
+        inr (k, steps.4, grind only (steps.4, steps.5, steps.6, length-drop prev bytes, r.is_call.0), steps.8),
+        refl) in
+    let one_emitted : emitted [ r.call ] ≡ take k rem =
+        grind only (r.is_call.0, steps.8, append-nil (take k rem)) in
+    let tail_add = add fd retries.0 [ r.call ] retries.2 one_good in
+    let all_add = add fd prior.calls (retries.0 ++ [ r.call ]) prior.valid tail_add.0 in
+    record {
+        calls = prior.calls ++ (retries.0 ++ [ r.call ]);
+        history = grind only (prior.history, retries.1, r.is_next,
+            append_assoc before prior.calls (retries.0 ++ [ r.call ]),
+            append_assoc mid retries.0 [ r.call ]);
+        valid = all_add.0;
+        content = grind only (all_add.1, tail_add.1, prior.content, retries.3, one_emitted,
+            steps.5, take-add prev k bytes)
+    }
+
 pub wrote : (fd : ℕ) (bytes : List ℕ) (before after : List Exchange) →
     0 < length bytes → length bytes ≤ 139711 →
-    (p : Put fd bytes before after) → p.call.result ≡ pos (length bytes) → Written fd before after bytes
-wrote fd bytes before after lo hi p full =
-    let same : payload p.call ≡ bytes = grind only p.is_call.0 in
-    record {
-        calls = [ p.call ]; history = p.is_next;
-        valid = (grind only (same, p.is_call.0), grind only (same, full),
-            grind only (same, lo), grind only (same, hi), refl);
-        content = grind only (same, append-nil bytes)
-    }
+    Put fd bytes before after true → Written fd before after bytes
+wrote fd bytes before after lo hi p =
+    let done : WriteDone fd bytes before (length bytes) after =
+        elim p [ inl good ↦ good.1 | inr bad ↦ absurd (grind only bad.0) ] in
+    let w = write_steps_good fd bytes before after done.chunks (length bytes) lo hi done.steps in
+    grind only (w, take-length bytes)
 
 abbrev pub Writing : ℕ → List Exchange → Type 0
 Writing fd log =
     (before : List Exchange) × (bytes : List ℕ) × (0 < length bytes) × (length bytes ≤ 139711)
-    × Put fd bytes before log
+    × WritingAll fd bytes before log
 
 abbrev pub Failed : ℕ → List Exchange → List Exchange → Type 0
 Failed fd first log =
-    (before : List Exchange) × (bytes : List ℕ) × (length first ≤ length before)
-    × (p : Put fd bytes before log) × (p.call.result ≢ pos (length bytes))
+    (before : List Exchange) × (bytes : List ℕ) × (0 < length bytes) × (length bytes ≤ 139711)
+    × (length first ≤ length before) × Put fd bytes before log false
 
 abbrev pub Drained : ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
 Drained fd bytes before after ok =

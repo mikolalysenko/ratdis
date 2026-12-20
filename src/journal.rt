@@ -427,13 +427,14 @@ impl Journal {
         ensures failure { result ≡ false → self.new ≡ self.old }
         always io { specs.Own (specs.Writing fd) io.log }
         ensures io {
-            (length io.old ≤ length io.new) × (length io.new ≤ length io.old + 1)
+            (length io.old ≤ length io.new)
+            × (length io.new ≤ length io.old + (specs.max_eintr + 1) * length self.old.pending)
             × specs.Drained fd self.old.pending io.old io.new result
         }
     {
         let n = self.pending.len();
         if n == 0 { return true; }
-        if std::os::linux::write(fd, &self.pending) != n as isize { return false; }
+        if !crate::storage::write_all(fd, &self.pending) { return false; }
         self.synced += n;
         self.pending.clear();
         true
@@ -517,12 +518,12 @@ impl Journal {
         }
         always io { specs.Own (specs.Writing fd) io.log }
         ensures io {
-            (length io.new ≤ length io.old + 4098)
+            (length io.new ≤ length io.old + (specs.max_eintr + 1) * 303824940)
             × (result ≡ true → specs.ImageLog fd self.old.tag cache.now.buckets self.new io.old io.new)
             × (result ≡ false → specs.Failed fd io.old io.new)
         }
     {
-        if std::os::linux::write(fd, &self.tag) != HEADER as isize { return false; }
+        if !crate::storage::write_all(fd, &self.tag) { return false; }
         if !self.reset(now) { return false; }
         let mut b = 0;
         while b < cache.buckets.len() {
@@ -742,9 +743,7 @@ impl Journal {
         ensures io { specs.Mirrored fd batch.now io.old io.new result }
     {
         if batch.is_empty() { return true; }
-        let n = std::os::linux::write(fd, batch);
-        if n < 0 || n as usize != batch.len() { return false; }
-        true
+        crate::storage::write_all(fd, batch)
     }
 
     #[never_panics]
@@ -847,7 +846,7 @@ pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize
     requires { (base ≤ 60) × (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
     always io { specs.Own (specs.Asked fd base end) io.log }
     ensures io {
-        (16 + 60901 * (length io.new - length io.old) ≤ end + 60900)
+        (60901 * (length io.new - length io.old) ≤ 65 * 65536 * (end - 16 + 60900))
         × specs.Retains io.old io.new
         × elim result [
             Some f ↦ specs.LoadedFor fd base (length io.old) end count owner cache.old.buckets (specs.start cache.new.buckets f) io.new
@@ -860,8 +859,7 @@ pub(crate) fn replay(fd: u32, cache: &mut Cache, scratch: &mut [u8], base: usize
     let mut at = HEADER;
     while at < end {
         let n = (end - at).min(scratch.len());
-        let got = std::os::linux::pread64(fd, &mut scratch[..n], base + at);
-        if got != n as isize { return None; }
+        if !crate::storage::pread_all(fd, &mut scratch[..n], base + at) { return None; }
         let used = window(cache, &mut floor, &scratch[..n], at, count, owner)?;
         at += used;
     }

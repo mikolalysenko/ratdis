@@ -7,6 +7,7 @@ from Rattle.ratdis.specs.Filter use voter-Voter
 from Rattle.ratdis.specs.VoterStep use Voted, History, recorded
 from Rattle.ratdis.specs.Origin use Site, cell, occurred, last, append_bytes, decode, response, appended
 from Rattle.ratdis.specs.Transfer use Pull, Incoming
+from Rattle.ratdis.specs.Retry use to_retrying
 from Rattle.ratdis.specs.Wire use packet, wire_fields, Representable, inverse
 from Rattle.ratdis.specs.Solicit use address
 from Rattle.ratdis.specs.Election use position
@@ -141,7 +142,10 @@ received h i id p batch fd start sent before after (Some m) link sent_ok answer 
     let pull = answer.0 in
     let bytes = get_or pull.call.received 0 [] in
     let accepted : (m.op ≡ 6) × (m.point ≡ advanced p batch) = grind only good in
-    let origin = link fd refl sent_ok pull answer.1.0 (grind only (accepted.0, answer.1.2)) in
+    let origin = link fd refl sent_ok record {
+        count = pull.count; bound = pull.bound; settled = pull.settled;
+        retries = pull.retries; call = pull.call; is_call = pull.is_call; is_next = pull.is_next
+    } answer.1.0 (grind only (accepted.0, answer.1.2)) in
     from_receipt h i id p batch bytes origin
 
 pub match_ack : (h : Voter → History) (i : Voter) (id : replication-Identity)

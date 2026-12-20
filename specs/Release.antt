@@ -8,7 +8,8 @@ from Rattle.ratdis.specs.Consensus use two
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.std.specs.System.Linux use Appends, request
-from RattleIntegers.Integer use pos, ℤ
+from Rattle.ratdis.specs.Retry use Retrying, Retried, WritingAll, WriteRun, max_eintr
+from RattleIntegers.Integer use pos, negsuc, ℤ
 from Rattle.ratdis.specs.Auth use TurnOffering, TurnExchanged
 from Rattle.ratdis.types use delivery-Reply, replicate-Sockets, replicate-Acks, consensus-Position, auth-Channels
 from RattleGenerated.Prelude use Option
@@ -20,48 +21,54 @@ from std.Logic use ◌⊎◌
 from RattleGenerated.Prelude use ◌≡◌, ◌≢◌, Some
 
 abbrev pub Write : ℕ → List ℕ → List Exchange → List Exchange → Type 0
-Write fd batch = Appends (request "write" [ fd, length batch ] [ batch ])
+Write fd batch = WritingAll fd batch
 
 abbrev pub Sync : ℕ → List Exchange → List Exchange → Type 0
-Sync fd = Appends (request "fdatasync" [ fd ] [])
+Sync fd = Retrying (request "fdatasync" [ fd ] [])
 
 abbrev pub Attempt : ℕ → List ℕ → List Exchange → List Exchange → Type 0
 Attempt fd batch before after =
     Write fd batch before after ⊎
-    ((mid : List Exchange) × (w : Write fd batch before mid)
-        × (w.call.result ≡ pos (length batch)) × Sync fd mid after)
+    ((mid : List Exchange) × WriteRun fd batch before mid true × Sync fd mid after)
 
 abbrev pub Committed : ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
 Committed fd batch before after ok =
-    ((w : Write fd batch before after) × (w.call.result ≢ pos (length batch)) × (ok ≡ false)) ⊎
-    ((mid : List Exchange) × (w : Write fd batch before mid)
-        × (w.call.result ≡ pos (length batch)) × (s : Sync fd mid after)
+    (WriteRun fd batch before after false × (ok ≡ false)) ⊎
+    ((mid : List Exchange) × WriteRun fd batch before mid true
+        × (s : Retried (request "fdatasync" [ fd ] []) mid after)
         × (((s.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((s.call.result ≢ pos 0) × (ok ≡ false))))
 
 -- A complete acknowledgment requires all four calls on the same descriptor.
 -- A failure can only stop at a prefix of that sequence.
 abbrev pub Mark : ℕ → List ℕ → List Exchange → List Exchange → Type 0
-Mark fd mark = Appends (request "fsetxattr" [ fd, 1, 16, 0 ]
+Mark fd mark = Retrying (request "fsetxattr" [ fd, 1, 16, 0 ]
+    [ [ 117, 115, 101, 114, 46, 114, 97, 116, 100, 105, 115, 46, 102, 114, 111, 110, 116, 105, 101, 114, 0 ], mark ])
+
+abbrev pub MarkDone : ℕ → List ℕ → List Exchange → List Exchange → Type 0
+MarkDone fd mark = Retried (request "fsetxattr" [ fd, 1, 16, 0 ]
     [ [ 117, 115, 101, 114, 46, 114, 97, 116, 100, 105, 115, 46, 102, 114, 111, 110, 116, 105, 101, 114, 0 ], mark ])
 
 abbrev pub Flush : ℕ → List Exchange → List Exchange → Type 0
-Flush fd = Appends (request "fsync" [ fd ] [])
+Flush fd = Retrying (request "fsync" [ fd ] [])
+
+abbrev pub FlushDone : ℕ → List Exchange → List Exchange → Type 0
+FlushDone fd = Retried (request "fsync" [ fd ] [])
 
 abbrev pub Publishing : ℕ → List ℕ → List ℕ → List Exchange → List Exchange → Type 0
 Publishing fd batch mark before after =
     Attempt fd batch before after ⊎
     ((synced : List Exchange) × Committed fd batch before synced true
         × (Mark fd mark synced after ⊎
-            ((marked : List Exchange) × (m : Mark fd mark synced marked)
+            ((marked : List Exchange) × (m : MarkDone fd mark synced marked)
                 × (m.call.result ≡ pos 0) × Flush fd marked after)))
 
 abbrev pub Published : ℕ → List ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
 Published fd batch mark before after ok =
     (Committed fd batch before after false × (ok ≡ false)) ⊎
     ((synced : List Exchange) × Committed fd batch before synced true
-        × (((m : Mark fd mark synced after) × (m.call.result ≢ pos 0) × (ok ≡ false)) ⊎
-            ((marked : List Exchange) × (m : Mark fd mark synced marked) × (m.call.result ≡ pos 0)
-                × (f : Flush fd marked after)
+        × (((m : MarkDone fd mark synced after) × (m.call.result ≢ pos 0) × (ok ≡ false)) ⊎
+            ((marked : List Exchange) × (m : MarkDone fd mark synced marked) × (m.call.result ≡ pos 0)
+                × (f : FlushDone fd marked after)
                 × (((f.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((f.call.result ≢ pos 0) × (ok ≡ false))))))
 
 -- A group makes at most one send attempt per supplied socket, in order,
@@ -107,7 +114,7 @@ Marking fd end before after =
 
 abbrev pub Marked : (fd end : ℕ) → List Exchange → List Exchange → Bool → Type 0
 Marked fd end before after ok =
-    (bytes : List ℕ) × Marker end bytes × (m : Mark fd bytes before after)
+    (bytes : List ℕ) × Marker end bytes × (m : MarkDone fd bytes before after)
     × (((m.call.result ≡ pos 0) × (ok ≡ true)) ⊎ ((m.call.result ≢ pos 0) × (ok ≡ false)))
 
 abbrev pub Appending : (fd end : ℕ) → List ℕ → List delivery-Reply → List Exchange → List Exchange → Type 0

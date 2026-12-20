@@ -8,6 +8,7 @@ from Rattle.ratdis.specs.VoterStep use Voted, History, recorded
 from Rattle.ratdis.specs.Origin use Site, cell, occurred, last, grant_bytes, decode, response, raised
 from Rattle.ratdis.specs.Promise use Granted
 from Rattle.ratdis.specs.Transfer use Pushed, Pull, Incoming
+from Rattle.ratdis.specs.Retry use to_retrying
 from Rattle.ratdis.specs.Wire use packet, wire_fields, Representable
 from Rattle.ratdis.specs.Solicit use address, request, answer, AskedFor, Counted
 from Rattle.ratdis.specs.Election use at, position, Prior, SelectedParent, Observed, elect, tabulate, cast
@@ -79,7 +80,10 @@ received h i id attempt term fd before sent after p (Some m) origin pushed reply
     let r = reply.0 in
     let bytes = get_or r.call.received 0 [] in
     let decoded : (m.op ≡ 6) × (m.promise ≡ term) × (m.point ≡ p) = grind only accepted in
-    let grant = origin fd sent refl pushed r reply.1.0 (grind only (decoded.0, reply.1.2)) in
+    let grant = origin fd sent refl pushed record {
+        count = r.count; bound = r.bound; settled = r.settled;
+        retries = r.retries; call = r.call; is_call = r.is_call; is_next = r.is_next
+    } reply.1.0 (grind only (decoded.0, reply.1.2)) in
     from_grant h i id attempt term bytes p grant (grind only (decoded.1, reply.1.2))
         (grind only (decoded.2, reply.1.2))
 

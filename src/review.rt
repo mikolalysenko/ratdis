@@ -96,7 +96,7 @@ pub(crate) fn replay(fd: u32, initial: &Cache, cache: &Cache, clock: u64, scratc
     requires span { (16 ≤ end) × (end ≤ 1073741824) × (length scratch.old ≡ 65536) }
     always io { specs.Own (specs.Asked fd 0 end) io.log }
     ensures io {
-        result ≡ true → (16 + 60901 * (length io.new - length io.old) ≤ end + 60900)
+        result ≡ true → (60901 * (length io.new - length io.old) ≤ 65 * 65536 * (end - 16 + 60900))
         × specs.Retains io.old io.new
         × specs.LoadedFor fd 0 (length io.old) end count owner initial.now.buckets
             (specs.start cache.now.buckets clock) io.new
@@ -106,8 +106,7 @@ pub(crate) fn replay(fd: u32, initial: &Cache, cache: &Cache, clock: u64, scratc
     let mut at = HEADER;
     while at < end {
         let n = (end - at).min(scratch.len());
-        let got = linux::pread64(fd, &mut scratch[..n], at);
-        if got != n as isize { return false; }
+        if !crate::storage::pread_all(fd, &mut scratch[..n], at) { return false; }
         let Some(used) = window(cache, clock, &mut cursor, &scratch[..n], at, count, owner) else {
             return false;
         };

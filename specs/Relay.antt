@@ -1,13 +1,14 @@
 -- FETCH and INSTALL move a contiguous stream, excluding any voter header.
 -- Even an unsuccessful second syscall must use a complete first result.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
-from Rattle.ratdis.specs.Read use Read, Consistent, previous
+from Rattle.ratdis.specs.Read use Read, Consistent, previous_many, read_done_consistent_at
 from Rattle.ratdis.specs.Copy use Put
+from Rattle.ratdis.specs.Retry use WritingAll, WriteRun, ReadDone, ReadRun, retried_retains, write_run_retains, read_run_retains, max_eintr
 from Rattle.ratdis.specs.Resume use CompleteRead
 from Rattle.ratdis.specs.Transfer use Pull, Push, Pulled, Pushed
 from Rattle.std.specs.System.Io use Exchange
 from RattleIntegers.Integer use pos
-from native.List use length, length-append, take, take-add, drop-take
+from native.List use length, take, length-append, take-take, take-add, drop-take
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Bool use Bool, true, false
 from std.Path use ◌≡◌, refl
@@ -17,7 +18,7 @@ abbrev pub Moving : ℕ → ℕ → Bool → ℕ → ℕ → List Exchange → L
 Moving file peer receive offset n before log =
     ((receive ≡ true) × (Pull peer n before log ⊎
         ((mid : List Exchange) × (bytes : List ℕ) × (length bytes ≡ n)
-        × Pulled peer n bytes before mid true × Put file bytes mid log)))
+        × Pulled peer n bytes before mid true × WritingAll file bytes mid log)))
     ⊎ ((receive ≡ false) × (Read file 0 offset n before log ⊎
         ((mid : List Exchange) × (bytes : List ℕ) × (length bytes ≡ n)
         × CompleteRead file offset bytes before mid true × Push peer bytes mid log)))
@@ -32,7 +33,7 @@ pub record Page (file peer : ℕ) (receive : Bool) (offset n : ℕ) (before log 
     pub size : length bytes ≡ n
     pub mid : List Exchange
     pub leg : ((receive ≡ true) × Pulled peer n bytes before mid true
-        × (w : Put file bytes mid log) × (w.call.result ≡ pos n))
+        × WriteRun file bytes mid log true)
         ⊎ ((receive ≡ false) × CompleteRead file offset bytes before mid true
         × Pushed peer bytes mid log true)
 
@@ -49,35 +50,60 @@ pub record Relayed (file peer : ℕ) (receive : Bool) (base : ℕ)
     pub payload : List ℕ
     pub steps : Steps file peer receive base before end log count payload
     pub size : length payload ≡ end
-    pub length_ok : length log ≡ length before + 2 * count
+    pub lower : length before + 2 * count ≤ length log
+    pub upper : length log ≤ length before + 2 * (max_eintr + 1) * end
     pub limit : 65536 * count ≤ end + 65535
 
 pub begin : (file peer : ℕ) (receive : Bool) (base : ℕ) (log : List Exchange) →
     Relayed file peer receive base log 0 log
 begin file peer receive base log = record {
-    count = 0; payload = []; steps = (refl, refl, refl); size = refl; length_ok = omega; limit = omega
+    count = 0; payload = []; steps = (refl, refl, refl); size = refl;
+    lower = omega; upper = omega; limit = omega
 }
+
+pub begin_count : (file peer : ℕ) (receive : Bool) (base : ℕ) (log : List Exchange) →
+    (begin file peer receive base log).count ≡ 0
+unfolding begin
+begin_count _ _ _ _ _ = refl
 
 pub more : (file peer : ℕ) (receive : Bool) (base at n : ℕ) (first before after : List Exchange) →
     (old : Relayed file peer receive base first at before) → 65536 * old.count ≤ at →
     0 < n → n ≤ 65536 → Page file peer receive (base + at) n before after →
     Relayed file peer receive base first (at + n) after
 more file peer receive base at n first before after old bound lo hi part =
+    let step_bounds : (length before + 2 ≤ length after)
+            × (length after ≤ length before + 2 * (max_eintr + 1) * n) =
+        elim part.leg [
+            inl incoming ↦
+                let a = retried_retains _ before part.mid incoming.1.0 in
+                let b = write_run_retains file part.bytes part.mid after true incoming.2 in
+                (omega only (a.0, b.1 (grind only (part.size, lo))),
+                 omega only (a.1, b.2, part.size, lo))
+          | inr outgoing ↦
+                let a = read_run_retains file 0 (base + at) (length part.bytes) part.bytes before part.mid true outgoing.1 in
+                let b = retried_retains _ part.mid after outgoing.2.0 in
+                (omega only (a.1 (grind only (part.size, lo)), b.0),
+                 omega only (a.2, b.1, part.size, lo))
+        ] in
     record {
         count = suc old.count;
         payload = old.payload ++ part.bytes;
         steps = (at, n, before, refl, lo, hi, old.payload, old.steps, part, refl);
         size = grind only (old.size, part.size, length-append);
-        length_ok = elim part.leg [
-            inl incoming ↦ grind only (incoming.1.0.is_next, incoming.2.is_next, length-append, old.length_ok)
-          | inr outgoing ↦ grind only (outgoing.1.0.is_next, outgoing.2.0.is_next, length-append, old.length_ok)
-        ];
+        lower = omega only (old.lower, step_bounds.0);
+        upper = omega only (old.upper, step_bounds.1);
         limit = omega only (bound, lo)
     }
 
+pub more_count : (file peer : ℕ) (receive : Bool) (base at n : ℕ) (first before after : List Exchange)
+    (old : Relayed file peer receive base first at before) (bound : 65536 * old.count ≤ at)
+    (lo : 0 < n) (hi : n ≤ 65536) (part : Page file peer receive (base + at) n before after) →
+    (more file peer receive base at n first before after old bound lo hi part).count ≡ suc old.count
+unfolding more
+more_count _ _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+
 -- Assume the immutable descriptor answers positional reads consistently.
--- The program supplies the offsets,
--- the completion tests and the ordering of every received and sent byte.
+-- The program supplies the offsets, completion tests and byte order.
 pub source : (file peer base : ℕ) (before : List Exchange) (end : ℕ) (log : List Exchange)
     (count : ℕ) (payload disk : List ℕ) → Steps file peer false base before end log count payload →
     Consistent file base (length before) disk log →
@@ -91,19 +117,18 @@ source file peer base before end log (suc count) payload disk step stable =
     elim part.leg [
         inl incoming ↦ grind only incoming.0
       | inr outgoing ↦
-        let read = outgoing.1.0 in
-        let ok = outgoing.1.1 refl in
-        let sent = outgoing.2.0 in
         let mid = part.mid in
-        let up_to = previous file base (length before) disk mid sent.call (grind only (sent.is_next, stable)) in
-        let earlier = previous file base (length before) disk first read.call (grind only (read.is_next, up_to)) in
+        let a = read_run_retains file 0 (base + at) (length part.bytes) part.bytes first mid true outgoing.1 in
+        let b = retried_retains _ mid log outgoing.2.0 in
+        let up_to = previous_many file base (length before) disk mid log (omega only b.0, b.2) stable in
+        let earlier = previous_many file base (length before) disk first mid (a.0, a.3) up_to in
         let prior = source file peer base before at first count step.6 disk step.7 earlier in
-        let r : Read file base at n first mid = record {
-            call = read.call; is_call = grind only (part.size, read.is_call); is_next = read.is_next
-        } in
-        let got = stable at n first mid [ sent.call ] prior.0 (grind only sent.is_next) r
-            (grind only (part.size, ok.0)) in
-        (grind only (prior.0, read.is_next, sent.is_next, length-append),
-            omega only (step.3, got.0), grind only (step.3, step.9, prior.2, got.1, ok.1,
+        let done : ReadDone file 0 (base + at) (length part.bytes) first (length part.bytes) part.bytes mid =
+            elim outgoing.1 [ inl good ↦ good.2 | inr bad ↦ absurd (grind only bad.0) ] in
+        let got = read_done_consistent_at file base (length before) at (length part.bytes) (length part.bytes) disk part.bytes first mid
+            prior.0 done up_to in
+        (omega only (prior.0, a.0, b.0),
+            omega only (step.3, part.size, got.0 (grind only (part.size, step.4))),
+            grind only (step.3, step.9, part.size, prior.2, got.1,
                 drop-take at (at + n) disk, take-add at n disk))
     ]

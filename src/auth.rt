@@ -555,7 +555,7 @@ pub fn copy_recv(file: u32, peer: u32, base: usize, total: usize, buffer: &mut [
         let n = (total - at).min(rpc::CHUNK);
         let page = &mut buffer[..n];
         if !rpc::pull(peer, page) { return transport::LINK; }
-        if linux::write(file, page) != n as isize { return transport::STORAGE; }
+        if !crate::storage::write_all(file, page) { return transport::STORAGE; }
         hasher.update(page);
         at += n;
     }

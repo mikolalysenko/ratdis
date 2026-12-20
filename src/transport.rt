@@ -17,14 +17,13 @@ fn page(file: u32, peer: u32, receive: bool, offset: usize, bytes: &mut [u8]) ->
     }
     always io { specs.Own (specs.Moving file peer receive offset (length bytes.old) io.old) io.log }
     ensures io {
-        (length io.new ≤ length io.old + 2)
+        (length io.new ≤ length io.old + 2 * (specs.max_eintr + 1) * length bytes.old)
         × (result ≡ 0 → specs.Page file peer receive offset (length bytes.old) io.old io.new)
     }
 {
     if receive {
-        let n = bytes.len() as isize;
         if !rpc::pull(peer, bytes) { return LINK; }
-        if linux::write(file, bytes) != n { return STORAGE; }
+        if !crate::storage::write_all(file, bytes) { return STORAGE; }
         return DONE;
     }
     if !crate::resume::full(file, offset, bytes) { return STORAGE; }
@@ -39,7 +38,7 @@ fn page(file: u32, peer: u32, receive: bool, offset: usize, bytes: &mut [u8]) ->
 pub fn copy(file: u32, peer: u32, receive: bool, base: usize, total: usize, buffer: &mut [u8]) -> u8
     always io { specs.Own (specs.Passing file peer receive base total) io.log }
     ensures io {
-        (length io.new - length io.old ≤ 2 * ((total + 65535) / 65536))
+        (length io.new - length io.old ≤ 2 * (specs.max_eintr + 1) * total)
         × (result ≡ 0 → specs.Relayed file peer receive base io.old total io.new)
     }
 {

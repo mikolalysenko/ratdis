@@ -41,7 +41,7 @@ pub fn save(dir: u32, file: u32, id: Identity, term: u64) -> bool
     ensures io { specs.SavedTerm dir file id term io.old io.new result }
 {
     let packet = Message::new(rpc::PROMISE, term, rpc::empty()).encode(id);
-    if std::os::linux::write(file, &packet) != 60 { return false; }
+    if !crate::storage::write_all(file, &packet) { return false; }
     crate::storage::swap(dir, file, b"ratdis.promise.next\0", b"ratdis.promise\0")
 }
 

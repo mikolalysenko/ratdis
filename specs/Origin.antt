@@ -72,7 +72,7 @@ tail _ (e ∷ es) x = tail (get_or e.request.sent 0 []) es x
 pub sent : (fd : ℕ) (bytes : List ℕ) (before after : List Exchange) →
     Pushed fd bytes before after true → last [] after ≡ bytes
 sent fd bytes before after ok =
-    grind only (ok.0.is_call, ok.0.is_next, tail [] before ok.0.call)
+    grind only (ok.0.is_call, ok.0.is_next, tail [] ok.0.settled ok.0.call)
 
 pub grant_bytes : (peer dir file : ℕ) (v : voter-Voter) (term : ℕ)
     (before after : List Exchange) → Granted peer dir file v term before after 4 →

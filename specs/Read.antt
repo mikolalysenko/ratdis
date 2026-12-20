@@ -1,19 +1,21 @@
--- Storage assumption for positional reads. If the OS reports a full read
--- from this descriptor, it supplies that exact range of one stable file.
--- We make no assumption about a failed call or a short read.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+-- Storage assumption for positional reads. If the OS reports a positive
+-- count k ≤ m from this descriptor, it supplies that exact range of one
+-- stable file. We make no assumption about a zero-byte or failing call.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from Rattle.std.specs.System.Io use Exchange
-from Rattle.std.specs.System.Linux use Appends, Gave, request
+from Rattle.std.specs.System.Linux use Appends, Gave, IsCall, request
+from Rattle.ratdis.specs.Retry use Eintr, ReadSteps, ReadDone, ReadingAll, ReadRun, Retried,
+    eintr_retains, retried_retains, read_run_retains, max_eintr
 from RattleIntegers.Integer use pos, ℤ
 from Rattle.ratdis.specs.Replay use RoutedRun, join, Recoverable, ReadyWindow, residual, page
 from Rattle.ratdis.specs.Partition use valid
-from std.Bool use true
-from std.Logic use ◌⊎◌
+from std.Bool use Bool, true, false
+from std.Logic use ◌⊎◌, inl, inr
 from Rattle.ratdis.specs.Transition use Run, Table, start, empty, Image
 from native.List use get_or, length, take, drop, length-append, length-take, length-drop, take-length,
-    take-take, take-add, drop-take, drop-drop, take-append_of_le
+    take-take, take-add, drop-take, drop-drop, take-append_of_le, take-append-drop, drop_of_length-le
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
-from std.Path use ◌≡◌, refl
+from std.Path use ◌≡◌, refl, subst
 
 -- Tie witnesses for earlier reads to the same trace as the last buffer.
 abbrev pub Retains : List Exchange → List Exchange → Type 0
@@ -29,21 +31,27 @@ pub extends_many : (before mid after : List Exchange) →
 extends_many before mid after a b =
     grind only (a, b, take-take (length before) (length mid) after)
 
+abbrev pub RawRead : (fd base at n : ℕ) → List Exchange → List Exchange → Type 0
+RawRead fd base at n = Appends (request "pread64" [ fd, n, base + at ] [])
+
 abbrev pub Read : (fd base at n : ℕ) → List Exchange → List Exchange → Type 0
-Read fd base at n = Appends (request "pread64" [ fd, n, base + at ] [])
+Read fd base at n = ReadingAll fd base at n
 
 abbrev pub Asked : (fd base end : ℕ) → List Exchange → Type 0
 Asked fd base end log =
     (before : List Exchange) × (at : ℕ) × (n : ℕ)
-    × (16 ≤ at) × (at + n ≤ end) × (0 < n) × (n ≤ 65536) × Read fd base at n before log
+    × (16 ≤ at) × (at + n ≤ end) × (0 < n) × (n ≤ 65536) × ReadingAll fd base at n before log
 
 -- Ignore requests before replay, including earlier uses of this fd.
+-- Covers both full reads and signal-interrupted positive short reads.
 abbrev pub Consistent : (fd base first : ℕ) → List ℕ → List Exchange → Type 0
 Consistent fd base first disk log =
-    (at n : ℕ) (before after suffix : List Exchange) →
-        first ≤ length before → after ++ suffix ≡ log → (r : Read fd base at n before after) →
-        r.call.result ≡ pos n →
-        (at + n ≤ length disk) × (get_or r.call.received 0 [] ≡ drop at (take (at + n) disk))
+    (at m k : ℕ) (before after suffix : List Exchange) →
+        first ≤ length before → after ++ suffix ≡ log →
+        (r : RawRead fd base at m before after) →
+        r.call.result ≡ pos k → k ≤ m →
+        (0 < k → at + k ≤ length disk)
+        × (take k (get_or r.call.received 0 []) ≡ drop at (take (at + k) disk))
 
 abbrev pub Loaded : (fd base first at : ℕ) → Table → Image → List Exchange → Type 0
 Loaded fd base first at initial current log =
@@ -68,9 +76,108 @@ accepted fd base first at count owner initial current log disk loaded fits reads
 
 pub previous : (fd base first : ℕ) (disk : List ℕ) (log : List Exchange) (call : Exchange) →
     Consistent fd base first disk (log ++ [ call ]) → Consistent fd base first disk log
-previous fd base first disk log call valid at n before after suffix within part r ok =
-    valid at n before after (suffix ++ [ call ]) within
-        (grind only (part, append_assoc after suffix [ call ])) r ok
+previous fd base first disk log call valid at m k before after suffix within part r ok le =
+    valid at m k before after (suffix ++ [ call ]) within
+        (grind only (part, append_assoc after suffix [ call ])) r ok le
+
+pub previous_many : (fd base first : ℕ) (disk : List ℕ) (mid after : List Exchange) →
+    Retains mid after → Consistent fd base first disk after → Consistent fd base first disk mid
+previous_many fd base first disk mid after kept valid at m k before end_log suffix within part r ok le =
+    let tail = drop (length mid) after in
+    let split : mid ++ tail ≡ after = grind only (kept, take-append-drop (length mid) after) in
+    valid at m k before end_log (suffix ++ tail) within
+        (grind only (part, split, append_assoc end_log suffix tail)) r ok le
+
+pub sliced_range : (disk : List ℕ) (base len k : ℕ) →
+    drop base (take (base + len) disk) ++ drop (base + len) (take (base + len + k) disk)
+        ≡ drop base (take (base + len + k) disk)
+sliced_range disk base len k =
+    grind only (drop-take base (base + len) disk, drop-take base (base + len + k) disk,
+        drop-take (base + len) (base + len + k) disk, take-add len k (drop base disk),
+        drop-drop len base disk)
+
+read_steps_len : (fd base at total chunks got : ℕ) (out : List ℕ)
+    (before after : List Exchange) →
+    ReadSteps fd base at total before got out after chunks → length before ≤ length after
+read_steps_len _ _ _ _ zero _ _ before after steps = grind only steps.2
+read_steps_len fd base at total (suc chunks) _ _ before after steps =
+    let prev = read_steps_len fd base at total chunks steps.0 steps.2 before steps.3 steps.4 in
+    let step = retried_retains _ steps.3 after steps.8 in
+    omega only (prev, step.0)
+
+pub read_steps_consistent : (fd base first at total chunks got : ℕ) (disk out : List ℕ)
+    (before after : List Exchange) →
+    first ≤ length before →
+    ReadSteps fd base at total before got out after chunks →
+    Consistent fd base first disk after →
+    (0 < got → at + got ≤ length disk) × (out ≡ drop at (take (at + got) disk))
+read_steps_consistent fd base first at total zero got disk out before after _ steps _ =
+    (λ pos_g. absurd (omega only (pos_g, steps.0)),
+     grind only (steps.0, steps.1,
+        drop_of_length-le (take at disk) {i = at} (omega only (length-take at disk))))
+read_steps_consistent fd base first at total (suc chunks) got disk out before after start steps valid =
+    let prev = steps.0 in
+    let k = steps.1 in
+    let earlier = steps.2 in
+    let mid = steps.3 in
+    let r = steps.8 in
+    let step_bounds = retried_retains _ mid after r in
+    let prior_valid = previous_many fd base first disk mid after
+        (omega only step_bounds.0, step_bounds.2) valid in
+    let ih = read_steps_consistent fd base first at total chunks prev disk earlier before mid
+        start steps.4 prior_valid in
+    let eintr_bounds = eintr_retains _ mid r.settled r.count r.retries in
+    let mid_len : length before ≤ length mid =
+        read_steps_len fd base at total chunks prev earlier before mid steps.4 in
+    let raw : RawRead fd base (at + prev) (total - prev) r.settled after = record {
+        call = r.call;
+        is_call = grind only r.is_call;
+        is_next = r.is_next
+    } in
+    let first_ok : first ≤ length r.settled =
+        omega only (start, mid_len, eintr_bounds.0) in
+    let got_here = valid (at + prev) (total - prev) k r.settled after [] first_ok
+        (append-nil after) raw steps.9 (omega only (steps.5, steps.6, steps.7)) in
+    (λ _. omega only (got_here.0 steps.5, steps.6),
+     grind only (steps.6, steps.11, ih.1, got_here.1, sliced_range disk at prev k))
+
+pub read_done_consistent : (fd base first at total got : ℕ) (disk out : List ℕ)
+    (before after : List Exchange) →
+    first ≤ length before →
+    ReadDone fd base at total before got out after →
+    Consistent fd base first disk after →
+    (0 < got → at + got ≤ length disk) × (out ≡ drop at (take (at + got) disk))
+read_done_consistent fd base first at total got disk out before after start done valid =
+    read_steps_consistent fd base first at total done.chunks got disk out before after start done.steps valid
+
+read_steps_shift : (fd base at total chunks got : ℕ) (out : List ℕ) (before after : List Exchange) →
+    ReadSteps fd 0 (base + at) total before got out after chunks →
+    ReadSteps fd base at total before got out after chunks
+read_steps_shift _ _ _ _ zero _ _ _ _ steps = steps
+read_steps_shift fd base at total (suc chunks) _ _ before after steps =
+    let prev = steps.0 in
+    let r = steps.8 in
+    let off_eq : 0 + (base + at) + prev ≡ base + at + prev = omega in
+    let r' : Retried (request "pread64" [ fd, total - prev, base + at + prev ] []) steps.3 after = record {
+        count = r.count; bound = r.bound; settled = r.settled;
+        retries = subst (λ off. Eintr (request "pread64" [ fd, total - prev, off ] []) steps.3 r.settled r.count) off_eq r.retries;
+        call = r.call;
+        is_call = subst (λ off. IsCall (request "pread64" [ fd, total - prev, off ] []) r.call) off_eq r.is_call;
+        is_next = r.is_next; terminal = r.terminal
+    } in
+    (prev, steps.1, steps.2, steps.3,
+     read_steps_shift fd base at total chunks prev steps.2 before steps.3 steps.4,
+     steps.5, steps.6, steps.7, r', steps.9, steps.10, steps.11)
+
+pub read_done_consistent_at : (fd base first at total got : ℕ) (disk out : List ℕ)
+    (before after : List Exchange) →
+    first ≤ length before →
+    ReadDone fd 0 (base + at) total before got out after →
+    Consistent fd base first disk after →
+    (0 < got → at + got ≤ length disk) × (out ≡ drop at (take (at + got) disk))
+read_done_consistent_at fd base first at total got disk out before after start done valid =
+    read_steps_consistent fd base first at total done.chunks got disk out before after start
+        (read_steps_shift fd base at total done.chunks got out before after done.steps) valid
 
 pub sliced : (disk : List ℕ) (at n used : ℕ) → 16 ≤ at → used ≤ n →
     drop 16 (take at disk) ++ take used (drop at (take (at + n) disk))
@@ -81,42 +188,40 @@ sliced disk at n used lo hi =
         take-add (at - 16) used (drop 16 disk), drop-drop (at - 16) 16 disk)
 
 pub piece : (fd base first at count owner : ℕ) (initial : Table) (current next : Image)
-    (before after : List Exchange) (old got : List ℕ) (used : ℕ) →
-    16 ≤ at → LoadedFor fd base first at count owner initial current before →
-    (r : Read fd base at (length old) before after) → Gave r.call [ (old, got) ] (pos (length old)) →
-    used ≤ length old → RoutedRun count owner at current (take used got) next →
+    (before after : List Exchange) (got : List ℕ) (n used : ℕ) →
+    16 ≤ at → 0 < n → LoadedFor fd base first at count owner initial current before →
+    ReadRun fd base at n got before after true →
+    used ≤ n → RoutedRun count owner at current (take used got) next →
     LoadedFor fd base first (at + used) count owner initial next after
-piece fd base first at count owner initial current next before after old got used lo prefix r gave fits applied =
-    (grind only (r.is_next, prefix.0, length-append before [ r.call ]), λ disk len valid.
-        let shorter : Consistent fd base first disk (before ++ [ r.call ]) = grind only (valid, r.is_next) in
-        let earlier = previous fd base first disk before r.call shorter in
-        let read = valid at (length old) before after [] prefix.0 (append-nil after) r (grind only gave.0) in
-        let bytes = drop at (take (at + length old) disk) in
-        let enough : length bytes ≡ length old =
-            omega only (read.0, length-drop at (take (at + length old) disk), length-take (at + length old) disk) in
-        let same : got ≡ bytes = grind only (read.1, enough, gave.1.0, take-length got) in
+piece fd base first at count owner initial current next before after got n used lo pos_n prefix run fits applied =
+    let kept = read_run_retains fd base at n got before after true run in
+    (omega only (prefix.0, kept.0), λ disk len valid.
+        let done : ReadDone fd base at n before n got after =
+            elim run [ inl good ↦ good.2 | inr bad ↦ absurd (grind only bad.0) ] in
+        let earlier = previous_many fd base first disk before after (kept.0, kept.3) valid in
+        let read = read_done_consistent fd base first at n n disk got before after prefix.0 done valid in
         let front = drop 16 (take at disk) in
         let offset : 16 + length front ≡ at =
             omega only (lo, len, length-drop 16 (take at disk), length-take at disk) in
         let first_run = prefix.1 disk (omega only len) earlier in
-        let all = join count owner 16 (start initial 0) current next front (take used bytes)
-            first_run (grind only (applied, offset, same)) in
-        grind only (all, sliced disk at (length old) used lo fits))
+        let all = join count owner 16 (start initial 0) current next front (take used got)
+            first_run (grind only (applied, offset)) in
+        grind only (all, read.1, sliced disk at n used lo fits))
 
 -- Completeness is conditional on working storage. The success theorem
 -- above still applies to a device that reports a short read or an error.
 abbrev pub Healthy : ℕ → ℕ → ℕ → List ℕ → List Exchange → Type 0
 Healthy fd base first disk log =
     Consistent fd base first disk log
-    × ((at n : ℕ) (before after suffix : List Exchange) →
-        first ≤ length before → after ++ suffix ≡ log → (r : Read fd base at n before after) →
-        at + n ≤ length disk → r.call.result ≡ pos n)
+    × ((at n : ℕ) (out : List ℕ) (before after suffix : List Exchange) (ok : Bool) →
+        first ≤ length before → after ++ suffix ≡ log →
+        ReadRun fd base at n out before after ok → at + n ≤ length disk → ok ≡ true)
 
 pub later : (fd base first next : ℕ) (disk : List ℕ) (log : List Exchange) →
     first ≤ next → Healthy fd base first disk log → Healthy fd base next disk log
 later fd base first next disk log le good =
-    (λ at n before after tail start. good.0 at n before after tail (omega only (start, le)),
-     λ at n before after tail start. good.1 at n before after tail (omega only (start, le)))
+    (λ at m k before after tail start. good.0 at m k before after tail (omega only (start, le)),
+     λ at n out before after tail ok start. good.1 at n out before after tail ok (omega only (start, le)))
 
 abbrev pub JournalImage : ℕ → ℕ → ℕ → Table → List ℕ → Type 0
 JournalImage count owner end initial disk =
@@ -130,7 +235,7 @@ remaining : (count owner at end : ℕ) (initial : Table) (current : Image) (disk
     16 ≤ at → at ≤ end → JournalImage count owner end initial disk →
     Run 16 (start initial 0) (drop 16 (take at disk)) current →
     Recoverable count owner at current (drop at (take end disk))
-remaining count owner at end initial current disk lo hi image previous =
+remaining count owner at end initial current disk lo hi image prev =
     let bytes = drop 16 (take end disk) in
     let offset = at - 16 in
     let size : length bytes ≡ end - 16 =
@@ -138,33 +243,35 @@ remaining count owner at end initial current disk lo hi image previous =
     let front : take offset bytes ≡ drop 16 (take at disk) =
         grind only (hi, drop-take 16 end disk, drop-take 16 at disk, take-take offset (end - 16) (drop 16 disk)) in
     let rest = residual count owner 16 (start initial 0) current bytes offset
-        (omega only (size, hi)) image.3 (grind only (front, previous)) in
+        (omega only (size, hi)) image.3 (grind only (front, prev)) in
     grind only (lo, rest, drop-drop offset 16 (take end disk))
 
 -- Construct the precondition for this actual buffer. A successful
--- syscall alone says nothing about the truth of the bytes it returned.
-pub readable : (fd base first count owner at end : ℕ) (initial : Table) (current : Image)
-    (before after : List Exchange) (old got disk : List ℕ) (answer : ℤ) →
-    16 ≤ at → 0 < length old → at + length old ≤ end →
-    (length old ≡ 65536) ⊎ (at + length old ≡ end) →
+-- read_all alone says nothing about the truth of the bytes it returned.
+pub readable : (fd base first count owner at end n : ℕ) (initial : Table) (current : Image)
+    (before after : List Exchange) (got disk : List ℕ) (ok : Bool) →
+    16 ≤ at → 0 < n → at + n ≤ end →
+    (n ≡ 65536) ⊎ (at + n ≡ end) →
     LoadedFor fd base first at count owner initial current before →
-    (r : Read fd base at (length old) before after) → Gave r.call [ (old, got) ] answer →
+    ReadRun fd base at n got before after ok →
     JournalImage count owner end initial disk → Healthy fd base first disk after →
-    (answer ≡ pos (length old)) × ReadyWindow count owner at got current
-readable fd base first count owner at end initial current before after old got disk answer lo nonempty fits last prefix r gave image healthy =
-    let n = length old in
-    let ok = healthy.1 at n before after [] prefix.0 (append-nil after) r (omega only (fits, image.2)) in
-    let read = healthy.0 at n before after [] prefix.0 (append-nil after) r ok in
+    (ok ≡ true) × ReadyWindow count owner at got current
+readable fd base first count owner at end n initial current before after got disk ok lo nonempty fits last prefix run image healthy =
+    let good = healthy.1 at n got before after [] ok prefix.0 (append-nil after) run (omega only (fits, image.2)) in
+    let done : ReadDone fd base at n before n got after =
+        elim (subst (λ flag. ReadRun fd base at n got before after flag) good run) [
+            inl full ↦ full.2 | inr bad ↦ absurd (grind only bad.0)
+        ] in
+    let read = read_done_consistent fd base first at n n disk got before after prefix.0 done healthy.0 in
     let bytes = drop at (take end disk) in
     let size : length bytes ≡ end - at =
         omega only (length-drop at (take end disk), length-take end disk, image.2) in
-    let complete : length (drop at (take (at + n) disk)) ≡ n =
-        omega only (read.0, length-drop at (take (at + n) disk), length-take (at + n) disk) in
-    let exact : got ≡ take n bytes = grind only (gave.1.0, read.1, complete, take-length got, fits,
+    let exact : got ≡ take n bytes = grind only (read.1, fits,
         drop-take at (at + n) disk, drop-take at end disk, take-take n (end - at) (drop at disk)) in
-    let stable = previous fd base first disk before r.call (grind only (healthy.0, r.is_next)) in
+    let kept = read_run_retains fd base at n got before after ok run in
+    let stable = previous_many fd base first disk before after (kept.0, kept.3) healthy.0 in
     let applied = prefix.1 disk (omega only (fits, image.2)) stable in
     let rest = remaining count owner at end initial current disk lo (omega only fits) image applied.0 in
     let ready = page count owner at current bytes n image.0 image.1 nonempty
         (omega only (fits, size)) (grind only (fits, size, last)) rest in
-    (grind only (ok, gave.0), grind only (ready, exact))
+    (good, grind only (ready, exact))
