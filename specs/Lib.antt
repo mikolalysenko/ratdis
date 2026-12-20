@@ -148,6 +148,10 @@ pub from Hash use Tag, xmodem, bits16, mix16, fnv, bucket, bits32, crc_state, cr
 
 pub from Rattle.core.specs.Numbers.Decimal use of_natural
 pub from Rattle.std.specs.System.Io use Own
+pub from Rattle.std.specs.System.Linux use AreFilled
+pub mod Retry
+pub from Retry use max_eintr, FsyncReq, FdatasyncReq, FsetxattrReq, FgetxattrReq, Renameat2Req,
+    Eintr, Retrying, Retried, BadResult, WriteSteps, WriteDone, WritingAll, WriteRun, ReadSteps, ReadDone, ReadingAll, ReadRun
 pub mod Initialize
 pub from Initialize use Creating, Created
 pub mod Release

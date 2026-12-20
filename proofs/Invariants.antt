@@ -53,6 +53,17 @@ from RattleGenerated.Prelude use
 from native.List use drop, get_elem?, take, get_or
 
 from Rattle.ratdis.crate.given use split-lock-given
+from Rattle.ratdis.specs.Retry use max_eintr, Eintr, WriteDone, ReadDone,
+    FsyncReq, FdatasyncReq, FsetxattrReq, FgetxattrReq, Renameat2Req
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use request
+from std.List use [], ◌∷◌
+from Rattle.ratdis.crate.given use
+    storage-write_all-io-given, storage-pread_all-io-given,
+    storage-fsync_retry-io-given, storage-fdatasync_retry-io-given,
+    storage-fsetxattr_retry-io-given, storage-fgetxattr_retry-io-given,
+    storage-renameat2_retry-io-given,
+    replication-pull-io-given, replication-push-io-given
 from Rattle.ratdis.crate.given use split-row_ids-given, split-assign-given, split-select-given,
     split-project-given, split-same_row-given, split-same-given
 from Rattle.ratdis.crate.given use auth-verify_tag-given, auth-compress-given,
@@ -236,8 +247,8 @@ review-replay-io = record {
     (16 ≤ now.at) × (now.at ≤ now.end) × (length now.scratch.old ≡ 65536)
     × LoadedFor now.fd 0 (length now.io.old) now.at now.count now.owner now.initial.now.buckets
         (cursor_state now.initial.now.buckets now.cache.now.buckets now.cursor) now.io.now
-    × (now.at < now.end → 16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at)
-    × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900)
+    × (now.at < now.end → 60901 * (length now.io.now - length now.io.old) ≤ 65 * 65536 * (now.at - 16))
+    × (60901 * (length now.io.now - length now.io.old) ≤ 65 * 65536 * (now.at - 16 + 60900))
     × Retains now.io.old now.io.now;
 }
 
@@ -265,8 +276,8 @@ journal-replay-io = record {
     (16 ≤ now.at) × (now.at ≤ now.end) × (length now.scratch.old ≡ 65536)
     × LoadedFor now.fd now.base (length now.io.old) now.at now.count now.owner now.args.cache.old.buckets
         (start now.cache.old.buckets now.floor) now.io.now
-    × (now.at < now.end → 16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at)
-    × (16 + 60901 * (length now.io.now - length now.io.old) ≤ now.at + 60900)
+    × (now.at < now.end → 60901 * (length now.io.now - length now.io.old) ≤ 65 * 65536 * (now.at - 16))
+    × (60901 * (length now.io.now - length now.io.old) ≤ 65 * 65536 * (now.at - 16 + 60900))
     × Retains now.io.old now.io.now;
 }
 
@@ -471,9 +482,9 @@ transport-copy = record {
 abbrev pub transport-copy-io {𝓁} : transport-copy-io-given {𝓁, _}
 transport-copy-io = record {
   loop-at = λ now. (now.at ≤ now.total) × (65536 ≤ length now.buffer.old)
-    × Relayed now.file now.peer now.receive now.base now.io.old now.at now.io.now
-    × (now.at < now.total → 65536 * (length now.io.now - length now.io.old) ≤ 2 * now.at)
-    × (65536 * (length now.io.now - length now.io.old) ≤ 2 * (now.at + 65535));
+    × (rel : Relayed now.file now.peer now.receive now.base now.io.old now.at now.io.now)
+    × (length now.io.now - length now.io.old ≤ 2 * (max_eintr + 1) * now.at)
+    × (now.at < now.total → 65536 * rel.count ≤ now.at);
 }
 
 abbrev pub frontier-copy {𝓁} : frontier-copy-given {𝓁, _}
@@ -484,9 +495,9 @@ frontier-copy = record {
 abbrev pub frontier-copy-io {𝓁} : frontier-copy-io-given {𝓁, _}
 frontier-copy-io = record {
   loop-at = λ now. (now.at ≤ now.total) × (length now.input.old ≡ 65536) × (length now.check.old ≡ 65536)
-    × Copied now.src now.dst now.base now.io.old now.at now.io.now
-    × (now.at < now.total → 65536 * (length now.io.now - length now.io.old) ≤ 3 * now.at)
-    × (65536 * (length now.io.now - length now.io.old) ≤ 3 * (now.at + 65535));
+    × (cop : Copied now.src now.dst now.base now.io.old now.at now.io.now)
+    × (length now.io.now - length now.io.old ≤ 3 * (max_eintr + 1) * now.at)
+    × (now.at < now.total → 65536 * cop.count ≤ now.at);
 }
 
 abbrev pub storage-component {𝓁} : storage-component-given {𝓁, _}
@@ -541,7 +552,7 @@ journal-impl-Journal-snapshot-io generics = record {
     × (length cur.self.old.pending < 65536)
     × (cur.self.old.floor ≡ cond (ltb 0 cur.args.self.old.floor) cur.now 0)
     × (length cur.io.old ≤ length cur.io.now)
-    × (length cur.io.now ≤ length cur.io.old + 1 + cur.b)
+    × (length cur.io.now ≤ length cur.io.old + (max_eintr + 1) * cur.self.old.synced)
     × Checkpoint cur.fd cur.args.self.old.tag cur.cache.now.buckets cur.b cur.self.old cur.io.old cur.io.now
     × SameTarget cur.args.self.old cur.self.old;
 }
@@ -557,8 +568,77 @@ resume-compare-io = record {
   loop-at = λ cur. (cur.at ≤ cur.total) × (length cur.left.old ≡ 65536)
     × (length cur.right.old ≡ 65536)
     × EqualPrefix cur.src cur.dst (length cur.io.old) cur.at cur.io.now
-    × (cur.at < cur.total → length cur.io.now - length cur.io.old ≤ 2 * (cur.at / 65536))
-    × (length cur.io.now - length cur.io.old ≤ 2 * ((cur.at + 65535) / 65536));
+    × (length cur.io.now - length cur.io.old ≤ 2 * (max_eintr + 1) * cur.at);
+}
+
+abbrev pub storage-write_all-io {𝓁} : storage-write_all-io-given {𝓁, _}
+storage-write_all-io = record {
+  loop-sent = λ cur.
+    (cur.sent ≤ length cur.bytes.now) × (cur.retries ≤ max_eintr)
+    × ((cur.retries ≡ 0) ⊎ (cur.sent < length cur.bytes.now))
+    × (mid : List Exchange) × WriteDone cur.fd cur.bytes.now cur.io.old cur.sent mid
+    × Eintr (request "write" [ cur.fd, length (drop cur.sent cur.bytes.now) ] [ drop cur.sent cur.bytes.now ])
+        mid cur.io.now cur.retries;
+}
+
+abbrev pub storage-pread_all-io {𝓁} : storage-pread_all-io-given {𝓁, _}
+storage-pread_all-io = record {
+  loop-got = λ cur.
+    (cur.got ≤ length cur.bytes.old) × (cur.retries ≤ max_eintr)
+    × ((cur.retries ≡ 0) ⊎ (cur.got < length cur.bytes.old))
+    × (out : List ℕ) × (mid : List Exchange) × (take cur.got cur.bytes.old ≡ out)
+    × ReadDone cur.fd 0 cur.offset (length cur.bytes.old) cur.io.old cur.got out mid
+    × Eintr (request "pread64" [ cur.fd, length cur.bytes.old - cur.got, cur.offset + cur.got ] [])
+        mid cur.io.now cur.retries;
+}
+
+abbrev pub storage-fsync_retry-io {𝓁} : storage-fsync_retry-io-given {𝓁, _}
+storage-fsync_retry-io = record {
+  loop-retries = λ cur.
+    (cur.retries ≤ max_eintr) × Eintr (FsyncReq cur.fd) cur.io.old cur.io.now cur.retries;
+}
+
+abbrev pub storage-fdatasync_retry-io {𝓁} : storage-fdatasync_retry-io-given {𝓁, _}
+storage-fdatasync_retry-io = record {
+  loop-retries = λ cur.
+    (cur.retries ≤ max_eintr) × Eintr (FdatasyncReq cur.fd) cur.io.old cur.io.now cur.retries;
+}
+
+abbrev pub storage-fsetxattr_retry-io {𝓁} : storage-fsetxattr_retry-io-given {𝓁, _}
+storage-fsetxattr_retry-io = record {
+  loop-name = λ cur.
+    (cur.retries ≤ max_eintr)
+    × Eintr (FsetxattrReq cur.fd cur.name.now cur.value.now cur.flags) cur.io.old cur.io.now cur.retries;
+}
+
+abbrev pub storage-fgetxattr_retry-io {𝓁} : storage-fgetxattr_retry-io-given {𝓁, _}
+storage-fgetxattr_retry-io = record {
+  loop-name = λ cur.
+    (cur.retries ≤ max_eintr)
+    × Eintr (FgetxattrReq cur.fd cur.name.now (length cur.buf.old)) cur.io.old cur.io.now cur.retries;
+}
+
+abbrev pub storage-renameat2_retry-io {𝓁} : storage-renameat2_retry-io-given {𝓁, _}
+storage-renameat2_retry-io = record {
+  loop-stage = λ cur.
+    (cur.retries ≤ max_eintr)
+    × Eintr (Renameat2Req cur.dir cur.stage.now cur.target.now cur.flags) cur.io.old cur.io.now cur.retries;
+}
+
+abbrev pub replication-pull-io {𝓁} : replication-pull-io-given {𝓁, _}
+replication-pull-io = record {
+  loop-bytes = λ cur.
+    (cur.retries ≤ max_eintr)
+    × Eintr (request "recvfrom_no_address" [ cur.fd, length cur.bytes.old, 256, 0 ] [])
+        cur.io.old cur.io.now cur.retries;
+}
+
+abbrev pub replication-push-io {𝓁} : replication-push-io-given {𝓁, _}
+replication-push-io = record {
+  loop-bytes = λ cur.
+    (cur.retries ≤ max_eintr)
+    × Eintr (request "sendto" [ cur.fd, length cur.bytes.now, 16384, 0, 0 ] [ cur.bytes.now ])
+        cur.io.old cur.io.now cur.retries;
 }
 
 abbrev pub split-row_ids {𝓁} : split-row_ids-given {𝓁, _}

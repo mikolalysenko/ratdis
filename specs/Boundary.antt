@@ -5,8 +5,9 @@ from Rattle.ratdis.specs.Codec use checksum, word, unsigned
 from Rattle.ratdis.specs.Recovery use Word
 from Rattle.ratdis.specs.Hash use crc32c
 from Rattle.std.specs.System.Io use Exchange
-from Rattle.std.specs.System.Linux use Appends, request, Gave
-from RattleIntegers.Integer use pos
+from Rattle.std.specs.System.Linux use request, Gave
+from Rattle.ratdis.specs.Retry use Retrying, Retried, max_eintr
+from RattleIntegers.Integer use pos, negsuc
 from RattleGenerated.Prelude use Some, None, Option
 from native.List use length, take, get_or, take_of_length-le, length-take
 from native.Bool use leb, eqb
@@ -40,11 +41,11 @@ recognized end size bytes valid fits bounded =
     grind only (magic, offset, valid.1, valid.5, fits, bounded, unsigned sum)
 
 abbrev pub Ask : ℕ → List Exchange → List Exchange → Type 0
-Ask fd = Appends (request "fgetxattr" [ fd, 16 ] [ name ])
+Ask fd = Retrying (request "fgetxattr" [ fd, 16 ] [ name ])
 
 abbrev pub Inspected : ℕ → ℕ → List Exchange → List Exchange → Option ℕ → Type 0
 Inspected fd size before after answer =
-    (r : Ask fd before after)
+    (r : Retried (request "fgetxattr" [ fd, 16 ] [ name ]) before after)
     × (r.call.result ≡ pos 16 → answer ≡ check (get_or r.call.received 0 []) size)
     × ((end : ℕ) → answer ≡ Some end → (r.call.result ≡ pos 16)
         × Marker end (get_or r.call.received 0 []) × (end ≤ size) × (size ≤ 1073741824))

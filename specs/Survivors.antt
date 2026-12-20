@@ -7,9 +7,11 @@ from Rattle.ratdis.specs.Consensus use Voter, first, second, third, Votes, has, 
     descends, view, prefix, preservation
 from Rattle.ratdis.specs.Election use position
 from Rattle.ratdis.specs.Rebuild use Survivor, Activated, Approved, retirement
+from Rattle.ratdis.specs.Read use Consistent, read_done_consistent
+from Rattle.ratdis.specs.Retry use ReadDone
 from Rattle.std.specs.System.Io use Exchange
 from Rattle.ratdis.specs.Codec use long, word
-from native.List use get_or
+from native.List use get_or, take, drop, length, length-take, take-take
 from native.Bool use eqb
 from std.Bool use Bool, cond, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -39,22 +41,40 @@ either i j third hit = grind
 abbrev pub labels : (Voter → List ℕ) → Voter → ℕ
 labels disk v = word (disk v) 20 8
 
+prefix_word : (xs ys : List ℕ) → take 60 xs ≡ ys → word xs 20 8 ≡ word ys 20 8
+prefix_word xs ys eq =
+    grind only (eq, take-take 28 60 xs)
+
 pub approval : (a b t : rebuild-Place) (before after : List Exchange)
     (disk : Voter → List ℕ) (ok : Activated a b t before after) →
     t.id.group < 18446744073709551616 →
-    disk (member a.id.member) ≡ get_or ok.4.1.0.call.received 0 [] →
-    disk (member b.id.member) ≡ get_or ok.5.1.0.call.received 0 [] →
+    Consistent a.file 0 (length before) (disk (member a.id.member)) ok.4.0 →
+    Consistent b.file 0 (length ok.0) (disk (member b.id.member)) ok.5.0 →
     Approved (labels disk) (pair a.id.member b.id.member) t.id.group
 approval a b t before after disk ok fits one two =
     let ids = ok.3 in
-    let x : disk (member a.id.member) ≡ retirement a.id b.id.member t.id.group =
-        grind only (one, (ok.4.1.1 refl).1) in
-    let y : disk (member b.id.member) ≡ retirement b.id a.id.member t.id.group =
-        grind only (two, (ok.5.1.1 refl).1) in
-    let left : word (retirement a.id b.id.member t.id.group) 20 8 ≡ t.id.group = long t.id.group fits in
-    let right : word (retirement b.id a.id.member t.id.group) 20 8 ≡ t.id.group = long t.id.group fits in
+    let x_done : ReadDone a.file 0 0 60 before 60 (retirement a.id b.id.member t.id.group) ok.4.0 =
+        elim ok.4.1 [ inl good ↦ good.2 | inr bad ↦ absurd (grind only bad.0) ] in
+    let y_done : ReadDone b.file 0 0 60 ok.0 60 (retirement b.id a.id.member t.id.group) ok.5.0 =
+        elim ok.5.1 [ inl good ↦ good.2 | inr bad ↦ absurd (grind only bad.0) ] in
+    let x_read = read_done_consistent a.file 0 (length before) 0 60 60
+        (disk (member a.id.member)) (retirement a.id b.id.member t.id.group) before ok.4.0
+        (grind) x_done one in
+    let y_read = read_done_consistent b.file 0 (length ok.0) 0 60 60
+        (disk (member b.id.member)) (retirement b.id a.id.member t.id.group) ok.0 ok.5.0
+        (grind) y_done two in
+    let x : take 60 (disk (member a.id.member)) ≡ retirement a.id b.id.member t.id.group =
+        grind only x_read.1 in
+    let y : take 60 (disk (member b.id.member)) ≡ retirement b.id a.id.member t.id.group =
+        grind only y_read.1 in
+    let left : word (disk (member a.id.member)) 20 8 ≡ t.id.group =
+        grind only (prefix_word (disk (member a.id.member)) (retirement a.id b.id.member t.id.group) x,
+            long t.id.group fits) in
+    let right : word (disk (member b.id.member)) 20 8 ≡ t.id.group =
+        grind only (prefix_word (disk (member b.id.member)) (retirement b.id a.id.member t.id.group) y,
+            long t.id.group fits) in
     (ids.6, enough a.id.member b.id.member ids.1 ids.2 ids.0,
-        λ v present. grind only (either a.id.member b.id.member v present, x, y, left, right))
+        λ v present. grind only (either a.id.member b.id.member v present, left, right))
 
 abbrev pub final : Cell → List Cell → Cell
 final x [] = x

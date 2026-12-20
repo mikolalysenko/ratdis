@@ -31,7 +31,7 @@ fn tag(fd: u32, base: usize, count: u16, owner: u16) -> bool
     ensures io { specs.TagRead fd base count owner io.old io.new result }
 {
     let mut bytes = [0u8; 16];
-    if linux::pread64(fd, &mut bytes, base) != 16 { return false; }
+    if !crate::storage::pread_all(fd, &mut bytes, base) { return false; }
     policy::same(&bytes, &journal::signature(count, owner))
 }
 

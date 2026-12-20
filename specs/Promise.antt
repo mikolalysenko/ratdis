@@ -5,6 +5,7 @@ from Rattle.ratdis.types use replication-Identity, consensus-Position
 from Rattle.ratdis.specs.Filter use voter-Voter
 from Rattle.ratdis.specs.Wire use packet
 from Rattle.ratdis.specs.Release use Write
+from Rattle.ratdis.specs.Retry use WriteRun
 from Rattle.ratdis.specs.Rename use Replacing, Replaced
 from Rattle.ratdis.specs.Transfer use Push
 from Rattle.ratdis.specs.Vote use receipt, Replied, state
@@ -31,14 +32,14 @@ promise id term = packet id record {
 abbrev pub Saving : ℕ → ℕ → replication-Identity → ℕ → List Exchange → List Exchange → Type 0
 Saving dir file id term before log =
     Write file (promise id term) before log
-    ⊎ ((written : List Exchange) × (w : Write file (promise id term) before written)
-        × (w.call.result ≡ pos 60) × Replacing dir file pending permanent written log)
+    ⊎ ((written : List Exchange) × WriteRun file (promise id term) before written true
+        × Replacing dir file pending permanent written log)
 
 abbrev pub SavedTerm : ℕ → ℕ → replication-Identity → ℕ → List Exchange → List Exchange → Bool → Type 0
 SavedTerm dir file id term before after ok =
-    ((w : Write file (promise id term) before after) × (w.call.result ≢ pos 60) × (ok ≡ false))
-    ⊎ ((written : List Exchange) × (w : Write file (promise id term) before written)
-        × (w.call.result ≡ pos 60) × Replaced dir file pending permanent written after ok)
+    (WriteRun file (promise id term) before after false × (ok ≡ false))
+    ⊎ ((written : List Exchange) × WriteRun file (promise id term) before written true
+        × Replaced dir file pending permanent written after ok)
 
 abbrev pub Granting : ℕ → ℕ → ℕ → voter-Voter → ℕ → List Exchange → List Exchange → Type 0
 Granting peer dir file v term before log =

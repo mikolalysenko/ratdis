@@ -65,7 +65,7 @@ pub(crate) fn mark(fd: u32, end: usize) -> bool
     always io { specs.Own (specs.Marking fd end io.old) io.log }
     ensures io { specs.Marked fd end io.old io.new result }
 {
-    linux::fsetxattr(fd, NAME, Some(&encode(end)), SIZE, 0) == 0
+    crate::storage::fsetxattr_retry(fd, NAME, &encode(end), 0)
 }
 
 // Set before sync_all on a new inode, never on a live log before fdatasync.
@@ -91,7 +91,7 @@ pub(crate) fn inspect(fd: u32, size: usize) -> Option<usize>
     ensures io { specs.Inspected fd size io.old io.new result }
 {
     let mut data = [0u8; SIZE];
-    if linux::fgetxattr(fd, NAME, &mut data) != SIZE as isize { return None; }
+    if crate::storage::fgetxattr_retry(fd, NAME, &mut data) != SIZE as isize { return None; }
     decode(&data, size)
 }
 
@@ -102,8 +102,8 @@ pub(crate) fn publish(fd: u32, batch: &[u8], mark: &[u8; SIZE]) -> bool
     ensures io { specs.Published fd batch.now mark.now io.old io.new result }
 {
     if !crate::policy::persist(fd, batch) { return false; }
-    if linux::fsetxattr(fd, NAME, Some(mark), SIZE, 0) != 0 { return false; }
-    linux::fsync(fd) == 0
+    if !crate::storage::fsetxattr_retry(fd, NAME, mark, 0) { return false; }
+    crate::storage::fsync_retry(fd)
 }
 
 #[never_panics]
@@ -138,7 +138,7 @@ fn create(dir: u32, fd: u32, tag: &[u8; HEADER]) -> bool
     always io { specs.Own (specs.Creating dir fd tag.now io.old) io.log }
     ensures io { specs.Created dir fd tag.now io.old io.new result }
 {
-    if linux::write(fd, tag) != HEADER as isize { return false; }
+    if !crate::storage::write_all(fd, tag) { return false; }
     if !mark(fd, HEADER) { return false; }
     crate::storage::swap_with(dir, fd, b"ratdis.wal.init\0", b"ratdis.wal\0", 1)
 }
@@ -197,14 +197,13 @@ fn page(src: u32, dst: u32, at: usize, input: &mut [u8], check: &mut [u8]) -> bo
     }
     always io { specs.Own (specs.Span src dst at (length input.old)) io.log }
     ensures io {
-        (length io.new ≤ length io.old + 3)
+        (length io.new ≤ length io.old + 3 * (specs.max_eintr + 1) * length input.old)
         × (result ≡ true → specs.Block src dst at (length input.old) io.old io.new)
     }
 {
-    let n = input.len() as isize;
-    if linux::pread64(src, input, at) != n { return false; }
-    if linux::write(dst, input) != n { return false; }
-    if linux::pread64(dst, check, at) != n { return false; }
+    if !crate::storage::pread_all(src, input, at) { return false; }
+    if !crate::storage::write_all(dst, input) { return false; }
+    if !crate::storage::pread_all(dst, check, at) { return false; }
     crate::policy::same(input, check)
 }
 
@@ -216,7 +215,7 @@ pub(crate) fn copy(src: u32, dst: u32, base: usize, total: usize, input: &mut [u
     }
     always io { specs.Own (specs.Doing src dst base total) io.log }
     ensures io {
-        (length io.new - length io.old ≤ 3 * ((total + 65535) / 65536))
+        (length io.new - length io.old ≤ 3 * (specs.max_eintr + 1) * total)
         × (result ≡ true → specs.Copied src dst base io.old total io.new)
     }
 {

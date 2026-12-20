@@ -3,6 +3,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.ratdis.types use journal-Journal, delivery-Reply, quorum-Owner
 from Rattle.ratdis.specs.Release use Write, Sending, Sent, Receipts, Appending, Appended, Awaiting, Barrier
+from Rattle.ratdis.specs.Retry use WriteRun
 from Rattle.std.specs.System.Io use Exchange
 from RattleIntegers.Integer use pos, ℤ
 from RattleGenerated.Prelude use None, Some, Option
@@ -17,9 +18,7 @@ from std.Path use ◌≡◌
 abbrev pub Mirrored : ℕ → List ℕ → List Exchange → List Exchange → Bool → Type 0
 Mirrored fd batch before after ok =
     ((length batch ≡ 0) × (before ≡ after) × (ok ≡ true))
-    ⊎ ((w : Write fd batch before after)
-        × (((w.call.result ≡ pos (length batch)) × (ok ≡ true))
-            ⊎ ((w.call.result ≢ pos (length batch)) × (ok ≡ false))))
+    ⊎ (WriteRun fd batch before after ok)
 
 abbrev pub Plain : List delivery-Reply → List ℤ → List Exchange → List Exchange → Type 0
 Plain replies results before after =

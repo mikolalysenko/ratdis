@@ -197,8 +197,8 @@ impl Message {
     }
 }
 
-// MSG_WAITALL on a blocking, time-limited stream. Do not restart a timeout
-// after each byte of a fragmented header or accept a partial transfer.
+// MSG_WAITALL on a blocking, time-limited stream. Retry only EINTR (-4) up
+// to MAX_EINTR times; never restart a timeout after a partial transfer.
 #[never_panics]
 #[unconfined]
 pub fn pull(fd: u32, bytes: &mut [u8]) -> bool
@@ -207,9 +207,19 @@ pub fn pull(fd: u32, bytes: &mut [u8]) -> bool
     ensures io { specs.Pulled fd (length bytes.old) bytes.new io.old io.new result }
 {
     let n = bytes.len() as isize;
-    linux::recvfrom_no_address(fd, bytes, 0x100, 0) == n
+    let mut retries = 0usize;
+    loop {
+        let got = linux::recvfrom_no_address(fd, bytes, 0x100, 0);
+        if got == -4 && retries < crate::storage::MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return got == n;
+    }
 }
 
+// Retry only EINTR (-4) up to MAX_EINTR times; never loop on a partial send
+// that may have hit SO_SNDTIMEO after transferring bytes.
 #[never_panics]
 #[unconfined]
 pub fn push(fd: u32, bytes: &[u8]) -> bool
@@ -217,7 +227,16 @@ pub fn push(fd: u32, bytes: &[u8]) -> bool
     always io { specs.Own (specs.Push fd bytes.now io.old) io.log }
     ensures io { specs.Pushed fd bytes.now io.old io.new result }
 {
-    linux::sendto(fd, bytes, 0x4000, None, 0) == bytes.len() as isize
+    let n = bytes.len() as isize;
+    let mut retries = 0usize;
+    loop {
+        let sent = linux::sendto(fd, bytes, 0x4000, None, 0);
+        if sent == -4 && retries < crate::storage::MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return sent == n;
+    }
 }
 
 #[unconfined]

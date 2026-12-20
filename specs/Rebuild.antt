@@ -9,7 +9,8 @@ from Rattle.ratdis.specs.Consensus use Voter, Votes, has, quorum, intersection, 
 from Rattle.ratdis.specs.Election use position
 from Rattle.ratdis.specs.Wire use packet
 from Rattle.ratdis.specs.Release use Write
-from Rattle.ratdis.specs.Rename use Replacing, Replaced, ReplacingWith, ReplacedWith, Sync
+from Rattle.ratdis.specs.Rename use Replacing, Replaced, ReplacingWith, ReplacedWith, SyncTry, Sync
+from Rattle.ratdis.specs.Retry use WriteRun, ReadRun
 from Rattle.std.specs.System.Io use Exchange
 from RattleIntegers.Integer use pos
 from std.Bool use Bool, true, false
@@ -59,14 +60,14 @@ retirement id other group = packet id record {
 abbrev pub Sealing : ℕ → ℕ → replication-Identity → ℕ → ℕ → List Exchange → List Exchange → Type 0
 Sealing dir file id other group before log =
     Write file (retirement id other group) before log
-    ⊎ ((written : List Exchange) × (w : Write file (retirement id other group) before written)
-        × (w.call.result ≡ pos 60) × Replacing dir file pending permanent written log)
+    ⊎ ((written : List Exchange) × WriteRun file (retirement id other group) before written true
+        × Replacing dir file pending permanent written log)
 
 abbrev pub Sealed : ℕ → ℕ → replication-Identity → ℕ → ℕ → List Exchange → List Exchange → Bool → Type 0
 Sealed dir file id other group before after ok =
-    ((w : Write file (retirement id other group) before after) × (w.call.result ≢ pos 60) × (ok ≡ false))
-    ⊎ ((written : List Exchange) × (w : Write file (retirement id other group) before written)
-        × (w.call.result ≡ pos 60) × Replaced dir file pending permanent written after ok)
+    (WriteRun file (retirement id other group) before after false × (ok ≡ false))
+    ⊎ ((written : List Exchange) × WriteRun file (retirement id other group) before written true
+        × Replaced dir file pending permanent written after ok)
 
 abbrev pub Replacement : replication-Identity → replication-Identity → replication-Identity → Type 0
 Replacement a b t =
@@ -84,7 +85,7 @@ seed_promise id = promise id 0
 abbrev pub Witnessing : rebuild-Place → List ℕ → List Exchange → List Exchange → Type 0
 Witnessing p bytes before log =
     Read p.file 0 0 60 before log ⊎ ((mid : List Exchange)
-        × CompleteRead p.file 0 bytes before mid true × Sync p.dir mid log)
+        × CompleteRead p.file 0 bytes before mid true × SyncTry p.dir mid log)
 
 abbrev pub Witnessed : rebuild-Place → List ℕ → List Exchange → List Exchange → Type 0
 Witnessed p bytes before log =

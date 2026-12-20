@@ -2,7 +2,10 @@
 -- from that read is shared by validation, replay and the returned origin.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
 from Rattle.ratdis.types use startup-Origin
-from Rattle.ratdis.specs.Read use Read, Asked, Loaded, LoadedFor, Retains, JournalImage, Healthy, later, extends_one, extends_many
+from Rattle.ratdis.specs.Read use Read, Asked, Loaded, LoadedFor, Retains, JournalImage, Healthy, later, extends_one, extends_many, read_done_consistent
+from Rattle.ratdis.specs.Retry use ReadDone, ReadRun, read_run_retains, retried_retains, max_eintr
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl, subst
 from Rattle.ratdis.specs.Boundary use Ask, Inspected, Marker, recognized
 from Rattle.ratdis.specs.Hash use crc32c
 from Rattle.ratdis.specs.Wire use wal_tag
@@ -14,7 +17,6 @@ from RattleGenerated.Prelude use None, Some, Option, ⊤
 from native.List use get_or, take, length, take-length, take-append-drop, length-append
 from std.Bool use Bool, true, false
 from std.List use List, [], ◌∷◌, append-nil
-from std.Path use ◌≡◌, refl
 from std.Logic use ◌⊎◌
 
 abbrev pub Signature : ℕ → ℕ → List ℕ → Type 0
@@ -34,9 +36,10 @@ HeaderRead fd base = Read fd base 0 16
 
 abbrev pub TagRead : ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Bool → Type 0
 TagRead fd base count owner before after ok =
-    (r : Read fd base 0 16 before after)
-    × (ok ≡ true → (r.call.result ≡ pos 16) × Signature count owner (get_or r.call.received 0 []))
-    × (r.call.result ≡ pos 16 → Signature count owner (get_or r.call.received 0 []) → ok ≡ true)
+    (bytes : List ℕ) × (length bytes ≡ 16) × (read_ok : Bool)
+    × ReadRun fd base 0 16 bytes before after read_ok
+    × (ok ≡ true → (read_ok ≡ true) × Signature count owner bytes)
+    × (read_ok ≡ true → Signature count owner bytes → ok ≡ true)
 
 abbrev pub Scanning : ℕ → ℕ → ℕ → ℕ → ℕ → List Exchange → List Exchange → Type 0
 Scanning fd base end count owner before log =
@@ -47,7 +50,7 @@ abbrev pub Scanned : ℕ → ℕ → ℕ → ℕ → ℕ → Table → Table →
     List Exchange → List Exchange → ℕ → Type 0
 Scanned fd base end count owner initial current before after floor =
     (tagged : List Exchange) × TagRead fd base count owner before tagged true
-    × (16 + 60901 * (length after - length tagged) ≤ end + 60900)
+    × (60901 * (length after - length tagged) ≤ 65 * 65536 * (end - 16 + 60900))
     × Loaded fd base (length tagged) end initial (start current floor) after
     × Retains tagged after
     × LoadedFor fd base (length tagged) end count owner initial (start current floor) after
@@ -65,12 +68,17 @@ pub rejected_tag : (fd base end count owner : ℕ) (initial : Table)
     (before after : List Exchange) → 16 ≤ end → TagRead fd base count owner before after false →
     RejectedScan fd base end count owner initial before after
 rejected_tag fd base end count owner initial before after lo tag =
-    (extends_one before before after tag.0.call (omega, take-length before) tag.0.is_next,
+    let kept = read_run_retains fd base 0 16 tag.0 before after tag.2 tag.3 in
+    ((kept.0, kept.3),
         λ disk signature image good.
-        let ok = good.1 0 16 before after [] (omega) (append-nil after) tag.0 (omega only (lo, image.2)) in
-        let bytes = good.0 0 16 before after [] (omega) (append-nil after) tag.0 ok in
-        let accepted = tag.2 ok (grind only (signature, bytes.1)) in
-        grind only accepted)
+        let ok = good.1 0 16 tag.0 before after [] tag.2 (omega) (append-nil after) tag.3 (omega only (lo, image.2)) in
+        let done : ReadDone fd base 0 16 before 16 tag.0 after =
+            elim (subst (λ flag. ReadRun fd base 0 16 tag.0 before after flag) ok tag.3) [
+                inl full ↦ full.2 | inr bad ↦ absurd (grind only bad.0)
+            ] in
+        let got = read_done_consistent fd base (length before) 0 16 16 disk tag.0 before after (omega) done good.0 in
+        let match_sig : Signature count owner tag.0 = grind only (got.1, signature) in
+        absurd (grind only (tag.5 ok match_sig)))
 
 pub rejected_body : (fd base end count owner : ℕ) (initial : Table)
     (before tagged after : List Exchange) → TagRead fd base count owner before tagged true →
@@ -78,14 +86,14 @@ pub rejected_body : (fd base end count owner : ℕ) (initial : Table)
     ((disk : List ℕ) → JournalImage count owner end initial disk → Healthy fd base (length tagged) disk after → ⊥) →
     RejectedScan fd base end count owner initial before after
 rejected_body fd base end count owner initial before tagged after tag kept reject =
-    let first = extends_one before before tagged tag.0.call (omega, take-length before) tag.0.is_next in
-    (extends_many before tagged after first kept,
+    let first = read_run_retains fd base 0 16 tag.0 before tagged true (grind only (tag.3, tag.4)) in
+    (extends_many before tagged after (first.0, first.3) kept,
         λ disk _ image good. reject disk image (later fd base _ _ disk after first.0 good))
 
 pub from_replay : (fd base end count owner : ℕ) (initial current : Table)
     (before tagged after : List Exchange) (answer : Option ℕ) →
     TagRead fd base count owner before tagged true →
-    ((16 + 60901 * (length after - length tagged) ≤ end + 60900) × Retains tagged after
+    ((60901 * (length after - length tagged) ≤ 65 * 65536 * (end - 16 + 60900)) × Retains tagged after
         × elim answer [
             Some t ↦ LoadedFor fd base (length tagged) end count owner initial (start current t) after
           | None ↦ (disk : List ℕ) → JournalImage count owner end initial disk →
@@ -121,7 +129,11 @@ pub missing : (fd base size count owner : ℕ) (initial : Table) (before after :
     Inspected fd size before after None →
     RejectedOpen fd base size count owner initial before after
 missing fd base size count owner initial before after inspected end disk fits bounded sig image good attr =
-    let ok = attr after (omega, take-length after) inspected.0 in
+    let ok = attr after (omega, take-length after) record {
+        count = inspected.0.count; bound = inspected.0.bound; settled = inspected.0.settled;
+        retries = inspected.0.retries; call = inspected.0.call;
+        is_call = inspected.0.is_call; is_next = inspected.0.is_next
+    } in
     grind only (inspected.1 ok.0, recognized end size _ ok.1 fits bounded)
 
 pub rejected : (fd base size count owner actual : ℕ) (initial : Table)
@@ -129,11 +141,14 @@ pub rejected : (fd base size count owner actual : ℕ) (initial : Table)
     RejectedScan fd base actual count owner initial marked after →
     RejectedOpen fd base size count owner initial before after
 rejected fd base size count owner actual initial before marked after inspected failure end disk fits bounded sig image good attr =
-    let ok = attr marked failure.0 inspected.0 in
+    let ok = attr marked failure.0 record {
+        count = inspected.0.count; bound = inspected.0.bound; settled = inspected.0.settled;
+        retries = inspected.0.retries; call = inspected.0.call;
+        is_call = inspected.0.is_call; is_next = inspected.0.is_next
+    } in
     let equal : actual ≡ end = grind only (inspected.1 ok.0, recognized end size _ ok.1 fits bounded) in
-    let order : length before ≤ length marked =
-        grind only (inspected.0.is_next, length-append before [ inspected.0.call ]) in
-    failure.1 disk sig (grind only (image, equal)) (later fd base _ _ disk after order good)
+    let order = retried_retains _ before marked inspected.0 in
+    failure.1 disk sig (grind only (image, equal)) (later fd base _ _ disk after (omega only order.0) good)
 
 abbrev pub Opened : ℕ → ℕ → ℕ → ℕ → ℕ → Table → Table →
     List Exchange → List Exchange → Option startup-Origin → Type 0

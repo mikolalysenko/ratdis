@@ -198,6 +198,168 @@ pub(crate) fn component(name: &[u8]) -> Option<Vec<u8>>
     Some(bytes)
 }
 
+pub const MAX_EINTR: usize = 64;
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn write_all(fd: u32, bytes: &[u8]) -> bool
+    always io { specs.Own (specs.WritingAll fd bytes.now io.old) io.log }
+    ensures io { specs.WriteRun fd bytes.now io.old io.new result }
+{
+    let mut sent = 0usize;
+    let mut retries = 0usize;
+    while sent < bytes.len() {
+        let left = bytes.len() - sent;
+        let n = linux::write(fd, &bytes[sent..]);
+        if n == -4 {
+            if retries >= MAX_EINTR { return false; }
+            retries += 1;
+            continue;
+        }
+        if n <= 0 || n as usize > left {
+            return false;
+        }
+        sent += n as usize;
+        retries = 0;
+    }
+    true
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn pread_all(fd: u32, bytes: &mut [u8], offset: usize) -> bool
+    requires { offset + length bytes.old ≤ 1073741884 }
+    always io { specs.Own (specs.ReadingAll fd 0 offset (length bytes.old) io.old) io.log }
+    ensures io { specs.ReadRun fd 0 offset (length bytes.old) bytes.new io.old io.new result }
+{
+    let mut got = 0usize;
+    let mut retries = 0usize;
+    while got < bytes.len() {
+        let left = bytes.len() - got;
+        let n = linux::pread64(fd, &mut bytes[got..], offset + got);
+        if n == -4 {
+            if retries >= MAX_EINTR { return false; }
+            retries += 1;
+            continue;
+        }
+        if n <= 0 || n as usize > left {
+            return false;
+        }
+        got += n as usize;
+        retries = 0;
+    }
+    true
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn fsync_retry(fd: u32) -> bool
+    always io { specs.Own (specs.Retrying (specs.FsyncReq fd) io.old) io.log }
+    ensures io {
+        (r : specs.Retried (specs.FsyncReq fd) io.old io.new)
+        × (((r.call.result ≡ pos 0) × (result ≡ true))
+            ⊎ ((r.call.result ≢ pos 0) × (result ≡ false)))
+    }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::fsync(fd);
+        if n == -4 && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n == 0;
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn fdatasync_retry(fd: u32) -> bool
+    always io { specs.Own (specs.Retrying (specs.FdatasyncReq fd) io.old) io.log }
+    ensures io {
+        (r : specs.Retried (specs.FdatasyncReq fd) io.old io.new)
+        × (((r.call.result ≡ pos 0) × (result ≡ true))
+            ⊎ ((r.call.result ≢ pos 0) × (result ≡ false)))
+    }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::fdatasync(fd);
+        if n == -4 && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n == 0;
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn fsetxattr_retry(fd: u32, name: &[u8], value: &[u8], flags: u32) -> bool
+    requires { specs.Normal name.now × (0 < length value.now) }
+    always io { specs.Own (specs.Retrying (specs.FsetxattrReq fd name.now value.now flags) io.old) io.log }
+    ensures io {
+        (r : specs.Retried (specs.FsetxattrReq fd name.now value.now flags) io.old io.new)
+        × (((r.call.result ≡ pos 0) × (result ≡ true))
+            ⊎ ((r.call.result ≢ pos 0) × (result ≡ false)))
+    }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::fsetxattr(fd, name, Some(value), value.len(), flags);
+        if n == -4 && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n == 0;
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn fgetxattr_retry(fd: u32, name: &[u8], buf: &mut [u8]) -> isize
+    requires { specs.Normal name.now × (0 < length buf.old) × (length buf.old ≤ 65536) }
+    always io { specs.Own (specs.Retrying (specs.FgetxattrReq fd name.now (length buf.old)) io.old) io.log }
+    ensures io {
+        (r : specs.Retried (specs.FgetxattrReq fd name.now (length buf.old)) io.old io.new)
+        × (r.call.result ≡ result)
+        × (prev : List ℕ) × (length prev ≡ length buf.old) × specs.AreFilled [ (prev, buf.new) ] r.call.received
+    }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::fgetxattr(fd, name, buf);
+        if n == -4 && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n;
+    }
+}
+
+#[never_panics]
+#[unconfined]
+pub(crate) fn renameat2_retry(dir: u32, stage: &[u8], target: &[u8], flags: u32) -> bool
+    requires paths { specs.Normal stage.now × specs.Normal target.now }
+    requires mode { flags ≤ 1 }
+    always io { specs.Own (specs.Retrying (specs.Renameat2Req dir stage.now target.now flags) io.old) io.log }
+    ensures io {
+        (r : specs.Retried (specs.Renameat2Req dir stage.now target.now flags) io.old io.new)
+        × (((r.call.result ≡ pos 0) × (result ≡ true))
+            ⊎ ((r.call.result ≢ pos 0) × (result ≡ false)))
+    }
+{
+    let mut retries = 0usize;
+    loop {
+        let n = linux::renameat2(dir, stage, dir, target, flags);
+        if n == -4 && retries < MAX_EINTR {
+            retries += 1;
+            continue;
+        }
+        return n == 0;
+    }
+}
+
 #[never_panics]
 #[unconfined]
 pub(crate) fn swap(dir: u32, file: u32, stage: &[u8], target: &[u8]) -> bool
@@ -216,7 +378,7 @@ pub(crate) fn swap_with(dir: u32, file: u32, stage: &[u8], target: &[u8], flags:
     always io { specs.Own (specs.ReplacingWith dir file stage.now target.now flags io.old) io.log }
     ensures io { specs.ReplacedWith dir file stage.now target.now flags io.old io.new result }
 {
-    if linux::fsync(file) != 0 { return false; }
-    if linux::renameat2(dir, stage, dir, target, flags) != 0 { return false; }
-    linux::fsync(dir) == 0
+    if !fsync_retry(file) { return false; }
+    if !renameat2_retry(dir, stage, target, flags) { return false; }
+    fsync_retry(dir)
 }

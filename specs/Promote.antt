@@ -7,6 +7,7 @@ from Rattle.ratdis.specs.Confirm use Waiting, Confirmed
 from Rattle.ratdis.specs.Wire use packet
 from Rattle.ratdis.specs.Vote use receipt, Replied
 from Rattle.ratdis.specs.Release use Write, Marking, Marked
+from Rattle.ratdis.specs.Retry use WriteRun
 from Rattle.ratdis.specs.Rename use Replacing, Replaced
 from Rattle.ratdis.specs.Copy use Doing, Copied, prefix
 from Rattle.ratdis.specs.Read use Consistent
@@ -67,8 +68,7 @@ abbrev pub Cloning : ℕ → ℕ → ℕ → replication-Identity → consensus-
     List Exchange → List Exchange → Type 0
 Cloning dir src dst id next before log =
     Write dst (snapshot id next) before log ⊎
-    ((head : List Exchange) × (w : Write dst (snapshot id next) before head)
-        × (w.call.result ≡ pos 60)
+    ((head : List Exchange) × WriteRun dst (snapshot id next) before head true
         × (Doing src dst 60 next.bytes log ⊎
             ((ready : List Exchange) × Copied src dst 60 head next.bytes ready
                 × (Marking dst next.bytes ready log ⊎
@@ -78,8 +78,8 @@ Cloning dir src dst id next before log =
 abbrev pub Cloned : ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
     List Exchange → List Exchange → Type 0
 Cloned dir src dst id next before after =
-    (head ready stamped : List Exchange) × (w : Write dst (snapshot id next) before head)
-    × (w.call.result ≡ pos 60) × Copied src dst 60 head next.bytes ready
+    (head ready stamped : List Exchange) × WriteRun dst (snapshot id next) before head true
+    × Copied src dst 60 head next.bytes ready
     × Marked dst next.bytes ready stamped true × Replaced dir dst replica_stage replica_name stamped after true
 
 abbrev pub Adopting : ℕ → ℕ → ℕ → ℕ → replication-Identity → consensus-Position →
@@ -109,10 +109,10 @@ transmitted socket id ticket next msg before after actual expected same status s
 
 pub written : (dst : ℕ) (id : replication-Identity) (next : consensus-Position)
     (bytes : List ℕ) (before after : List Exchange) → bytes ≡ snapshot id next →
-    (w : Write dst bytes before after) → w.call.result ≡ pos 60 →
-    (h : Write dst (snapshot id next) before after) × (h.call.result ≡ pos 60)
-written dst id next bytes before after same w ok =
-    subst (λ tag. (h : Write dst tag before after) × (h.call.result ≡ pos 60)) same (w, ok)
+    WriteRun dst bytes before after true →
+    WriteRun dst (snapshot id next) before after true
+written dst id next bytes before after same w =
+    subst (λ tag. WriteRun dst tag before after true) same w
 
 -- A newly stamped WAL replays to the old table and clock under the same
 -- consistency premise as startup. The supplied lists exclude both headers.
@@ -125,7 +125,7 @@ pub inherited : (dir src dst : ℕ) (id : replication-Identity) (next : consensu
     (next.bytes ≤ length fresh) × (take next.bytes old ≡ take next.bytes fresh)
     × Run 16 initial (drop 16 (take next.bytes fresh)) accepted
 inherited dir src dst id next before after old fresh initial accepted published size left right prior =
-    let pages = published.5 in
+    let pages = published.4 in
     let same = prefix src dst 60 published.0 next.bytes published.1 pages.count
         old fresh pages.steps left right in
     (grind only (size, same.1, length-take next.bytes old, length-take next.bytes fresh),

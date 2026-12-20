@@ -1,5 +1,6 @@
 from Prim.Native.Nat use ℕ
 from Rattle.ratdis.specs.Release use Write, Marking, Marked
+from Rattle.ratdis.specs.Retry use WriteRun
 from Rattle.ratdis.specs.Rename use ReplacingWith, ReplacedWith
 from Rattle.std.specs.System.Io use Exchange
 from RattleIntegers.Integer use pos
@@ -19,15 +20,15 @@ active_wal = [ 114, 97, 116, 100, 105, 115, 46, 119, 97, 108, 0 ]
 abbrev pub Creating : (dir fd : ℕ) → List ℕ → List Exchange → List Exchange → Type 0
 Creating dir fd tag before log =
     Write fd tag before log
-    ⊎ ((ready : List Exchange) × (w : Write fd tag before ready) × (w.call.result ≡ pos 16)
+    ⊎ ((ready : List Exchange) × WriteRun fd tag before ready true
         × (Marking fd 16 ready log
             ⊎ ((stamped : List Exchange) × Marked fd 16 ready stamped true
                 × ReplacingWith dir fd initial_wal active_wal 1 stamped log)))
 
 abbrev pub Created : (dir fd : ℕ) → List ℕ → List Exchange → List Exchange → Bool → Type 0
 Created dir fd tag before after ok =
-    ((w : Write fd tag before after) × (w.call.result ≢ pos 16) × (ok ≡ false))
-    ⊎ ((ready : List Exchange) × (w : Write fd tag before ready) × (w.call.result ≡ pos 16)
+    (WriteRun fd tag before after false × (ok ≡ false))
+    ⊎ ((ready : List Exchange) × WriteRun fd tag before ready true
         × ((Marked fd 16 ready after false × (ok ≡ false))
             ⊎ ((stamped : List Exchange) × Marked fd 16 ready stamped true
                 × ReplacedWith dir fd initial_wal active_wal 1 stamped after ok)))

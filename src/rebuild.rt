@@ -45,7 +45,7 @@ pub fn seal(dir: u32, file: u32, id: Identity, other: u8, group: u64) -> bool
     ensures io { specs.Sealed dir file id other group io.old io.new result }
 {
     let packet = header(id, other, group);
-    if std::os::linux::write(file, &packet) != 60 { return false; }
+    if !crate::storage::write_all(file, &packet) { return false; }
     crate::storage::swap(dir, file, b"ratdis.retired.next\0", b"ratdis.retired\0")
 }
 
@@ -78,7 +78,7 @@ fn witness(place: Place, expected: &[u8; rpc::HEADER]) -> bool
     let mut buf = [0u8; rpc::HEADER];
     if !crate::resume::full(place.file, 0, &mut buf) { return false; }
     if !crate::policy::same(&buf, expected) { return false; }
-    std::os::linux::fsync(place.dir) == 0
+    crate::storage::fsync_retry(place.dir)
 }
 
 #[total]

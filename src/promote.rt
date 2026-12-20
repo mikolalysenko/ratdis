@@ -95,7 +95,7 @@ pub(crate) fn replace(dir: u32, src: u32, dst: u32, id: Identity, next: Position
 {
     if bytes.len() != rpc::MAX_BATCH { return false; }
     let packet = header(id, next);
-    if std::os::linux::write(dst, &packet) != 60 { return false; }
+    if !crate::storage::write_all(dst, &packet) { return false; }
     let (input, rest) = bytes.split_at_mut(rpc::CHUNK);
     if !crate::frontier::copy(src, dst, rpc::HEADER, next.bytes, input, &mut rest[..rpc::CHUNK]) {
         return false;

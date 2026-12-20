@@ -12,6 +12,8 @@ from Rattle.ratdis.specs.ValidatedTrace use Certified, extend_image
 from Rattle.ratdis.specs.Bridge use Stored, Eligible, end, whole, restart
 from Rattle.ratdis.specs.Replay use Recoverable
 from Rattle.ratdis.specs.Read use Healthy, JournalImage, Retains, extends_one, extends_many, later, Loaded
+from Rattle.ratdis.specs.Retry use retried_retains, read_run_retains
+from std.Bool use true
 from Rattle.ratdis.specs.Boundary use Ask, Marker, recognized
 from Rattle.ratdis.specs.Startup use Opened, Signature
 from Rattle.ratdis.specs.Pipeline use Settled
@@ -91,14 +93,18 @@ reopen fd base count owner initial expected current stable disk j before after (
     let inspected = opened.1 in
     let scan = opened.2 in
     let tagged = scan.0 in
-    let read = scan.1.0 in
-    let kept = extends_many marked tagged after
-        (extends_one marked marked tagged read.call (omega, take-length marked) read.is_next) scan.4 in
-    let answer = attr marked kept inspected.0 in
+    let read = scan.1 in
+    let read_kept = read_run_retains fd base 0 16 read.0 marked tagged true (grind only (read.3, read.4)) in
+    let kept = extends_many marked tagged after (read_kept.0, read_kept.3) scan.4 in
+    let answer = attr marked kept record {
+        count = inspected.0.count; bound = inspected.0.bound; settled = inspected.0.settled;
+        retries = inspected.0.retries; call = inspected.0.call;
+        is_call = inspected.0.is_call; is_next = inspected.0.is_next
+    } in
     let eq : r.end ≡ end j = grind only (inspected.1 answer.0,
         recognized (end j) (length disk) _ answer.1 ready.2 size) in
-    let order : length before ≤ length tagged = grind only (inspected.0.is_next,
-        length-append before [ inspected.0.call ], read.is_next, length-append marked [ read.call ]) in
+    let insp_kept = retried_retains _ before marked inspected.0 in
+    let order : length before ≤ length tagged = omega only (insp_kept.0, read_kept.0) in
     let reads = later fd base (length before) (length tagged) disk after order good in
     let loaded = subst (λ limit. Loaded fd base (length tagged) limit initial (start current r.floor) after)
         eq scan.3 in
