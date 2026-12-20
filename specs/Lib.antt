@@ -12,9 +12,9 @@ pub mod Allows
 pub mod Service
 pub from Service use service
 pub mod Client
-pub from Client use DataWord, Protocol, Control, Negotiated, Terminal
+pub from Client use DataWord, Protocol, Control, Negotiated, Terminal, Open, AuthAllowed, noauth_reply
 pub mod Pipeline
-pub from Pipeline use Settled, Parsed, Effect, Sequence, Stopped, BatchResult, queue, Deferred, Suffix as LogSuffix, Recorded, steady
+pub from Pipeline use Settled, Parsed, Effect, OpenEffect, AuthEffect, Sequence, Stopped, BatchResult, queue, Deferred, Suffix as LogSuffix, Recorded, steady
 pub mod Clock
 pub from Clock use millis, Tick, Sample, Starting, Started, Measured
 pub mod Multiplex

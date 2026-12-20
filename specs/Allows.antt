@@ -223,6 +223,8 @@ allowances = [
   ("auth::compress", allocations),
   ("auth::impl-Hasher", allocations),
   ("auth::mac", allocations),
+  ("auth::blake2s", allocations),
+  ("auth::scrub", allocations),
   ("auth::verify_tag", allocations),
   ("auth::tx_dir", allocations),
   ("auth::rx_dir", allocations),

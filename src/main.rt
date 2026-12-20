@@ -45,7 +45,7 @@ mod volatile;
 
 pub const VERSION: &str = "0.1.0";
 const USAGE: &str = "usage: ratdis [--port PORT] [--cluster BASE COUNT] [--idle-seconds N] [--max-clients N]
-              [--bind IP] [--advertise IP,IP,...] [--evict]
+              [--bind IP] [--advertise IP,IP,...] [--evict] [--requirepass-file PATH]
               [--dir DIRECTORY [--init | --init-only | --check | --recover] [--compact-at-mib N]]
               [--quorum GROUP IP:PORT IP:PORT IP:PORT [--standby] [--auth-file PATH]]
        ratdis --voter GROUP MEMBER OWNER COUNT --dir DIRECTORY --port PORT
@@ -64,6 +64,8 @@ A complete command or successful write renews it. Use --idle-seconds 0 to disabl
 Use --cluster BASE COUNT for 2 through 16384 owners on consecutive ports.
 Default 128 clients. Request 1 to 16384, with 16 file descriptors reserved.
 Use --evict in volatile mode (no --dir) for opt-in per-bucket clock eviction.
+Use --requirepass-file PATH (0600, single-link, 16..=512 printable ASCII bytes)
+to require client AUTH for the default user.
 Use a private directory (0700). Initialize once. --check validates without repair.
 After resolving a storage error, --recover rewrites the validated prefix offline.
 Compact after 512 MiB by default. Set either limit to zero to disable it.
@@ -129,6 +131,7 @@ struct Options {
     voter: Option<replication::Identity>,
     group: Option<quorum::Group>,
     auth_file: Option<String>,
+    requirepass_file: Option<String>,
     standby: bool,
     directory: Option<String>,
     init: bool,
@@ -158,6 +161,7 @@ fn options() -> Option<Options>
     let mut voter = None;
     let mut group = None;
     let mut auth_file = None;
+    let mut requirepass_file = None;
     let mut standby = false;
     let mut directory = None;
     let mut init = false;
@@ -204,6 +208,10 @@ fn options() -> Option<Options>
             let path = args.next()?;
             if path.is_empty() { return None; }
             auth_file = Some(path);
+        } else if arg == "--requirepass-file" && requirepass_file.is_none() {
+            let path = args.next()?;
+            if path.is_empty() { return None; }
+            requirepass_file = Some(path);
         } else if arg == "--voter" && voter.is_none() {
             let group = natural(args.next()?)?.parse::<u64>().ok()?;
             let member = natural(args.next()?)?.parse::<u8>().ok()?;
@@ -228,6 +236,7 @@ fn options() -> Option<Options>
         return None;
     }
     if standby && group.is_none() { return None; }
+    if requirepass_file.is_some() && (voter.is_some() || offline) { return None; }
     if auth_file.is_some() && group.is_none() && voter.is_none() { return None; }
     if group.is_some() && (directory.is_none() || offline || init || voter.is_some()) { return None; }
     if voter.is_some() && (init || cluster.is_some() || compact.is_some() || idle.is_some() || clients.is_some()
@@ -250,7 +259,7 @@ fn options() -> Option<Options>
         for _ in 0..count { hosts.push(Host::new(b"127.0.0.1")); }
     }
     let topology = cluster::Topology::new(port, base, count, hosts)?;
-    Some(Options { port, bind, voter, group, auth_file, standby, directory, init, topology, offline, recover,
+    Some(Options { port, bind, voter, group, auth_file, requirepass_file, standby, directory, init, topology, offline, recover,
         clients: clients.unwrap_or(128), compact: compact.unwrap_or(512 << 20), idle: idle.unwrap_or(300000), evict })
 }
 
@@ -382,12 +391,16 @@ fn run() -> io::Result<()> {
             if first == "--help" { return writeln!(io::stdout(), "{USAGE}"); }
         }
     }
-    let Some(Options { port, bind, voter, group, auth_file, standby, directory, init, topology, offline, recover, compact, idle, clients, evict }) = options() else {
+    let Some(Options { port, bind, voter, group, auth_file, requirepass_file, standby, directory, init, topology, offline, recover, compact, idle, clients, evict }) = options() else {
         let _ = writeln!(io::stderr(), "{USAGE}");
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let key = match auth_file {
         Some(path) => Some(auth::load(path.as_str())?),
+        None => None,
+    };
+    let requirepass = match requirepass_file {
+        Some(path) => Some(auth::load_password(path.as_str())?),
         None => None,
     };
     if let Some(id) = voter {
@@ -417,7 +430,7 @@ fn run() -> io::Result<()> {
             let clock = clock::Clock::start(log.floor)?;
             let listener = TcpListener::bind((bind, port))?;
             let mut store = command::Store { cache, journal: Some(log), topology };
-            net::serve(listener, &mut store, idle, clock, clients)
+            net::serve(listener, &mut store, idle, clock, clients, &requirepass)
         }
         None => {
             let (k0, k1) = random_seed()?;
@@ -425,7 +438,7 @@ fn run() -> io::Result<()> {
             let clock = clock::Clock::start(0)?;
             let listener = TcpListener::bind((bind, port))?;
             let mut none: Option<journal::Journal> = None;
-            net::serve_volatile(listener, &mut cache, &topology, &mut none, idle, clock, clients)
+            net::serve_volatile(listener, &mut cache, &topology, &mut none, idle, clock, clients, &requirepass)
         }
     }
 }

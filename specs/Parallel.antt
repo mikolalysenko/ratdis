@@ -8,6 +8,7 @@ from Rattle.ratdis.specs.Routing use Configured, Target, exclusive
 from Rattle.ratdis.specs.Partition use valid
 from Rattle.ratdis.specs.Dispatch use Command
 from Rattle.ratdis.specs.Pipeline use Parsed, Effect
+from Rattle.ratdis.specs.Client use Open
 from Rattle.ratdis.specs.Store use Served, Sound
 from Rattle.ratdis.specs.Bridge use issued, end, Stored
 from Rattle.ratdis.specs.Transition use Table, start
@@ -41,7 +42,7 @@ Staged n x s t =
     (s.topology.count ≡ n) × (s.topology.owner ≡ owner x) × Configured s.topology
     × (x.work.key ≡ x.action.key.now) × Target n x.work.key x.work.slot (owner x)
     × Parsed x.bytes x.frame × Command x.frame x.sample x.action
-    × Effect x.frame x.sample s t x.first x.last x.prefix x.output
+    × Open x.first × Effect x.frame x.sample s t x.first x.last x.prefix x.output
 
 -- The target is local. The response and the two journals satisfy the
 -- served relation, including capacity errors and expiry observations.
@@ -49,12 +50,16 @@ pub served : (n : ℕ) (x : Access) (s t : command-Store) → Staged n x s t →
     (i : ℕ) × (hit : Bool) × Served s.cache.buckets t.cache.buckets s.journal t.journal
         x.action x.sample x.first.three x.prefix x.output i hit
 served n x s t step =
-    let target : Target s.topology.count x.action.key.now x.work.slot s.topology.owner =
-        grind only (step.0, step.1, step.3, step.4) in
-    elim (step.7.1 x.action step.6) [
-        inl remote ↦ absurd (exclusive s.topology x.action.key.now x.prefix x.output
-            step.2 (inr (x.work.slot, target)) remote.1)
-      | inr local ↦ (local.1, local.2, local.3)
+    elim step.8 [
+        inl auth ↦ absurd (grind only (auth.2, auth.3, step.7, step.6))
+      | inr unlocked ↦
+            let target : Target s.topology.count x.action.key.now x.work.slot s.topology.owner =
+                grind only (step.0, step.1, step.3, step.4) in
+            elim (unlocked.1.1 x.action step.6) [
+                inl remote ↦ absurd (exclusive s.topology x.action.key.now x.prefix x.output
+                    step.2 (inr (x.work.slot, target)) remote.1)
+              | inr local ↦ (local.1, local.2, local.3)
+            ]
     ]
 
 pub disjoint : (n : ℕ) (x y : Access) (a b c d : command-Store) →
@@ -70,13 +75,13 @@ Step n x s t = (mid : command-Store) × Staged n x s mid × Boundary mid t
 
 pub recorded : (n : ℕ) (x : Access) (s t : command-Store) → Step n x s t → Chain s t
 recorded n x s t step =
-    let change = issued x.frame x.sample s step.0 x.first x.last x.prefix x.output step.1.7 in
+    let change = issued x.frame x.sample s step.0 x.first x.last x.prefix x.output step.1.8 in
     follow s step.0 t (pending s step.0 change) (boundary step.0 t step.2)
 
 pub sound : (n : ℕ) (x : Access) (s t : command-Store) → Step n x s t →
     Sound s.cache.buckets → Sound t.cache.buckets
 sound n x s t step prior =
-    let next = step.1.7.6 prior in
+    let next : Sound step.0.cache.buckets = elim step.1.8 [ inl auth ↦ grind only (auth.0, prior) | inr unlocked ↦ unlocked.1.6 prior ] in
     elim step.2 [
         inl steady ↦ grind only (steady, next)
       | inr done ↦ grind only (done.2, next)

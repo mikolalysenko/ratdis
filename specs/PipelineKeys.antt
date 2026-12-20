@@ -10,21 +10,21 @@ from Rattle.ratdis.specs.Bindings use Observe, refines
 from Rattle.ratdis.specs.KeyHistory use Decision, project, unique, binding
 from Rattle.ratdis.specs.Store use Sound
 from Rattle.ratdis.specs.Pipeline use Parsed, Effect, History, BatchResult
-from Rattle.ratdis.specs.Dispatch use Command, MultiFrame
-from Rattle.ratdis.specs.Client use Control, Protocol
+from Rattle.ratdis.specs.Dispatch use Command, MultiFrame, name
+from Rattle.ratdis.specs.Client use Control, Protocol, Open, AuthAllowed, noauth_reply
 from Rattle.ratdis.specs.Routing use Local, Moved
 from RattleGenerated.Prelude use Option
 from native.List use drop
 from std.Bool use Bool, true, false
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌, refl, subst, sym
-from std.Logic use ◌⊎◌, inl, inr
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
 
 -- No classification premise is needed. Every matching command must
 -- satisfy its rule, and a state change requires such a local command.
-abbrev pub FrameStep : resp-Frame → ℕ → cluster-Topology → List ℕ → Option Entry → Option Entry →
+abbrev pub OpenFrameStep : resp-Frame → ℕ → cluster-Topology → List ℕ → Option Entry → Option Entry →
     client-Session → client-Session → List ℕ → List ℕ → Type 0
-FrameStep f now top key old new first last prefix output =
+OpenFrameStep f now top key old new first last prefix output =
     ((q : kv-Action) → Command f now q →
         ((old ≡ new) × Moved top q.key.now prefix output)
         ⊎ (Local top q.key.now × Decision key old q now first.three prefix output new))
@@ -34,11 +34,32 @@ FrameStep f now top key old new first last prefix output =
     × (first.close ≡ false) × Protocol f first last
     × ((reply : List ℕ) × (output ≡ prefix ++ reply) × Control f top reply)
 
+abbrev pub AuthFrameStep : resp-Frame → Option Entry → Option Entry →
+    client-Session → client-Session → List ℕ → List ℕ → Type 0
+AuthFrameStep f old new first last prefix output =
+    (old ≡ new) × (first.close ≡ false) × (first.auth_required ≡ true)
+    × ((first.authed ≡ false) ⊎ (name f ≡ [ 97, 117, 116, 104 ]) ⊎ (name f ≡ [ 104, 101, 108, 108, 111 ]))
+    × (last.id ≡ first.id) × (last.auth_required ≡ first.auth_required)
+    × (first.authed ≡ false → (AuthAllowed f → ⊥) → (output ≡ prefix ++ noauth_reply) × (last ≡ first))
+    × (last.close ≡ true → (name f ≡ [ 113, 117, 105, 116 ]) × (f.count ≡ 1))
+    × (name f ≡ [ 113, 117, 105, 116 ] → f.count ≡ 1 → (last.close ≡ true) × (output ≡ prefix ++ [ 43, 79, 75, 13, 10 ]))
+    × (name f ≢ [ 104, 101, 108, 108, 111 ] → last.three ≡ first.three)
+    × (reply : List ℕ) × (output ≡ prefix ++ reply)
+
+abbrev pub FrameStep : resp-Frame → ℕ → cluster-Topology → List ℕ → Option Entry → Option Entry →
+    client-Session → client-Session → List ℕ → List ℕ → Type 0
+FrameStep f now top key old new first last prefix output =
+    AuthFrameStep f old new first last prefix output
+    ⊎ (Open first × OpenFrameStep f now top key old new first last prefix output)
+
 pub frame : (f : resp-Frame) (now : ℕ) (key : List ℕ) (old : Option Entry) (a b : command-Store)
     (first last : client-Session) (prefix output : List ℕ) →
     Effect f now a b first last prefix output → Sound a.cache.buckets → Observe a.cache.buckets key now old →
     (new : Option Entry) × Observe b.cache.buckets key now new × FrameStep f now a.topology key old new first last prefix output
-frame f now key old a b first last prefix output step sound before =
+frame f now key old a b first last prefix output (inl auth) sound before =
+    (old, subst (λ (s : command-Store). Observe s.cache.buckets key now old) auth.0 before,
+        inl (refl, auth.1, auth.2, auth.3, auth.4, auth.5, auth.6, auth.7, auth.8, auth.9, auth.10, auth.11))
+frame f now key old a b first last prefix output (inr (unlocked, step)) sound before =
     let answer : (q : kv-Action) → Command f now q →
             (new : Option Entry) × Observe b.cache.buckets key now new ×
             (((old ≡ new) × Moved a.topology q.key.now prefix output)
@@ -73,10 +94,10 @@ frame f now key old a b first last prefix output step sound before =
                     (found.0, found.1, inr (inr multi.0))
             ]
         ] in
-    (changed.0, changed.1, ((λ q command.
+    (changed.0, changed.1, inr (unlocked, ((λ q command.
         let value = answer q command in
         let eq = unique b.cache.buckets key now value.0 changed.0 value.1 changed.1 in
-        grind only (value.2, eq)), changed.2, step.3, step.4, step.5))
+        grind only (value.2, eq)), changed.2, step.3, step.4, step.5)))
 
 abbrev pub Transcript : List ℕ → ℕ → cluster-Topology → List ℕ → Option Entry → client-Session → List ℕ →
     ℕ → Option Entry → client-Session → List ℕ → ℕ → Type 0
@@ -103,7 +124,8 @@ history bytes now key old a first prefix at b last output (suc n) trace valid be
     let current = frame trace.4 now key prev.0 mid b trace.2 last trace.3 output trace.8 prev.1 prev.3 in
     let step = subst (λ top. FrameStep trace.4 now top key prev.0 current.0 trace.2 last trace.3 output)
         (sym prev.2) current.2 in
-    (current.0, trace.8.6 prev.1, grind only (prev.2, trace.8.0), current.1,
+    (current.0, elim trace.8 [ inl auth ↦ grind only (auth.0, prev.1) | inr unlocked ↦ unlocked.1.6 prev.1 ],
+        elim trace.8 [ inl auth ↦ grind only (prev.2, auth.0) | inr unlocked ↦ grind only (prev.2, unlocked.1.0) ], current.1,
         (trace.0, prev.0, trace.2, trace.3, trace.4, prev.4, trace.6, trace.7, step))
 
 abbrev pub Batch : List ℕ → ℕ → cluster-Topology → List ℕ → Option Entry → client-Session → List ℕ →

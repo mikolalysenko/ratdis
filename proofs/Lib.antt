@@ -256,7 +256,7 @@ from Rattle.ratdis.crate.needs use replication-impl-Message-receive-io-returns-t
 from Rattle.ratdis.specs.Ship use Shipped
 
 from Rattle.ratdis.specs.Dispatch use ascii, fold, name, Command, StringCommand, arg, del_multi_cost, mset_cost
-from Rattle.ratdis.specs.Client use DataWord
+from Rattle.ratdis.specs.Client use DataWord, Open
 from Rattle.ratdis.specs.Codec use exact_width
 from native.Bool use ltb, leb
 from std.Bool use cond
@@ -308,7 +308,7 @@ from Rattle.ratdis.crate.needs use frontier-inspect-io-returns-then-fgetxattr_re
     frontier-inspect-io-returns-goal
 from std.Path use ap
 from native.List use get_elem?, take_of_length-le, length-replicate
-from Rattle.ratdis.specs.Pipeline use Parsed, dispatch, queue_length, map_effect
+from Rattle.ratdis.specs.Pipeline use Parsed, dispatch, queue_length, map_effect, Effect, AuthEffect
 from Rattle.ratdis.specs.Receive use shifted, buffered, counted, Received, recorded
 from Rattle.ratdis.crate.needs use net-receive-io-returns-goal,
     net-impl-Peer-prepare-io-returns-then-n-eq-goal,
@@ -318,6 +318,7 @@ from RattleIntegers.Integer use pos
 from native.List use take-add, drop-take
 from Rattle.ratdis.crate.needs use net-impl-Peer-process-returns-clause-processed-goal, net-impl-Peer-process-returns-clause-recording-goal
 from Rattle.ratdis.crate.needs use net-consume-loop-pos-preserved-goal,
+    net-consume_volatile-loop-pos-preserved-goal,
     net-consume-returns-then-deferred-clause-serial-goal,
     net-consume-returns-then-sub-lt8192-clause-stopped-goal,
     net-consume-returns-then-not-close-clause-stopped-goal
@@ -2463,8 +2464,10 @@ net-consume-returns-then-deferred-clause-serial _ known =
     let f = known.borrow-parse.new in
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
+    let unlocked : Open cur.session =
+        grind only (known.auth_dispatch.ensures.handled, known.if-not-auth_dispatch.is) in
     let effect = map_effect f args.now cur.store cur.session cur.out
-        (known.deferred.ensures.valid known.if-deferred.is).0 (grind) in
+        (known.deferred.ensures.valid known.if-deferred.is).0 (grind) unlocked in
     let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
         f cur.store cur.session (cur.out ++ cur.store.topology.slots) cur.invariant.6 parsed effect in
     grind (trace)
@@ -2474,64 +2477,116 @@ pub net-consume-loop-pos-preserved {𝓁} : ⦃the-string-String-read : string-S
 net-consume-loop-pos-preserved _ known =
     let cur = known.loop-pos in
     let args = known.args in
-    let step = known.execute.ensures in
     let f = known.borrow-parse.new in
     let parsed : Parsed (drop cur.pos args.bytes.now) f =
         grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
-    let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
-        f known.borrow-execute-in-Ok.new known.borrow-execute-in-Ok-2.new known.borrow-execute.new cur.invariant.6 parsed
-        (grind only step.topology, step.effect, step.safe, grind, step.protocol, step.output, step.valid) in
-    let nonempty : charge args.store.old.journal args.now < charge known.borrow-execute-in-Ok.new.journal args.now →
-        0 < length known.borrow-execute.new = λ grew.
-        elim step.safe [
-            inl same ↦
-                let grown = cur.invariant.5 (grind only (same, grew)) in
-                let ext = ap length step.output.1 in
-                omega only (grown, ext, length-append cur.out step.output.0)
-          | inr rest ↦ elim rest [
-                inl cmd ↦
-                    elim (step.effect cmd.0 cmd.1) [
-                        inl moved ↦ grind only (moved.1.4, length-append)
-                      | inr local ↦
-                            let h = local.3.3 in
-                            let b = bucket cmd.0.key.now in
-                            let es = get_or cur.store.cache.buckets b [] in
-                            let chosen = effective cmd.0 es local.1 local.2 in
-                            let ne = answer_nonempty es b local.1 local.2 chosen args.now cur.store.journal cur.session.three in
-                            grind only (h, ne, length-append)
-                    ]
-              | inr multi ↦ omega only multi.2
-            ]
-        ] in
     let start_eq : known.match-journal.start ≡ charge args.store.old.journal args.now =
         grind only known.match-journal.branch in
-    let budget_ok : charge known.borrow-execute-in-Ok.new.journal args.now ≤ charge args.store.old.journal args.now + 12072 =
-        elim known.after-match-journal.branch [
-            inl s ↦
-                let cur_eq : s.charge.result ≡ charge cur.store.journal args.now =
-                    grind only (s.in-Some-journal.is, s.charge.ensures.value) in
-                omega only (s.if-saturating_sub-sub.is, s.saturating_sub.ensures.value,
-                    start_eq, cur_eq, s.cost-need.ensures.exact,
-                    s.cost-need.ensures.bound, step.budget)
-          | inr n ↦
-                let none_eq : cur.store.journal ≡ None = grind only n.in-None-journal.is in
-                let new_none : known.borrow-execute-in-Ok.new.journal ≡ None =
-                    elim step.safe [
-                        inl same ↦ grind only (same, none_eq)
-                      | inr rest ↦ elim rest [
-                            inl cmd ↦ elim (step.effect cmd.0 cmd.1) [
-                                inl moved ↦ grind only (moved.0, none_eq)
-                              | inr local ↦ grind only (local.3.1, none_eq)
+    elim known.if-not-auth_dispatch.branch [
+        inl run ↦
+            let step = run.execute.ensures in
+            let unlocked : Open cur.session =
+                grind only (known.auth_dispatch.ensures.handled, run.if-not-auth_dispatch.is) in
+            let sess_eq : known.borrow-auth_dispatch-in-Ok.new ≡ cur.session =
+                grind only (known.auth_dispatch.ensures.handled, run.if-not-auth_dispatch.is) in
+            let out_eq : known.borrow-auth_dispatch.new ≡ cur.out =
+                grind only (known.auth_dispatch.ensures.handled, run.if-not-auth_dispatch.is) in
+            let effect : Effect f args.now cur.store run.borrow-execute-then-not-auth_dispatch.new cur.session run.borrow-execute-then-not-auth_dispatch-2.new cur.out run.borrow-execute.new =
+                inr (unlocked, (grind only step.topology,
+                    grind only (sess_eq, out_eq, step.effect),
+                    grind only (out_eq, step.safe),
+                    grind,
+                    grind only (sess_eq, step.protocol),
+                    grind only (out_eq, step.output),
+                    step.valid)) in
+            let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
+                f run.borrow-execute-then-not-auth_dispatch.new run.borrow-execute-then-not-auth_dispatch-2.new run.borrow-execute.new cur.invariant.6 parsed effect in
+            let nonempty : charge args.store.old.journal args.now < charge run.borrow-execute-then-not-auth_dispatch.new.journal args.now →
+                0 < length run.borrow-execute.new = λ grew.
+                elim step.safe [
+                    inl same ↦
+                        let grown = cur.invariant.5 (grind only (same, grew)) in
+                        let ext = ap length step.output.1 in
+                        grind only (grown, ext, out_eq, length-append cur.out step.output.0)
+                  | inr rest ↦ elim rest [
+                        inl cmd ↦
+                            elim (step.effect cmd.0 cmd.1) [
+                                inl moved ↦ grind only (moved.1.4, length-append)
+                              | inr local ↦
+                                    let h = local.3.3 in
+                                    let b = bucket cmd.0.key.now in
+                                    let es = get_or cur.store.cache.buckets b [] in
+                                    let chosen = effective cmd.0 es local.1 local.2 in
+                                    let ne = answer_nonempty es b local.1 local.2 chosen args.now cur.store.journal cur.session.three in
+                                    grind only (h, ne, length-append)
                             ]
-                          | inr multi ↦ grind only (multi.1.1, none_eq)
-                        ]
-                    ] in
-                grind only new_none
-        ] in
-    (step.shape, step.valid cur.invariant.1, grind only (step.topology, cur.invariant.2),
-        omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
-        budget_ok,
-        nonempty, grind only (trace, known.pos.is))
+                      | inr multi ↦ omega only multi.2
+                    ]
+                ] in
+            let budget_ok : charge run.borrow-execute-then-not-auth_dispatch.new.journal args.now ≤ charge args.store.old.journal args.now + 12072 =
+                elim run.after-match-journal.branch [
+                    inl s ↦
+                        let cur_eq : s.charge.result ≡ charge cur.store.journal args.now =
+                            grind only (s.in-Some-journal.is, s.charge.ensures.value) in
+                        omega only (s.if-saturating_sub-sub.is, s.saturating_sub.ensures.value,
+                            start_eq, cur_eq, s.cost-need.ensures.exact,
+                            s.cost-need.ensures.bound, step.budget)
+                  | inr n ↦
+                        let none_eq : cur.store.journal ≡ None = grind only n.in-None-journal.is in
+                        let new_none : run.borrow-execute-then-not-auth_dispatch.new.journal ≡ None =
+                            elim step.safe [
+                                inl same ↦ grind only (same, none_eq)
+                              | inr rest ↦ elim rest [
+                                    inl cmd ↦ elim (step.effect cmd.0 cmd.1) [
+                                        inl moved ↦ grind only (moved.0, none_eq)
+                                      | inr local ↦ grind only (local.3.1, none_eq)
+                                    ]
+                                  | inr multi ↦ grind only (multi.1.1, none_eq)
+                                ]
+                            ] in
+                        grind only new_none
+                ] in
+            (grind only (run.store-is, step.shape),
+                grind only (run.store-is, step.valid cur.invariant.1),
+                grind only (run.store-is, step.topology, cur.invariant.2),
+                omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
+                grind only (run.store-is, budget_ok),
+                grind only (run.store-is, run.out-is, nonempty),
+                grind only (run.store-is, run.session-is, run.out-is, trace, known.pos.is))
+      | inr did ↦
+            let auth : AuthEffect f cur.store cur.store cur.session known.borrow-auth_dispatch-in-Ok.new cur.out known.borrow-auth_dispatch.new =
+                grind only (known.auth_dispatch.ensures.handled, did.if-not-auth_dispatch.is, known.if-not-close.is) in
+            let trace = dispatch args.bytes.now args.now args.store.old args.session.old args.out.old cur.pos cur.store cur.session cur.out
+                f cur.store known.borrow-auth_dispatch-in-Ok.new known.borrow-auth_dispatch.new cur.invariant.6 parsed (inl auth) in
+            (grind only (did.store-is, cur.invariant.0),
+                grind only (did.store-is, cur.invariant.1),
+                grind only (did.store-is, cur.invariant.2),
+                omega only (cur.invariant.3, parsed.3, length-drop cur.pos args.bytes.now, known.pos.is),
+                grind only (did.store-is, cur.invariant.4),
+                (λ _. grind only (did.out-is, auth.11, auth.12, length-append cur.out auth.10)),
+                grind only (did.store-is, did.session-is, did.out-is, trace, known.pos.is))
+    ]
+
+pub net-consume_volatile-loop-pos-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    net-consume_volatile-loop-pos-preserved-goal {𝓁}
+net-consume_volatile-loop-pos-preserved _ known =
+    let cur = known.loop-pos in
+    let parsed : Parsed (drop cur.pos known.args.bytes.now) known.borrow-parse.new =
+        grind only (known.checked_subslice.ensures.picks, known.parse.ensures.value, known.in-Ok.is) in
+    elim known.if-not-auth_dispatch.branch [
+        inl run ↦
+            let k = run.execute.ensures.keyed in
+            (grind only (run.cache-is, k.0, cur.invariant.0),
+             grind only (run.cache-is, k.1, cur.invariant.1),
+             λ k0 k1 seed valid.
+                 grind only (run.cache-is, k.2 k0 k1 (grind only (cur.invariant.0, seed)) (cur.invariant.2 k0 k1 seed valid)),
+             omega only (cur.invariant.3, parsed.3, length-drop cur.pos known.args.bytes.now, known.pos.is))
+      | inr did ↦
+            (grind only (did.cache-is, cur.invariant.0),
+             grind only (did.cache-is, cur.invariant.1),
+             grind only (did.cache-is, cur.invariant.2),
+             omega only (cur.invariant.3, parsed.3, length-drop cur.pos known.args.bytes.now, known.pos.is))
+    ]
 
 pub net-consume-returns-then-sub-lt8192-clause-stopped {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     net-consume-returns-then-sub-lt8192-clause-stopped-goal {𝓁}
@@ -4156,7 +4211,7 @@ net-serve-loop-j-3-preserved _ known =
 pub net-admit-returns-then-not-activate-clause-slots {𝓁} : net-admit-returns-then-not-activate-clause-slots-goal {𝓁}
 net-admit-returns-then-not-activate-clause-slots known =
     let cur = known.loop-attempts in
-    let valid = claimed_slot known.args.now cur.next_id known.borrow-activate.new cur.peers cur.free
+    let valid = claimed_slot known.args.now cur.next_id known.borrow-activate.new known.args.auth_required cur.peers cur.free
         known.borrow-activate-in-Ok.new known.borrow-activate-in-Ok-2.new
         known.activate.ensures.change cur.invariant.1 in
     grind only (known.end-peers, known.end-free, valid)
@@ -4165,7 +4220,7 @@ pub net-admit-loop-attempts-preserved-2 {𝓁} : net-admit-loop-attempts-preserv
 net-admit-loop-attempts-preserved-2 known =
     let cur = known.loop-attempts in
     (omega only (known.loop-attempts-test.is, known.attempts.is),
-     claimed_slot known.args.now cur.next_id known.borrow-activate.new cur.peers cur.free
+     claimed_slot known.args.now cur.next_id known.borrow-activate.new known.args.auth_required cur.peers cur.free
         known.borrow-activate-in-Ok.new known.borrow-activate-in-Ok-2.new
         known.activate.ensures.change cur.invariant.1)
 
@@ -6442,6 +6497,7 @@ volatile-execute-returns-then-dispatch-clause-protocol _ known =
     let nc = known.dispatch.ensures.not_ctl known.if-dispatch.is in
     let eq = known.end-session in
     (grind only eq,
+     grind only eq,
      λ c. absurd (grind only (eq, known.requires.open, c)),
      λ t. elim t [
          inl q ↦ absurd (nc.2 q.0)
@@ -6449,7 +6505,8 @@ volatile-execute-returns-then-dispatch-clause-protocol _ known =
      ],
      λ h. absurd (nc.6 h),
      λ _ _. grind only eq,
-     λ h _. absurd (nc.5 h))
+     λ h _. absurd (nc.5 h),
+     λ h. absurd (nc.6 h))
 
 pub command-impl-Store-execute-returns-then-is_collection-clause-protocol {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
     command-impl-Store-execute-returns-then-is_collection-clause-protocol-goal {𝓁}
@@ -6459,6 +6516,7 @@ command-impl-Store-execute-returns-then-is_collection-clause-protocol _ known =
         grind only (known.element-request-args.is, known.ranges.request-args-length) in
     let eq = known.end-session in
     (grind only eq,
+     grind only eq,
      λ c. absurd (grind only (eq, known.requires.open, c)),
      λ t. elim t [
          inl q ↦ absurd (nc0.2 (same ∙ q.0))
@@ -6466,7 +6524,8 @@ command-impl-Store-execute-returns-then-is_collection-clause-protocol _ known =
      ],
      λ h. absurd (nc0.6 (same ∙ h)),
      λ _ _. grind only eq,
-     λ h _. absurd (nc0.5 (same ∙ h)))
+     λ h _. absurd (nc0.5 (same ∙ h)),
+     λ h. absurd (nc0.6 (same ∙ h)))
 
 pub coll_live-write_header_byte-returns-clause-output {𝓁} : coll_live-write_header_byte-returns-clause-output-goal {𝓁}
 coll_live-write_header_byte-returns-clause-output known =

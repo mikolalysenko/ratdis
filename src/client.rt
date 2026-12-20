@@ -10,17 +10,23 @@ const UNKNOWN: &[u8] = b"-ERR unknown command\r\n";
 const SYNTAX: &[u8] = b"-ERR syntax error\r\n";
 const BAD_NAME: &[u8] = b"-ERR Client names cannot contain spaces, newlines or special characters.\r\n";
 const NO_PASSWORD: &[u8] = b"-ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?\r\n";
+const NOAUTH: &[u8] = b"-NOAUTH Authentication required.\r\n";
+const WRONGPASS: &[u8] = b"-WRONGPASS invalid username-password pair or user is disabled.\r\n";
+const AUTH_ARITY: &[u8] = b"-ERR wrong number of arguments for 'auth' command\r\n";
+const QUIT_ARITY: &[u8] = b"-ERR wrong number of arguments for 'quit' command\r\n";
 
 pub struct Session {
     pub id: u64,
     pub three: bool,
     pub close: bool,
+    pub auth_required: bool,
+    pub authed: bool,
     name: Vec<u8>,
     library: Vec<u8>,
     release: Vec<u8>,
 }
 
-ghost { from native.List use get_elem? };
+ghost { from native.List use get_elem?, get_or };
 
 #[total]
 fn printable(bytes: &[u8]) -> bool
@@ -79,17 +85,70 @@ fn decimal_bulk(out: &mut Vec<u8>, n: u64) {
     resp::bulk(out, &buf[at..]);
 }
 
+#[total]
+fn check_pass(expected: &[u8; 32], user: &[u8], password: &[u8]) -> bool
+    ensures user_exact { result ≡ true → user.now ≡ [ 100, 101, 102, 97, 117, 108, 116 ] }
+{
+    let actual = crate::auth::blake2s(password);
+    let pw_ok = crate::auth::verify_tag(expected, &actual);
+    let user_ok = crate::policy::same(user, b"default");
+    pw_ok && user_ok
+}
+
 impl Session {
     #[total]
     pub fn new(id: u64) -> Self
-        ensures { (result.id ≡ id) × (result.three ≡ false) × (result.close ≡ false) × (result.name ≡ []) × (result.library ≡ []) × (result.release ≡ []) }
+        ensures {
+            (result.id ≡ id) × (result.three ≡ false) × (result.close ≡ false)
+            × (result.auth_required ≡ false) × (result.authed ≡ true)
+            × (result.name ≡ []) × (result.library ≡ []) × (result.release ≡ [])
+        }
     {
-        Self { id, three: false, close: false, name: Vec::new(), library: Vec::new(), release: Vec::new() }
+        Self::new_with_auth(id, false)
+    }
+
+    #[total]
+    pub fn new_with_auth(id: u64, auth_required: bool) -> Self
+        ensures {
+            (result.id ≡ id) × (result.three ≡ false) × (result.close ≡ false)
+            × (result.auth_required ≡ auth_required) × (result.authed ≡ cond auth_required false true)
+            × (result.name ≡ []) × (result.library ≡ []) × (result.release ≡ [])
+        }
+    {
+        Self { id, three: false, close: false, auth_required, authed: !auth_required, name: Vec::new(), library: Vec::new(), release: Vec::new() }
+    }
+
+    #[total]
+    fn write_hello(&self, three: bool, cluster: bool, out: &mut Vec<u8>)
+        ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+    {
+        let mut reply = Vec::new();
+        if three { reply.extend_from_slice(b"%7\r\n"); }
+        else { reply.extend_from_slice(b"*14\r\n"); }
+        resp::bulk(&mut reply, b"server");
+        resp::bulk(&mut reply, b"ratdis");
+        resp::bulk(&mut reply, b"version");
+        resp::bulk(&mut reply, crate::VERSION.as_bytes());
+        resp::bulk(&mut reply, b"proto");
+        integer(&mut reply, if three { 3 } else { 2 });
+        resp::bulk(&mut reply, b"id");
+        integer(&mut reply, self.id);
+        resp::bulk(&mut reply, b"mode");
+        if cluster { resp::bulk(&mut reply, b"cluster"); }
+        else { resp::bulk(&mut reply, b"standalone"); }
+        resp::bulk(&mut reply, b"role");
+        resp::bulk(&mut reply, b"master");
+        resp::bulk(&mut reply, b"modules");
+        reply.extend_from_slice(b"*0\r\n");
+        out.extend_from_slice(&reply);
     }
 
     #[total]
     fn hello(&mut self, f: &Frame<'_>, cluster: bool) -> Vec<u8>
-        ensures id { (self.new.id ≡ self.old.id) × (self.new.close ≡ self.old.close) }
+        ensures id {
+            (self.new.id ≡ self.old.id) × (self.new.close ≡ self.old.close)
+            × (self.new.auth_required ≡ self.old.auth_required) × (self.new.authed ≡ self.old.authed)
+        }
         ensures protocol { specs.Negotiated f.now self.old self.new }
     {
         let args = &f.args;
@@ -109,30 +168,146 @@ impl Session {
         }
         self.three = three;
         let mut out = Vec::new();
-        if three { out.extend_from_slice(b"%7\r\n"); }
-        else { out.extend_from_slice(b"*14\r\n"); }
-        resp::bulk(&mut out, b"server");
-        resp::bulk(&mut out, b"ratdis");
-        resp::bulk(&mut out, b"version");
-        resp::bulk(&mut out, crate::VERSION.as_bytes());
-        resp::bulk(&mut out, b"proto");
-        integer(&mut out, if three { 3 } else { 2 });
-        resp::bulk(&mut out, b"id");
-        integer(&mut out, self.id);
-        resp::bulk(&mut out, b"mode");
-        if cluster { resp::bulk(&mut out, b"cluster"); }
-        else { resp::bulk(&mut out, b"standalone"); }
-        resp::bulk(&mut out, b"role");
-        resp::bulk(&mut out, b"master");
-        resp::bulk(&mut out, b"modules");
-        out.extend_from_slice(b"*0\r\n");
+        self.write_hello(three, cluster, &mut out);
         out
+    }
+
+    #[total]
+    pub fn auth_cmd(&mut self, f: &Frame<'_>, expected: &[u8; 32], out: &mut Vec<u8>)
+        requires open { self.old.close ≡ false }
+        requires count { (1 ≤ f.now.count) × (f.now.count ≤ 7) }
+        ensures stable {
+            (self.new.id ≡ self.old.id) × (self.new.three ≡ self.old.three)
+            × (self.new.close ≡ self.old.close) × (self.new.auth_required ≡ self.old.auth_required)
+        }
+        ensures user_check {
+            f.now.count ≡ 3 → self.old.authed ≡ false → self.new.authed ≡ true →
+                (get_or f.now.args 1 record { now = [] }).now ≡ [ 100, 101, 102, 97, 117, 108, 116 ]
+        }
+        ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+    {
+        if f.count == 2 {
+            if check_pass(expected, b"default", f.args[1]) {
+                self.authed = true;
+                out.extend_from_slice(OK);
+            } else {
+                out.extend_from_slice(WRONGPASS);
+            }
+            return;
+        }
+        if f.count == 3 {
+            if check_pass(expected, f.args[1], f.args[2]) {
+                self.authed = true;
+                out.extend_from_slice(OK);
+            } else {
+                out.extend_from_slice(WRONGPASS);
+            }
+            return;
+        }
+        out.extend_from_slice(AUTH_ARITY);
+    }
+
+    #[total]
+    pub fn hello_auth(&mut self, f: &Frame<'_>, cluster: bool, expected: &[u8; 32], out: &mut Vec<u8>)
+        requires open { self.old.close ≡ false }
+        requires count { (1 ≤ f.now.count) × (f.now.count ≤ 7) }
+        ensures stable {
+            (self.new.id ≡ self.old.id) × (self.new.close ≡ self.old.close)
+            × (self.new.auth_required ≡ self.old.auth_required)
+        }
+        ensures auth_gate {
+            self.old.auth_required ≡ true → self.old.authed ≡ false →
+                self.new.three ≢ self.old.three → self.new.authed ≡ true
+        }
+        ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
+    {
+        let args = &f.args;
+        let mut three = self.three;
+        let mut bad_proto = false;
+        if f.count >= 2 {
+            if crate::policy::same(args[1], b"3") { three = true; }
+            else if crate::policy::same(args[1], b"2") { three = false; }
+            else if !self.auth_required || self.authed {
+                if signed(args[1]) {
+                    out.extend_from_slice(b"-NOPROTO unsupported protocol version\r\n");
+                } else {
+                    out.extend_from_slice(b"-ERR Protocol version is not an integer or out of range\r\n");
+                }
+                return;
+            } else {
+                bad_proto = true;
+            }
+        }
+        let mut i = 2usize;
+        let mut saw_auth = false;
+        let mut pending_name: Option<&[u8]> = None;
+        while i < f.count {
+            if word(args[i], b"SETNAME") {
+                if i + 1 >= f.count {
+                    if self.auth_required && !self.authed && !saw_auth {
+                        out.extend_from_slice(NOAUTH);
+                    } else {
+                        out.extend_from_slice(SYNTAX);
+                    }
+                    return;
+                }
+                pending_name = Some(args[i + 1]);
+                i += 2;
+            } else if word(args[i], b"AUTH") {
+                if i + 2 >= f.count {
+                    if self.auth_required && !self.authed && !saw_auth {
+                        out.extend_from_slice(NOAUTH);
+                    } else {
+                        out.extend_from_slice(SYNTAX);
+                    }
+                    return;
+                }
+                if !check_pass(expected, args[i + 1], args[i + 2]) {
+                    out.extend_from_slice(WRONGPASS);
+                    return;
+                }
+                saw_auth = true;
+                i += 3;
+            } else {
+                if self.auth_required && !self.authed && !saw_auth {
+                    out.extend_from_slice(NOAUTH);
+                } else {
+                    out.extend_from_slice(SYNTAX);
+                }
+                return;
+            }
+        }
+        if self.auth_required && !self.authed && !saw_auth {
+            out.extend_from_slice(NOAUTH);
+            return;
+        }
+        if bad_proto {
+            if signed(args[1]) {
+                out.extend_from_slice(b"-NOPROTO unsupported protocol version\r\n");
+            } else {
+                out.extend_from_slice(b"-ERR Protocol version is not an integer or out of range\r\n");
+            }
+            return;
+        }
+        if let Some(name) = pending_name {
+            if !printable(name) {
+                out.extend_from_slice(BAD_NAME);
+                return;
+            }
+            self.name = name.to_vec();
+        }
+        if saw_auth {
+            self.authed = true;
+        }
+        self.three = three;
+        self.write_hello(three, cluster, out);
     }
 
     #[total]
     fn metadata(&mut self, f: &Frame<'_>) -> Vec<u8>
         ensures stable {
             (self.new.id ≡ self.old.id) × (self.new.three ≡ self.old.three) × (self.new.close ≡ self.old.close)
+            × (self.new.auth_required ≡ self.old.auth_required) × (self.new.authed ≡ self.old.authed)
         }
     {
         let args = &f.args;
@@ -195,6 +370,9 @@ impl Session {
             self.name.clear();
             self.library.clear();
             self.release.clear();
+            if self.auth_required {
+                self.authed = false;
+            }
             return out.extend_from_slice(b"+RESET\r\n");
         }
         // Derive TIME from the turn's monotonic millisecond sample (anchored to
@@ -271,4 +449,78 @@ impl Session {
         }
         out.extend_from_slice(UNKNOWN);
     }
+}
+
+#[total]
+pub fn auth_dispatch(
+    session: &mut Session,
+    f: &Frame<'_>,
+    cluster: bool,
+    pass_hash: &Option<[u8; 32]>,
+    out: &mut Vec<u8>,
+) -> bool
+    requires open { session.old.close ≡ false }
+    requires count { (1 ≤ f.now.count) × (f.now.count ≤ 7) }
+    ensures handled {
+        elim result [
+            false ↦ (session.new ≡ session.old) × (out.new ≡ out.old) × specs.Open session.old
+          | true ↦ (session.old.auth_required ≡ true)
+              × ((session.old.authed ≡ false)
+                ⊎ (specs.name f.now ≡ [ 97, 117, 116, 104 ])
+                ⊎ (specs.name f.now ≡ [ 104, 101, 108, 108, 111 ]))
+              × (session.new.id ≡ session.old.id)
+              × (session.new.auth_required ≡ session.old.auth_required)
+              × (session.old.authed ≡ false → (specs.AuthAllowed f.now → ⊥) →
+                  (out.new ≡ out.old ++ specs.noauth_reply) × (session.new ≡ session.old))
+              × (session.new.close ≡ true → (specs.name f.now ≡ [ 113, 117, 105, 116 ]) × (f.now.count ≡ 1))
+              × (specs.name f.now ≡ [ 113, 117, 105, 116 ] → f.now.count ≡ 1 →
+                  (session.new.close ≡ true) × (out.new ≡ out.old ++ [ 43, 79, 75, 13, 10 ]))
+              × (specs.name f.now ≢ [ 104, 101, 108, 108, 111 ] → session.new.three ≡ session.old.three)
+              × (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply)
+        ]
+    }
+{
+    let name = f.args[0];
+    if session.auth_required && !session.authed {
+        if word(name, b"AUTH") {
+            if let Some(expected) = pass_hash {
+                session.auth_cmd(f, expected, out);
+            } else {
+                out.extend_from_slice(NOAUTH);
+            }
+            return true;
+        }
+        if word(name, b"HELLO") {
+            if let Some(expected) = pass_hash {
+                session.hello_auth(f, cluster, expected, out);
+            } else {
+                out.extend_from_slice(NOAUTH);
+            }
+            return true;
+        }
+        if word(name, b"QUIT") {
+            if f.count == 1 {
+                session.close = true;
+                out.extend_from_slice(OK);
+            } else {
+                out.extend_from_slice(QUIT_ARITY);
+            }
+            return true;
+        }
+        out.extend_from_slice(NOAUTH);
+        return true;
+    }
+    if session.auth_required {
+        if let Some(expected) = pass_hash {
+            if word(name, b"AUTH") {
+                session.auth_cmd(f, expected, out);
+                return true;
+            }
+            if word(name, b"HELLO") {
+                session.hello_auth(f, cluster, expected, out);
+                return true;
+            }
+        }
+    }
+    false
 }

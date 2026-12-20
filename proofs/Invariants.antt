@@ -75,8 +75,11 @@ from Rattle.ratdis.crate.given use
     replication-pull-io-given, replication-push-io-given
 from Rattle.ratdis.crate.given use split-row_ids-given, split-assign-given, split-select-given,
     split-project-given, split-same_row-given, split-same-given
-from Rattle.ratdis.crate.given use auth-verify_tag-given, auth-compress-given,
-    auth-impl-Hasher-update-given, auth-impl-Hasher-finalize-given
+from Rattle.ratdis.crate.given use auth-verify_tag-given, auth-compress-given, auth-scrub-given,
+    auth-load_password-given,
+    auth-impl-Hasher-update-given, auth-impl-Hasher-finalize-given,
+    client-impl-Session-hello_auth-given
+from Rattle.std.specs.System.Fs.Clauses use no_claim
 from Rattle.ratdis.specs.Split use Routes, Planned, pick, Projected, EqualRows, EqualTables
 from Rattle.ratdis.crate.given use reshape-join_row-given, reshape-combine-given, reshape-measure-given
 
@@ -914,6 +917,25 @@ auth-impl-Hasher-finalize = record {
   loop-i-measure = λ now. 64 - now.i;
   loop-j = λ now. (now.j ≤ 8) × (length now.out ≡ 32);
   loop-j-measure = λ now. 8 - now.j;
+}
+
+abbrev pub auth-scrub {𝓁} : auth-scrub-given {𝓁, _}
+auth-scrub = record {
+  loop-i = λ now. now.i ≤ length now.bytes.old;
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub auth-load_password {𝓁} : auth-load_password-given {𝓁, _}
+auth-load_password = record {
+  File-ghosts = record { allows = no_claim };
+  loop-used = λ now. now.used ≤ 515;
+  loop-i = λ now. (now.i ≤ now.used) × (now.used ≤ 512);
+}
+
+abbrev pub client-impl-Session-hello_auth {𝓁} : client-impl-Session-hello_auth-given {𝓁, _}
+client-impl-Session-hello_auth = record {
+  loop-i = λ now. now.i ≤ 7;
+  loop-i-measure = λ now. 7 - now.i;
 }
 
 abbrev pub siphash-siphash24 {𝓁} : siphash-siphash24-given {𝓁, _}
