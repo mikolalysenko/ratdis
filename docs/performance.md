@@ -1,5 +1,28 @@
 # Ratdis performance
 
+## v3 (92 commands, `--requirepass-file`, RAM scrub, 4-shard CI) — `bce6f33`
+
+[Checked build `bce6f33`](https://github.com/mikolalysenko/ratdis/actions/runs/50655022321) (binary SHA-256 `0842f7d7d77ee519ed7bf1cf4d3a25db5fd28ebb70a04176570c8e1ec173a751`) passed **`prove`**, **all 4 parallel `challenge` matrix shards (`challenge (1..4)`)**, **`capacity`**, **`soak`**, and **`clients`** on AMD EPYC 7763 (Linux `7.0.0-1020-azure`, Python 3.12.3). Compared to v2 (`606b7aa`), v3 adds 20 volatile collection/keyspace commands (92 total in `COMMAND`), `--requirepass-file` BLAKE2s-256 client authentication, proved plaintext RAM scrubbing + oversized `Vec` shrinking (`#13`), and 4-way sharded `challenge.py --shard K/N` — cutting full CI wall time to ~70 minutes with **no throughput regression** vs v2. [Raw JSONLs](../bench/results/server-bce6f33) are archived in the repository.
+
+### Single-owner workloads vs Redis 8.12.2 and `5c3a836` (`bce6f33`)
+
+Ratdis won **60 of 60 paired trials** against Redis 8.12.2 (`oom_restarts=0` across all 120 paired trials).
+
+| Workload | Ratdis M/s | Redis M/s | Paired vs Redis | Paired vs `5c3a836` | Ratdis p99 µs | Redis p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Primary mix | 6.667 | 1.885 | 3.527× | 1.237× | 453.0 | 1549.7 |
+| GET hits | 6.756 | 1.978 | 3.410× | 1.233× | 440.7 | 1471.3 |
+| SET overwrites | 4.452 | 1.542 | 2.895× | 1.173× | 674.9 | 1992.7 |
+| GET misses | 9.848 | 2.281 | 4.312× | 1.431× | 304.8 | 1282.5 |
+| Full buckets (durable GET) | 6.410 | 1.959 | 3.264× | 1.448× | 469.1 | 1510.1 |
+| Leased keys | 6.382 | 1.769 | 3.602× | 1.205× | 463.3 | 1820.1 |
+| Leased, full (durable GET) | 6.416 | 1.955 | 3.289× | 1.456× | 470.8 | 1528.2 |
+| Skewed mix | 8.275 | 1.902 | 4.352× | 1.077× | 366.4 | 1626.5 |
+| Depth one | 0.145 | 0.125 | 1.163× | 0.993× | 161.1 | 197.7 |
+| Durable mix | 2.679 | 1.210 | 2.219× | 1.300× | 1238.9 | 3137.1 |
+
+Stock `redis-benchmark`: SET `2.632 M/s` (`2.134×` vs Redis `1.233 M/s`), GET `2.913 M/s` (`1.916×` vs Redis `1.520 M/s`). Quorum (3-voter): mixed `1.361 M/s` (`1.837×` vs `5c3a836`), GET `4.492 M/s` (`1.356×`), SET `0.481 M/s` (`4.052×`), depth-1 `60.7k/s` (`1.220×`). Voter `APPEND`: full `3.699M rec/s` (`5.801×`), 4-way finite `3.684M rec/s` (`3.767×`). 16 MiB election: `0.126 s` (`4.903×`, 5/5 wins). WAL paths: `--check` `13.45×` (`0.079 s`), restart `5.81×` (`0.205 s`), compact `13.44×` (`0.087 s`), `KEYSLOT` 12/64/512 B `0.96×`/`1.78×`/`4.12×`. Shards: 2-owner balanced spread `8.371 M/s` (`1.696×` vs colocated), 4-owner balanced spread `9.092 M/s` (`1.732×` vs colocated). Fleet-97: `12.129 s`.
+
 ## v2 (72 commands, volatile SipHash-2-4, auth, dirfd, `EINTR`) — `606b7aa`
 
 [Checked build `606b7aa`](https://github.com/mikolalysenko/ratdis/actions/runs/50606875162) (binary SHA-256 `d6635b12e595d4c3554972e0dd62fc53d6d1f83bbd2ac983f3f8f33901c805c2`) passed the full `prove` job (all 32 steps, incl. 423+ negative controls in `challenge.py --focused`), `clients`, and `capacity` on one AMD EPYC 7763 runner (Linux `7.0.0-1020-azure`, Python 3.12.3). Compared to `3e441de` above, this build adds 51 commands (72 total in `COMMAND`, 25 volatile-only collections), per-process `getrandom(16)` SipHash-2-4 hashing on volatile mode, optional `--evict`, `--auth-file` BLAKE2s-256 voter RPC auth, voter slowloris/idle eviction, dirfd-anchored storage checks, proved `EINTR` retries, and arbitrary offline `--reshape`, plus hot-path `GET`/`SET` fast paths in `volatile::execute` / `command::plan` / `Stats::record`. [Raw JSONLs](../bench/results/server-606b7aa) are archived in the repository.

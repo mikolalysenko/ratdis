@@ -1,0 +1,12 @@
+{"wal_bytes": 16777232, "sha256": {"baseline": "a9141b79e781e689a6a3a2c013cd3de2f9b62c04f352e9b6cd24f6874a219a4b", "candidate": "0842f7d7d77ee519ed7bf1cf4d3a25db5fd28ebb70a04176570c8e1ec173a751"}, "wal_sha256": "d87023c61b25070ce97e559b21b6e31985430352d12d19bb6bd25c1af2c72313", "cpus": [0, 1, 2, 3]}
+{"trial": 1, "binary": "baseline", "election_s": 0.625088, "owner_cpu_s": 0.15, "voter_cpu_s": 0.47, "owner_thread_ns": 157927031, "voter_thread_ns": 473189560, "repair": "install"}
+{"trial": 1, "binary": "candidate", "election_s": 0.13345, "owner_cpu_s": 0.02, "voter_cpu_s": 0.1, "owner_thread_ns": 30902651, "voter_thread_ns": 110587461, "repair": "append"}
+{"trial": 2, "binary": "candidate", "election_s": 0.118328, "owner_cpu_s": 0.02, "voter_cpu_s": 0.08, "owner_thread_ns": 29139914, "voter_thread_ns": 95911769, "repair": "append"}
+{"trial": 2, "binary": "baseline", "election_s": 0.611264, "owner_cpu_s": 0.15, "voter_cpu_s": 0.45, "owner_thread_ns": 153465997, "voter_thread_ns": 461065828, "repair": "install"}
+{"trial": 3, "binary": "baseline", "election_s": 0.621482, "owner_cpu_s": 0.15, "voter_cpu_s": 0.46, "owner_thread_ns": 157394520, "voter_thread_ns": 467581317, "repair": "install"}
+{"trial": 3, "binary": "candidate", "election_s": 0.12571, "owner_cpu_s": 0.02, "voter_cpu_s": 0.13, "owner_thread_ns": 30769483, "voter_thread_ns": 101294188, "repair": "append"}
+{"trial": 4, "binary": "candidate", "election_s": 0.126145, "owner_cpu_s": 0.02, "voter_cpu_s": 0.09, "owner_thread_ns": 28391529, "voter_thread_ns": 102607786, "repair": "append"}
+{"trial": 4, "binary": "baseline", "election_s": 0.618545, "owner_cpu_s": 0.14, "voter_cpu_s": 0.46, "owner_thread_ns": 155798000, "voter_thread_ns": 467828149, "repair": "install"}
+{"trial": 5, "binary": "baseline", "election_s": 0.620302, "owner_cpu_s": 0.14, "voter_cpu_s": 0.47, "owner_thread_ns": 157019874, "voter_thread_ns": 470492059, "repair": "install"}
+{"trial": 5, "binary": "candidate", "election_s": 0.127692, "owner_cpu_s": 0.02, "voter_cpu_s": 0.1, "owner_thread_ns": 32400981, "voter_thread_ns": 102013790, "repair": "append"}
+{"median_election_s": {"baseline": 0.620302, "candidate": 0.126145}, "median_paired_speedup": {"baseline": 4.903444448848547}, "candidate_wins": {"baseline": 5}}
