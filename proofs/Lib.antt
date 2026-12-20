@@ -444,7 +444,10 @@ from RattleGenerated.Prelude use ℕ, List, ◌⊎◌, ◌+◌, ◌≤◌, ◌-�
 
 from Rattle.ratdis.specs.Filter use skipped, remove_indexed, TrackedFor
 from Rattle.ratdis.specs.Store use ResidentFor
-from Rattle.ratdis.crate.needs use filter-impl-Bucket-remove-invariant_of-self-goal
+from Rattle.ratdis.crate.needs use filter-impl-Bucket-remove-invariant_of-self-goal,
+    filter-impl-Bucket-remove-loop-j-preserved-goal
+from native.List use drop-set_of_lt, drop-drop, take-append
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_drop, drop_at
 from Rattle.ratdis.specs.Increment use ready as ready_to_replace
 from Rattle.ratdis.crate.needs use journal-accept-prove-goal
 from Rattle.ratdis.specs.Mask use first, advanced, every
@@ -495,6 +498,67 @@ pub ruleset net-shift-default_tactic = (default_tactic, shifted, drop-take, leng
 pub ruleset client-impl-Session-hello-default_tactic = (default_tactic, same_bytes)
 pub ruleset client-impl-Session-control-default_tactic = (default_tactic, same_bytes)
 pub ruleset command-impl-Store-execute-default_tactic = (default_tactic, same_bytes)
+
+pub filter-impl-Bucket-remove-loop-j-preserved {𝓁} : filter-impl-Bucket-remove-loop-j-preserved-goal {𝓁}
+filter-impl-Bucket-remove-loop-j-preserved known =
+    let orig = known.fields_of-self.cells in
+    let now = known.loop-j.self-cells in
+    let next = known.borrow-as_mut_slice.new in
+    let i = known.args.i in
+    let j = known.loop-j.j in
+    let inv = known.loop-j.invariant in
+    let j1_lt : j + 1 < length now = omega only (known.loop-j-test.is, known.len.ensures.value) in
+    let len_eq : length now ≡ length orig = inv.2 in
+    let sw = known.swap.ensures.value in
+    let x = sw.0 in
+    let y = sw.1 in
+    let hy_now : get_elem? now (j + 1) ≡ Some y =
+        grind only (sw.3, known.as_mut_slice.ensures.before) in
+    let next_eq : next ≡ set (set now j y) (j + 1) x =
+        grind only (sw.4, known.as_mut_slice.ensures.before,
+            known.as_mut_slice.ensures.after, known.end-value) in
+    let hy_orig : get_elem? orig (j + 1) ≡ Some y =
+        grind only (hy_now, inv.4, at_drop now (j + 1), at_drop orig (j + 1)) in
+    let len_next : length next ≡ length orig =
+        grind only (next_eq, len_eq, length-set) in
+    let drop_eq : drop (j + 2) next ≡ drop (j + 2) orig =
+        let d1 : drop (j + 2) next ≡ drop (j + 2) (set now j y) =
+            grind only (next_eq, drop-set_of_lt (j + 2) (set now j y) (j + 1) x (omega)) in
+        let d2 : drop (j + 2) (set now j y) ≡ drop (j + 2) now =
+            drop-set_of_lt (j + 2) now j y (omega) in
+        let d3 : drop (j + 2) now ≡ drop (j + 2) orig =
+            grind only (inv.4, drop-drop 1 (j + 1) now, drop-drop 1 (j + 1) orig) in
+        grind only (d1, d2, d3) in
+    let take_next : take (j + 1) next ≡ take j now ++ [ y ] =
+        let t1 : take (j + 1) next ≡ take (j + 1) (set now j y) =
+            grind only (next_eq, take-set_of_le (j + 1) (set now j y) (j + 1) x (omega)) in
+        let t2 : set now j y ≡ take j now ++ (y ∷ drop (j + 1) now) =
+            grind only (set-eq-take-append-cons-drop now j y (omega only j1_lt)) in
+        let lt_j : length (take j now) ≡ j = omega only (length-take j now, j1_lt) in
+        let t3 : take (j + 1) (take j now ++ (y ∷ drop (j + 1) now)) ≡ take j now ++ [ y ] =
+            grind only (lt_j, take-append (j + 1) (take j now) (y ∷ drop (j + 1) now),
+                take_of_length-le (take j now) {i = j + 1} (omega only lt_j)) in
+        grind only (t1, t2, t3) in
+    let tail_eq : take (j + 1 - i) (drop (i + 1) orig) ≡ take (j - i) (drop (i + 1) orig) ++ [ y ] =
+        let k = j - i in
+        let d_orig = drop (i + 1) orig in
+        let hy_d : get_elem? d_orig k ≡ Some y =
+            let shift : i + 1 + k ≡ j + 1 = omega only inv.0 in
+            grind only (shift, hy_orig, at_drop d_orig k, drop-drop k (i + 1) orig, at_drop orig (j + 1)) in
+        let step : drop k d_orig ≡ y ∷ drop (k + 1) d_orig =
+            grind only (drop_at d_orig k hy_d) in
+        let ta : take (k + 1) d_orig ≡ take k d_orig ++ take 1 (drop k d_orig) =
+            take-add k 1 d_orig in
+        let sub : j + 1 - i ≡ k + 1 = omega only inv.0 in
+        grind only (sub, ta, step) in
+    let take_eq : take (j + 1) next ≡ take i orig ++ take (j + 1 - i) (drop (i + 1) orig) =
+        grind only (take_next, inv.3, tail_eq,
+            append_assoc (take i orig) (take (j - i) (drop (i + 1) orig)) [ y ]) in
+    (omega only (inv.0, known.j.is),
+     omega only (j1_lt, len_eq, known.j.is),
+     len_next,
+     grind only (known.j.is, take_eq),
+     grind only (known.j.is, drop_eq))
 
 pub filter-impl-Bucket-remove-invariant_of-self {𝓁} : filter-impl-Bucket-remove-invariant_of-self-goal {𝓁}
 filter-impl-Bucket-remove-invariant_of-self known =
@@ -5169,15 +5233,8 @@ filter-impl-KeyedBucket-install-returns-clause-placement known b placed resident
                                 inl miss ↦ grind only (miss.e-key-is, miss.replace.ensures.value)
                               | inr hit ↦ grind only (hit.e-key-is, hit.if-not-hit.is, upd.element-value.is, known.requires.reuse, upd.deref_mut.ensures.before)
                             ] in
-                        let ev : upd.if-len-len.e-value ≡ a.value.now =
-                            elim upd.if-len-len.branch [
-                                inl same ↦ grind only (same.e-value-is, same.copy_from_slice.ensures.value, same.deref_mut-then-len-len.ensures.after)
-                              | inr diff ↦
-                                    elim diff.after-if-capacity-saturating_mul.branch [
-                                        inl fresh ↦ grind only (diff.e-value-is, fresh.e-value-is, with_exact_clones, fresh.to_vec-value.ensures.value)
-                                      | inr reuse ↦ grind only (diff.e-value-is, reuse.e-value-is, with_exact_clones, reuse.clear.ensures.empties, reuse.extend_from_slice.ensures.value)
-                                    ]
-                            ] in
+                        let ev : upd.borrow-replace_vec.new ≡ a.value.now =
+                            grind only (upd.replace_vec.ensures.value) in
                         grind only (here, at, known.end-self, upd.self-cells-is, upd.deref_mut.ensures.after, upd.end-value, upd.end-e, ek, ev,
                             at_set_same upd.deref_mut.result.old a.i upd.borrow-e.new b_i)
                 ] in
@@ -5338,10 +5395,10 @@ filter-impl-KeyedBucket-erase-returns-clause-placement known b placed j e at =
         elim (same_or_not j a.i) [
             inl here ↦
                 let bound_i = at_bound known.deref_mut.result.old a.i known.element-value.is in
-                let blank : _ = record { key = known.new.result; value = known.new-2.result; deadline = 0 } in
+                let blank : _ = known.borrow-scrub.new in
                 let same_e = at_set_same known.deref_mut.result.old a.i blank bound_i in
                 grind only (here, at, known.end-self, known.end-value, known.deref_mut.ensures.after,
-                    same_e, known.new.ensures.value, known.new-2.ensures.value)
+                    same_e, known.scrub.ensures.key, known.scrub.ensures.value, known.scrub.ensures.deadline)
           | inr other ↦
                 placed j e (grind only (other, at, known.end-self, known.end-value,
                     known.deref_mut.ensures.before, known.deref_mut.ensures.after,
