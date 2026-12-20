@@ -669,6 +669,65 @@ pub fn hincrby(existing: Option<&[u8]>, field: &[u8], delta: &[u8]) -> Result<(S
     Ok((next, encoded))
 }
 
+#[total]
+pub fn hkeys(existing: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
+    let entries = decode_hash_opt(existing)?;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < entries.len() {
+        out.push(entries[i].key.to_vec());
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn hvals(existing: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
+    let entries = decode_hash_opt(existing)?;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < entries.len() {
+        out.push(entries[i].value.to_vec());
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn hsetnx(existing: Option<&[u8]>, field: &[u8], value: &[u8]) -> Result<(bool, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 1)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut entries = decode_hash_opt(existing)?;
+    if field.len() > MAX_VALUE || value.len() > MAX_VALUE {
+        return Err(Error::TooLarge);
+    }
+    let (pos, found) = find_field(&entries, field);
+    if found {
+        return Ok((false, None));
+    }
+    if entries.len() >= MAX_VALUE / 4 {
+        return Err(Error::TooLarge);
+    }
+    entries.insert(pos, Field { key: field.to_vec(), value: value.to_vec() });
+    let encoded = encode_hash(&entries)?;
+    Ok((true, Some(encoded)))
+}
+
+#[total]
+pub fn hstrlen(existing: Option<&[u8]>, field: &[u8]) -> Result<usize, Error> {
+    let entries = decode_hash_opt(existing)?;
+    let (pos, found) = find_field(&entries, field);
+    if found { Ok(entries[pos].value.len()) } else { Ok(0) }
+}
+
 // ---- List codec & operations ----
 
 #[total]
@@ -850,6 +909,114 @@ pub fn lindex(existing: Option<&[u8]>, index: Score) -> Result<Option<Vec<u8>>, 
     }
 }
 
+// Returns Ok(None) when `index` is out of range.
+#[total]
+pub fn lset(existing: Option<&[u8]>, index: Score, elem: &[u8]) -> Result<Option<Vec<u8>>, Error>
+    ensures {
+        elim result [
+            Ok opt ↦ elim opt [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut list = decode_list_opt(existing)?;
+    let Some(pos) = index_pos(list.len(), index) else {
+        return Ok(None);
+    };
+    if elem.len() > MAX_VALUE {
+        return Err(Error::TooLarge);
+    }
+    list[pos] = elem.to_vec();
+    let encoded = encode_list(&list)?;
+    Ok(Some(encoded))
+}
+
+#[total]
+pub fn ltrim(existing: Option<&[u8]>, start: Score, stop: Score) -> Result<Option<Vec<u8>>, Error>
+    ensures {
+        elim result [
+            Ok opt ↦ elim opt [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let list = decode_list_opt(existing)?;
+    let (lo, hi) = range_bounds(list.len(), start, stop);
+    if lo == hi {
+        return Ok(None);
+    }
+    let mut kept = Vec::new();
+    let mut i = lo;
+    while i < hi {
+        kept.push(list[i].to_vec());
+        i += 1;
+    }
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let encoded = encode_list(&kept)?;
+    Ok(Some(encoded))
+}
+
+#[total]
+pub fn lrem(existing: Option<&[u8]>, count: Score, elem: &[u8]) -> Result<(usize, Option<Vec<u8>>), Error>
+    ensures {
+        elim result [
+            Ok pair ↦ elim pair.1 [
+                Some out ↦ (4 ≤ length out) × (length out ≤ 4096) × (get_elem? out 0 ≡ Some 2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let list = decode_list_opt(existing)?;
+    if count.neg && count.mag == MIN_MAG {
+        return Err(Error::Overflow);
+    }
+    let mut removed = 0usize;
+    let mut kept = Vec::new();
+    if count.neg {
+        let mut kept_rev = Vec::new();
+        let mut i = list.len();
+        while i > 0 {
+            i -= 1;
+            if (removed as u64) < count.mag && cmp_bytes(list[i].as_slice(), elem) == 1 {
+                removed += 1;
+            } else {
+                kept_rev.push(list[i].to_vec());
+            }
+        }
+        let mut j = kept_rev.len();
+        while j > 0 {
+            j -= 1;
+            kept.push(kept_rev[j].to_vec());
+        }
+    } else {
+        let remove_all = count.mag == 0;
+        let mut i = 0usize;
+        while i < list.len() {
+            if (remove_all || (removed as u64) < count.mag) && cmp_bytes(list[i].as_slice(), elem) == 1 {
+                removed += 1;
+            } else {
+                kept.push(list[i].to_vec());
+            }
+            i += 1;
+        }
+    }
+    if kept.is_empty() {
+        return Ok((removed, None));
+    }
+    let encoded = encode_list(&kept)?;
+    Ok((removed, Some(encoded)))
+}
+
 // ---- Set codec & operations ----
 
 #[total]
@@ -1012,6 +1179,130 @@ pub fn smembers(existing: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
 #[total]
 pub fn scard(existing: Option<&[u8]>) -> Result<usize, Error> {
     Ok(decode_set_opt(existing)?.len())
+}
+
+#[total]
+pub fn smismember(existing: Option<&[u8]>, targets: &[&[u8]]) -> Result<Vec<bool>, Error> {
+    let members = decode_set_opt(existing)?;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < targets.len() {
+        out.push(find_member(&members, targets[i]).1);
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn set_union_pair(a: &[Vec<u8>], b: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < a.len() && j < b.len() {
+        let c = cmp_bytes(a[i].as_slice(), b[j].as_slice());
+        if c == 0 {
+            out.push(a[i].to_vec());
+            i += 1;
+        } else if c == 2 {
+            out.push(b[j].to_vec());
+            j += 1;
+        } else {
+            out.push(a[i].to_vec());
+            i += 1;
+            j += 1;
+        }
+    }
+    while i < a.len() {
+        out.push(a[i].to_vec());
+        i += 1;
+    }
+    while j < b.len() {
+        out.push(b[j].to_vec());
+        j += 1;
+    }
+    out
+}
+
+#[total]
+pub fn set_inter_pair(a: &[Vec<u8>], b: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < a.len() && j < b.len() {
+        let c = cmp_bytes(a[i].as_slice(), b[j].as_slice());
+        if c == 0 {
+            i += 1;
+        } else if c == 2 {
+            j += 1;
+        } else {
+            out.push(a[i].to_vec());
+            i += 1;
+            j += 1;
+        }
+    }
+    out
+}
+
+#[total]
+pub fn set_diff_pair(a: &[Vec<u8>], b: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < a.len() && j < b.len() {
+        let c = cmp_bytes(a[i].as_slice(), b[j].as_slice());
+        if c == 0 {
+            out.push(a[i].to_vec());
+            i += 1;
+        } else if c == 2 {
+            j += 1;
+        } else {
+            i += 1;
+            j += 1;
+        }
+    }
+    while i < a.len() {
+        out.push(a[i].to_vec());
+        i += 1;
+    }
+    out
+}
+
+#[total]
+pub fn sunion_lists(sets: &[Vec<Vec<u8>>]) -> Vec<Vec<u8>> {
+    if sets.is_empty() { return Vec::new(); }
+    let mut acc = sets[0].to_vec();
+    let mut i = 1usize;
+    while i < sets.len() {
+        acc = set_union_pair(acc.as_slice(), sets[i].as_slice());
+        i += 1;
+    }
+    acc
+}
+
+#[total]
+pub fn sinter_lists(sets: &[Vec<Vec<u8>>]) -> Vec<Vec<u8>> {
+    if sets.is_empty() { return Vec::new(); }
+    let mut acc = sets[0].to_vec();
+    let mut i = 1usize;
+    while i < sets.len() {
+        if acc.is_empty() { return acc; }
+        acc = set_inter_pair(acc.as_slice(), sets[i].as_slice());
+        i += 1;
+    }
+    acc
+}
+
+#[total]
+pub fn sdiff_lists(sets: &[Vec<Vec<u8>>]) -> Vec<Vec<u8>> {
+    if sets.is_empty() { return Vec::new(); }
+    let mut acc = sets[0].to_vec();
+    let mut i = 1usize;
+    while i < sets.len() {
+        if acc.is_empty() { return acc; }
+        acc = set_diff_pair(acc.as_slice(), sets[i].as_slice());
+        i += 1;
+    }
+    acc
 }
 
 // ---- Sorted Set (ZSet) codec & operations ----
@@ -1238,6 +1529,158 @@ pub fn zrange(existing: Option<&[u8]>, start: Score, stop: Score, withscores: bo
 #[total]
 pub fn zcard(existing: Option<&[u8]>) -> Result<usize, Error> {
     Ok(decode_zset_opt(existing)?.len())
+}
+
+#[derive(Clone, Copy)]
+pub enum ScoreBound {
+    NegInf,
+    PosInf,
+    Incl(Score),
+    Excl(Score),
+}
+
+#[total]
+fn parse_inf(text: &[u8]) -> Option<ScoreBound>
+    ensures valid {
+        elim result [
+            Some b ↦ elim b [
+                types.collections-ScoreBound.NegInf ↦ ⊤
+              | types.collections-ScoreBound.PosInf ↦ ⊤
+              | types.collections-ScoreBound.Incl _ ↦ ⊥
+              | types.collections-ScoreBound.Excl _ ↦ ⊥
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    if text.eq_ignore_ascii_case(b"-inf") { Some(ScoreBound::NegInf) }
+    else if text.eq_ignore_ascii_case(b"+inf") || text.eq_ignore_ascii_case(b"inf") { Some(ScoreBound::PosInf) }
+    else { None }
+}
+
+#[total]
+pub fn parse_bound(text: &[u8]) -> Result<ScoreBound, Error>
+    ensures valid {
+        elim result [
+            Ok b ↦ elim b [
+                types.collections-ScoreBound.NegInf ↦ ⊤
+              | types.collections-ScoreBound.PosInf ↦ ⊤
+              | types.collections-ScoreBound.Incl s ↦ specs.valid_score s
+              | types.collections-ScoreBound.Excl s ↦ specs.valid_score s
+            ]
+          | Err e ↦ e ≡ types.collections-Error.InvalidFloat
+        ]
+    }
+{
+    if text.is_empty() { return Err(Error::InvalidFloat); }
+    if text[0] == b'(' {
+        let tail = &text[1..];
+        if let Some(b) = parse_inf(tail) { return Ok(b); }
+        let s = parse_score(tail)?;
+        return Ok(ScoreBound::Excl(s));
+    }
+    if let Some(b) = parse_inf(text) { return Ok(b); }
+    let s = parse_score(text)?;
+    Ok(ScoreBound::Incl(s))
+}
+
+#[total]
+fn score_in_bounds(score: Score, min: ScoreBound, max: ScoreBound) -> bool {
+    if !valid_score_rt(score) { return false; }
+    let sk = score_to_key(score);
+    let lo_ok = match min {
+        ScoreBound::NegInf => true,
+        ScoreBound::PosInf => false,
+        ScoreBound::Incl(b) => valid_score_rt(b) && sk >= score_to_key(b),
+        ScoreBound::Excl(b) => valid_score_rt(b) && sk > score_to_key(b),
+    };
+    if !lo_ok { return false; }
+    match max {
+        ScoreBound::NegInf => false,
+        ScoreBound::PosInf => true,
+        ScoreBound::Incl(b) => valid_score_rt(b) && sk <= score_to_key(b),
+        ScoreBound::Excl(b) => valid_score_rt(b) && sk < score_to_key(b),
+    }
+}
+
+#[total]
+pub fn zincrby(existing: Option<&[u8]>, delta: Score, member: &[u8]) -> Result<(Score, Vec<u8>), Error>
+    ensures valid {
+        elim result [
+            Ok pair ↦
+                specs.valid_score pair.0
+                × (4 ≤ length pair.1)
+                × (length pair.1 ≤ 4096)
+                × (get_elem? pair.1 0 ≡ Some 4)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut entries = decode_zset_opt(existing)?;
+    if member.len() > MAX_VALUE { return Err(Error::TooLarge); }
+    if !valid_score_rt(delta) { return Err(Error::InvalidFloat); }
+    let next = if let Some(old) = has_zmember(&entries, member) {
+        let cur = entries[old].score;
+        if !valid_score_rt(cur) { return Err(Error::Malformed); }
+        let updated = add_int(cur, delta)?;
+        entries.remove(old);
+        updated
+    } else {
+        if entries.len() >= MAX_VALUE / 10 {
+            return Err(Error::TooLarge);
+        }
+        delta
+    };
+    let pos = zset_insert_pos(&entries, next, member);
+    entries.insert(pos, ZEntry { score: next, member: member.to_vec() });
+    let encoded = encode_zset(&entries)?;
+    Ok((next, encoded))
+}
+
+#[total]
+pub fn zrank(existing: Option<&[u8]>, member: &[u8]) -> Result<Option<usize>, Error> {
+    let entries = decode_zset_opt(existing)?;
+    Ok(has_zmember(&entries, member))
+}
+
+#[total]
+pub fn zrevrank(existing: Option<&[u8]>, member: &[u8]) -> Result<Option<usize>, Error> {
+    let entries = decode_zset_opt(existing)?;
+    match has_zmember(&entries, member) {
+        Some(pos) => Ok(Some(entries.len() - 1 - pos)),
+        None => Ok(None),
+    }
+}
+
+#[total]
+pub fn zrevrange(existing: Option<&[u8]>, start: Score, stop: Score, withscores: bool)
+    -> Result<Vec<(Vec<u8>, Option<Score>)>, Error>
+{
+    let entries = decode_zset_opt(existing)?;
+    let (lo, hi) = range_bounds(entries.len(), start, stop);
+    let mut out = Vec::new();
+    let mut i = lo;
+    while i < hi {
+        let idx = entries.len() - 1 - i;
+        let sc = if withscores { Some(entries[idx].score) } else { None };
+        out.push((entries[idx].member.to_vec(), sc));
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn zcount(existing: Option<&[u8]>, min: ScoreBound, max: ScoreBound) -> Result<usize, Error> {
+    let entries = decode_zset_opt(existing)?;
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < entries.len() {
+        if score_in_bounds(entries[i].score, min, max) {
+            count += 1;
+        }
+        i += 1;
+    }
+    Ok(count)
 }
 
 // ---- Deterministic self-check vectors (--collections-check) ----
@@ -1498,10 +1941,79 @@ fn check_zset_vectors() -> bool {
 }
 
 #[total]
+fn check_ext_vectors() -> bool {
+    // Hash: HKEYS, HVALS, HSETNX, HSTRLEN
+    let Ok((ok1, Some(hx))) = hsetnx(None, b"b", b"hello") else { return false; };
+    if !ok1 { return false; }
+    let Ok((ok2, None)) = hsetnx(Some(hx.as_slice()), b"b", b"other") else { return false; };
+    if ok2 { return false; }
+    let Ok((ok3, Some(hx2))) = hsetnx(Some(hx.as_slice()), b"a", b"xy") else { return false; };
+    if !ok3 { return false; }
+    let Ok(ks) = hkeys(Some(hx2.as_slice())) else { return false; };
+    if ks.len() != 2 || !eq_bytes(ks[0].as_slice(), b"a") || !eq_bytes(ks[1].as_slice(), b"b") { return false; }
+    let Ok(vs) = hvals(Some(hx2.as_slice())) else { return false; };
+    if vs.len() != 2 || !eq_bytes(vs[0].as_slice(), b"xy") || !eq_bytes(vs[1].as_slice(), b"hello") { return false; }
+    if !matches!(hstrlen(Some(hx2.as_slice()), b"b"), Ok(5)) { return false; }
+    if !matches!(hstrlen(Some(hx2.as_slice()), b"miss"), Ok(0)) { return false; }
+
+    // List: LSET, LTRIM, LREM
+    let Ok((_, Some(lx))) = rpush(None, &[b"a", b"b", b"a", b"c", b"a"]) else { return false; };
+    let Ok(Some(lx2)) = lset(Some(lx.as_slice()), sc_neg(2), b"d") else { return false; };
+    if !matches!(lset(Some(lx.as_slice()), sc_pos(9), b"z"), Ok(None)) { return false; }
+    let Ok((r_tail, Some(lx3))) = lrem(Some(lx2.as_slice()), sc_neg(1), b"a") else { return false; };
+    if r_tail != 1 { return false; }
+    let Ok((r_head, Some(lx4))) = lrem(Some(lx3.as_slice()), sc_pos(1), b"a") else { return false; };
+    if r_head != 1 { return false; }
+    let Ok(items) = lrange(Some(lx4.as_slice()), sc_pos(0), sc_neg(1)) else { return false; };
+    if items.len() != 3 || !eq_bytes(items[0].as_slice(), b"b") || !eq_bytes(items[1].as_slice(), b"a") || !eq_bytes(items[2].as_slice(), b"d") {
+        return false;
+    }
+    let Ok(Some(lt)) = ltrim(Some(lx4.as_slice()), sc_pos(1), sc_pos(2)) else { return false; };
+    if !matches!(llen(Some(lt.as_slice())), Ok(2)) { return false; }
+    if !matches!(ltrim(Some(lt.as_slice()), sc_pos(0), sc_neg(10)), Ok(None)) { return false; }
+    let Ok((r_all, after_all)) = lrem(Some(lx.as_slice()), sc_pos(0), b"a") else { return false; };
+    if r_all != 3 || after_all.is_none() { return false; }
+    if !matches!(lrem(Some(lx.as_slice()), sc_neg(MIN_MAG), b"a"), Err(Error::Overflow)) { return false; }
+
+    // Set: SMISMEMBER, SUNION, SINTER, SDIFF
+    let Ok((_, Some(sa_enc))) = sadd(None, &[b"a", b"b", b"c"]) else { return false; };
+    let Ok((_, Some(sb_enc))) = sadd(None, &[b"b", b"c", b"d"]) else { return false; };
+    let Ok(mm) = smismember(Some(sa_enc.as_slice()), &[b"a", b"x", b"c"]) else { return false; };
+    if mm.len() != 3 || !mm[0] || mm[1] || !mm[2] { return false; }
+    let Ok(sa) = decode_set(sa_enc.as_slice()) else { return false; };
+    let Ok(sb) = decode_set(sb_enc.as_slice()) else { return false; };
+    let u = set_union_pair(sa.as_slice(), sb.as_slice());
+    let inter = set_inter_pair(sa.as_slice(), sb.as_slice());
+    let diff = set_diff_pair(sa.as_slice(), sb.as_slice());
+    if u.len() != 4 || inter.len() != 2 || diff.len() != 1 || !eq_bytes(diff[0].as_slice(), b"a") { return false; }
+
+    // ZSet: ZINCRBY, ZRANK, ZREVRANK, ZREVRANGE, ZCOUNT
+    let Ok((zs1, ze1)) = zincrby(None, sc_pos(2), b"m1") else { return false; };
+    if !score_eq(zs1, sc_pos(2)) { return false; }
+    let Ok((zs2, ze2)) = zincrby(Some(ze1.as_slice()), sc_pos(3), b"m1") else { return false; };
+    if !score_eq(zs2, sc_pos(5)) { return false; }
+    let Ok((_, Some(ze3))) = zadd(Some(ze2.as_slice()), &[(sc_pos(1), b"m0"), (sc_pos(10), b"m2")]) else { return false; };
+    if !matches!(zrank(Some(ze3.as_slice()), b"m1"), Ok(Some(1))) { return false; }
+    if !matches!(zrevrank(Some(ze3.as_slice()), b"m0"), Ok(Some(2))) { return false; }
+    if !matches!(zrank(Some(ze3.as_slice()), b"miss"), Ok(None)) { return false; }
+    let Ok(zr) = zrevrange(Some(ze3.as_slice()), sc_pos(0), sc_pos(1), true) else { return false; };
+    if zr.len() != 2 || !eq_bytes(zr[0].0.as_slice(), b"m2") || !eq_bytes(zr[1].0.as_slice(), b"m1") { return false; }
+    let Ok(b_lo) = parse_bound(b"(1") else { return false; };
+    let Ok(b_hi) = parse_bound(b"10") else { return false; };
+    if !matches!(zcount(Some(ze3.as_slice()), b_lo, b_hi), Ok(2)) { return false; }
+    if !matches!(zcount(Some(ze3.as_slice()), ScoreBound::NegInf, ScoreBound::PosInf), Ok(3)) { return false; }
+    if !matches!(parse_bound(b"("), Err(Error::InvalidFloat)) { return false; }
+    let Ok((_, Some(ze_max))) = zadd(None, &[(sc_pos(MAX_MAG), b"hi")]) else { return false; };
+    if !matches!(zincrby(Some(ze_max.as_slice()), sc_pos(1), b"hi"), Err(Error::Overflow)) { return false; }
+    true
+}
+
+#[total]
 pub fn check_vectors() -> bool {
     check_core_vectors()
         && check_hash_vectors()
         && check_list_vectors()
         && check_set_vectors()
         && check_zset_vectors()
+        && check_ext_vectors()
 }
