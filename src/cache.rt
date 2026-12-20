@@ -5,7 +5,50 @@ pub const MAX_KEY: usize = 512;
 pub const MAX_VALUE: usize = 4096;
 
 use core::marker::Model;
-ghost { from native.List use take };
+ghost { from native.List use take, get_elem? };
+
+// Scrub every byte of a mutable slice before releasing or reusing its buffer.
+#[total]
+pub fn scrub_bytes(buf: &mut [u8])
+    ensures len { length buf.new ≡ length buf.old }
+    ensures zeroed { (i : ℕ) → i < length buf.new → get_elem? buf.new i ≡ Some 0 }
+{
+    let mut i = 0;
+    while i < buf.len() {
+        buf[i] = 0;
+        i += 1;
+    }
+    let _ = core::hint::black_box(&buf[..]);
+}
+
+#[total]
+pub fn scrub_vec(buf: &mut Vec<u8>)
+    ensures { buf.new ≡ [] }
+{
+    scrub_bytes(buf.as_mut_slice());
+    buf.clear();
+    *buf = Vec::new();
+}
+
+// Replace a byte vector while zeroing overwritten or discarded bytes and
+// releasing empty or oversized (> 64 and > 2 * new len) heap allocations.
+#[total]
+pub fn replace_vec(dst: &mut Vec<u8>, value: &[u8])
+    ensures { dst.new ≡ value.now }
+{
+    if value.is_empty() {
+        scrub_vec(dst);
+    } else if dst.capacity() > 64 && dst.capacity() > value.len().saturating_mul(2) {
+        scrub_bytes(dst.as_mut_slice());
+        *dst = value.to_vec();
+    } else if dst.len() == value.len() {
+        dst.copy_from_slice(value);
+    } else {
+        scrub_bytes(dst.as_mut_slice());
+        dst.clear();
+        dst.extend_from_slice(value);
+    }
+}
 
 // A short key, its length and the enum tag fit in four words. A row
 // including the value vector and deadline occupies 64 bytes on x86-64.
@@ -37,16 +80,33 @@ impl Key {
     }
 
     #[total]
+    pub fn scrub(&mut self)
+        ensures { self.new ≡ [] }
+    {
+        match self {
+            Self::Inline(data, n) => {
+                scrub_bytes(&mut data[..]);
+                *n = 0;
+                return;
+            }
+            Self::Long(old) => {
+                scrub_vec(old);
+            }
+        }
+        *self = Self::Inline([0u8; INLINE], 0);
+    }
+
+    #[total]
     pub fn replace(&mut self, bytes: &[u8])
         ensures { self.new ≡ bytes.now }
     {
         if let Self::Long(old) = self {
             if bytes.len() > INLINE {
-                old.clear();
-                old.extend_from_slice(bytes);
+                replace_vec(old, bytes);
                 return;
             }
         }
+        self.scrub();
         *self = Self::new(bytes);
     }
 
@@ -77,6 +137,19 @@ pub struct Entry {
     pub key: Key,
     pub value: Vec<u8>,
     pub deadline: u64,
+}
+
+impl Entry {
+    #[total]
+    pub fn scrub(&mut self)
+        ensures key { self.new.key ≡ [] }
+        ensures value { self.new.value ≡ [] }
+        ensures deadline { self.new.deadline ≡ 0 }
+    {
+        self.key.scrub();
+        scrub_vec(&mut self.value);
+        self.deadline = 0;
+    }
 }
 
 use crate::filter::{Bucket, KeyedBucket};
@@ -118,8 +191,6 @@ pub fn bucket(key: &[u8]) -> usize
 {
     locate(key).0
 }
-
-ghost { from native.List use get_elem? };
 
 #[total]
 fn placed(entries: &[Entry], b: usize) -> bool

@@ -43,6 +43,7 @@ from native.Bits use test_bit
 from Rattle.ratdis.specs.Append use CanAppend
 from Rattle.ratdis.specs.Mask use First
 from Rattle.ratdis.crate.given use filter-refresh-given, filter-refresh_keyed-given,
+    filter-impl-Bucket-remove-given, cache-scrub_bytes-given,
     filter-impl-KeyedBucket-evict_slot_avoiding-given, cache-impl-Cache-new_volatile-given,
     volatile-live_count-given, volatile-read_exists-given, volatile-read_mget-given,
     volatile-erase_multi-given, volatile-write_multi-given,
@@ -1119,6 +1120,28 @@ abbrev pub collections-zrange {𝓁} : collections-zrange-given {𝓁, _}
 collections-zrange = record {
   loop-i = λ now. (now.i ≤ now.hi) × (now.hi ≤ length now.entries);
   loop-i-measure = λ now. now.hi - now.i;
+}
+
+abbrev pub cache-scrub_bytes {𝓁} : cache-scrub_bytes-given {𝓁, _}
+cache-scrub_bytes = record {
+  loop-i = λ cur.
+    (cur.i ≤ length cur.buf.old)
+    × (length cur.buf.old ≡ length cur.args.buf.old)
+    × ((j : ℕ) → j < cur.i → get_elem? cur.buf.old j ≡ Some 0);
+  loop-i-measure = λ cur. length cur.buf - cur.i;
+}
+
+abbrev pub filter-impl-Bucket-remove {𝓁} : filter-impl-Bucket-remove-given {𝓁, _}
+filter-impl-Bucket-remove = record {
+  loop-j = λ cur.
+    let orig = cur.fields_of-self-initial.cells in
+    let now = cur.fields_of-self.cells in
+    (cur.i ≤ cur.j)
+    × (cur.j < length orig)
+    × (length now ≡ length orig)
+    × (take cur.j now ≡ take cur.i orig ++ take (cur.j - cur.i) (drop (cur.i + 1) orig))
+    × (drop (cur.j + 1) now ≡ drop (cur.j + 1) orig);
+  loop-j-measure = λ cur. length cur.fields_of-self.cells - cur.j;
 }
 
 abbrev pub filter-refresh_keyed {𝓁} : filter-refresh_keyed-given {𝓁, _}

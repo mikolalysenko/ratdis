@@ -142,7 +142,16 @@ impl Bucket {
         requires { i < length self.old }
         ensures { self.new ≡ take i self.old ++ drop (i + 1) self.old }
     {
-        self.cells.remove(i);
+        let mut j = i;
+        while j + 1 < self.cells.len() {
+            self.cells.as_mut_slice().swap(j, j + 1);
+            j += 1;
+        }
+        self.cells[j].scrub();
+        let _ = self.cells.pop();
+        if self.cells.is_empty() {
+            self.cells = Vec::new();
+        }
         self.tags.copy_within(i+1.., i);
     }
 }
@@ -313,14 +322,7 @@ impl KeyedBucket {
             if !hit {
                 e.key.replace(key);
             }
-            if e.value.len() == value.len() {
-                e.value.copy_from_slice(value);
-            } else if e.value.capacity() > value.len().saturating_mul(2) && e.value.capacity() > 64 {
-                e.value = value.to_vec();
-            } else {
-                e.value.clear();
-                e.value.extend_from_slice(value);
-            }
+            crate::cache::replace_vec(&mut e.value, value);
             e.deadline = deadline;
         }
         self.kinds[i] = 0;
@@ -381,6 +383,6 @@ impl KeyedBucket {
     {
         self.tags[i] = 0;
         self.kinds[i] = 0;
-        self.cells[i] = Entry { key: Key::new(b""), value: Vec::new(), deadline: 0 };
+        self.cells[i].scrub();
     }
 }
