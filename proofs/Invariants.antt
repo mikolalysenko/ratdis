@@ -46,7 +46,9 @@ from Rattle.ratdis.crate.given use filter-refresh-given, filter-refresh_keyed-gi
     filter-impl-KeyedBucket-evict_slot_avoiding-given, cache-impl-Cache-new_volatile-given,
     volatile-live_count-given, volatile-read_exists-given, volatile-read_mget-given,
     volatile-erase_multi-given, volatile-write_multi-given,
-    net-consume_volatile-given, net-serve_volatile-given
+    net-consume_volatile-given, net-serve_volatile-given,
+    coll_live-write_hgetall-given, coll_live-write_hmget-given,
+    coll_live-write_bulks-given, coll_live-write_zrange-given
 from Rattle.ratdis.specs.Filter use Tracked, TrackedFor
 from Rattle.ratdis.specs.Store use KeyedRow, KeyedSound, PlacedFor
 from Rattle.ratdis.specs use SameTarget, Tokens, Verified, Recorded, GroupPrefix, state, Queued, Checkpoint, Packed, Progress, scanned, Copied, Component, charge, Settled, Sequence, Sizes, Seen, Extended, Admitted, Exhausted, Destinations, Configured, rows, Future, Matches, Sound, Resident, Placed, Unique, Loaded, Run, start, Sent, Receipts, scanned_options, Digits, Prefix, xmodem, fnv, crc_state, absorb_blocks, sip_init, BytesEqPrefix, Tag, covers, LogSuffix, Clean, expired_count, del_multi_cost, mset_cost, replicate
@@ -585,14 +587,14 @@ client-printable = record {
 
 abbrev pub discovery-lookup {𝓁} : discovery-lookup-given {𝓁, _}
 discovery-lookup = record {
-  loop-i = λ cur. cur.i ≤ 47;
-  loop-i-measure = λ cur. 47 - cur.i;
+  loop-i = λ cur. cur.i ≤ 72;
+  loop-i-measure = λ cur. 72 - cur.i;
 }
 
 abbrev pub discovery-commands {𝓁} : discovery-commands-given {𝓁, _}
 discovery-commands = record {
-  loop-i = λ cur. cur.i ≤ 47;
-  loop-i-measure = λ cur. 47 - cur.i;
+  loop-i = λ cur. cur.i ≤ 72;
+  loop-i-measure = λ cur. 72 - cur.i;
   loop-j = λ cur. (cur.j ≤ cur.f.now.count) × (cur.f.now.count ≤ length cur.f.now.args);
   loop-j-measure = λ cur. cur.f.count - cur.j;
 }
@@ -1241,4 +1243,36 @@ net-serve_volatile generics = record {
     (now.none.old ≡ None)
     × ((k0 k1 : ℕ) × (now.cache.old.seed ≡ Some (k0, k1)) × KeyedSound k0 k1 now.cache.old.keyed)
     × Configured now.topology.now × Inventory now.peers now.free;
+}
+
+abbrev pub coll_live-write_hgetall {𝓁} : coll_live-write_hgetall-given {𝓁, _}
+coll_live-write_hgetall = record {
+  loop-idx = λ cur.
+    (cur.idx ≤ length cur.entries.now)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-idx-measure = λ cur. length cur.entries - cur.idx;
+}
+
+abbrev pub coll_live-write_hmget {𝓁} : coll_live-write_hmget-given {𝓁, _}
+coll_live-write_hmget = record {
+  loop-idx = λ cur.
+    (cur.idx ≤ length cur.vals.now)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-idx-measure = λ cur. length cur.vals - cur.idx;
+}
+
+abbrev pub coll_live-write_bulks {𝓁} : coll_live-write_bulks-given {𝓁, _}
+coll_live-write_bulks = record {
+  loop-idx = λ cur.
+    (cur.idx ≤ length cur.items.now)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-idx-measure = λ cur. length cur.items - cur.idx;
+}
+
+abbrev pub coll_live-write_zrange {𝓁} : coll_live-write_zrange-given {𝓁, _}
+coll_live-write_zrange = record {
+  loop-idx = λ cur.
+    (cur.idx ≤ length cur.entries.now)
+    × ((reply : List ℕ) × (cur.out.old ≡ cur.args.out.old ++ reply) × (0 < length reply));
+  loop-idx-measure = λ cur. length cur.entries - cur.idx;
 }

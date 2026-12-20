@@ -556,6 +556,21 @@ BUGS = [
     ("volatile-put_one",
      "bucket.install(i, key, val, u64::MAX, tag, hit);",
      "bucket.install(i, key, val, u64::MAX, tag, true);"),
+    ("coll_live-store_value",
+     "bucket.install(v, key, encoded, u64::MAX, tag, false);",
+     "bucket.install(v, key, encoded, u64::MAX, tag ^ 1, false);"),
+    ("coll_live-store_value",
+     "bucket.install(i, key, encoded, deadline, tag, hit);",
+     "bucket.install(i, key, encoded, deadline, tag, true);"),
+    ("coll_live-is_collection",
+     '|| word(name, b"ZCARD")',
+     '|| word(name, b"PING")'),
+    ("coll_live-decode_cmd",
+     "let err = if c != 2 { Some(b\"-ERR wrong number of arguments for 'zcard' command\\r\\n\".as_slice()) } else { None };",
+     "let err = if c != 2 { Some(b\"\".as_slice()) } else { None };"),
+    ("coll_live-dispatch",
+     "if key.len() > MAX_KEY {",
+     "if key.len() > MAX_KEY + 1 {"),
 ]
 
 

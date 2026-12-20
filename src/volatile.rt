@@ -5,6 +5,7 @@
 use crate::cache::{Cache, MAX_VALUE, WAYS};
 use crate::client::Session;
 use crate::cluster::Topology;
+use crate::coll_live;
 use crate::command::{self, MultiKind, Plan, word};
 use crate::discovery::Stats;
 use crate::filter::KeyedBucket;
@@ -81,6 +82,10 @@ fn access_arith(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
     }
     ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
 {
+    if hit && bucket.kind(i) != 0 {
+        out.extend_from_slice(coll_live::WRONGTYPE);
+        return;
+    }
     let base = if hit {
         match command::parse_int(bucket.rows()[i].value.as_slice()) {
             Some(pair) => pair,
@@ -139,6 +144,10 @@ fn access_append(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
     ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
 {
     if hit {
+        if bucket.kind(i) != 0 {
+            out.extend_from_slice(coll_live::WRONGTYPE);
+            return;
+        }
         let old_len = bucket.rows()[i].value.len();
         if old_len > MAX_VALUE || request.value.len() > MAX_VALUE - old_len {
             out.extend_from_slice(command::SIZE);
@@ -196,6 +205,10 @@ fn access_getex(bucket: &mut KeyedBucket, b: usize, tag: u8,
         view::absent(view::View::Value, three, out);
         return;
     }
+    if bucket.kind(i) != 0 {
+        out.extend_from_slice(coll_live::WRONGTYPE);
+        return;
+    }
     if err {
         if target == 0 { out.extend_from_slice(command::INTEGER); }
         else { out.extend_from_slice(b"-ERR invalid expire time in 'getex' command\r\n"); }
@@ -240,6 +253,10 @@ fn access_setrange(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
     }
     ensures output { (reply : List ℕ) × (out.new ≡ out.old ++ reply) × (0 < length reply) }
 {
+    if hit && bucket.kind(i) != 0 {
+        out.extend_from_slice(coll_live::WRONGTYPE);
+        return;
+    }
     if request.value.is_empty() {
         if hit {
             let old_len = bucket.rows()[i].value.len();
@@ -315,6 +332,17 @@ fn access(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
         Kind::SetRange(offset) => { access_setrange(bucket, b, tag, evict, request, offset, i, hit, now, out); return; }
         Kind::Plain => {}
     }
+    // Plain accesses, including SET GET, use the original borrowed action.
+    let set_req = request.deadline != 0;
+    let is_str_read = match request.view {
+        view::View::Value => (!set_req && !request.flags.past && !request.flags.nx) || request.flags.get,
+        view::View::Length | view::View::Range(_, _, _, _) => true,
+        _ => false,
+    };
+    if hit && is_str_read && bucket.kind(i) != 0 {
+        out.extend_from_slice(coll_live::WRONGTYPE);
+        return;
+    }
     let chosen;
     let q = if request.flags.nx || request.flags.xx || request.flags.keep {
         chosen = kv::decide(request, bucket.rows(), i, hit, now);
@@ -333,8 +361,12 @@ fn access(bucket: &mut KeyedBucket, b: usize, tag: u8, evict: bool,
     } else if !q.flags.get && kv::blocked(q.flags, hit) {
         view::absent(q.view, three, out);
     } else if hit {
-        let e = &bucket.rows()[i];
-        view::present(q.view, e.value.as_slice(), e.deadline, now, out);
+        if let view::View::Kind = q.view {
+            coll_live::write_type(bucket.kind(i), out);
+        } else {
+            let e = &bucket.rows()[i];
+            view::present(q.view, e.value.as_slice(), e.deadline, now, out);
+        }
     } else {
         view::absent(q.view, three, out);
     }
@@ -423,7 +455,7 @@ fn read_mget(cache: &mut Cache, request: &Frame<'_>, now: u64, three: bool, out:
         bucket.adjust(now);
         let mask = bucket.mask(loc.1, now);
         let (i, hit) = policy::probe(bucket.rows(), key, now, mask);
-        if hit {
+        if hit && bucket.kind(i) == 0 {
             crate::resp::bulk(out, bucket.rows()[i].value.as_slice());
         } else {
             view::absent(view::View::Value, three, out);
@@ -641,6 +673,9 @@ pub fn execute(cache: &mut Cache, topology: &Topology, journal: &Option<crate::j
                     reply.extend_from_slice(b"\r\n");
                     out.extend_from_slice(&reply);
                 }
+                return;
+            }
+            if coll_live::dispatch(cache, topology, request, now, session.three, out) {
                 return;
             }
             session.control(request, topology, journal, now, stats, out);

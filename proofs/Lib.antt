@@ -36,9 +36,11 @@ from Rattle.ratdis.crate.needs use
     volatile-access-returns-clause-placement-goal,
     volatile-access-returns-clause-preserves-goal,
     volatile-access-returns-clause-output-goal,
+    volatile-read_exists-probe-hit-requires-clause-skipped-goal,
     volatile-read_exists-loop-k-preserved-goal,
     volatile-read_mget-probe-i-requires-clause-skipped-goal,
     volatile-read_mget-loop-m-preserved-goal,
+    volatile-erase_multi-probe-i-requires-clause-skipped-goal,
     volatile-erase_multi-loop-m-preserved-goal,
     volatile-put_one-returns-then-i-eq16-clause-placement-goal,
     volatile-put_one-returns-then-i-eq16-clause-preserves-goal,
@@ -51,7 +53,36 @@ from Rattle.ratdis.crate.needs use
     volatile-write_multi-loop-s-preserved-goal,
     volatile-execute-returns-in-Multi-clause-keyed-goal,
     volatile-execute-returns-clause-keyed-goal,
-    volatile-execute-returns-clause-output-goal
+    volatile-execute-returns-clause-output-goal,
+    volatile-execute-returns-then-dispatch-clause-protocol-goal,
+    command-impl-Store-execute-returns-then-is_collection-clause-protocol-goal,
+    coll_live-write_header_byte-returns-clause-output-goal,
+    coll_live-write_score_line-returns-clause-output-goal,
+    coll_live-write_score_reply-returns-clause-output-goal,
+    coll_live-write_hgetall-loop-idx-preserved-goal,
+    coll_live-write_hmget-loop-idx-preserved-goal,
+    coll_live-write_bulks-loop-idx-preserved-goal,
+    coll_live-write_zrange-loop-idx-preserved-goal,
+    coll_live-store_value-returns-then-i-eq16-clause-placement-goal,
+    coll_live-store_value-returns-then-i-eq16-clause-preserves-goal,
+    coll_live-store_value-returns-clause-placement-goal,
+    coll_live-store_value-returns-clause-preserves-goal,
+    coll_live-apply_mut_result-returns-clause-placement-goal,
+    coll_live-apply_mut_result-returns-clause-preserves-goal,
+    coll_live-apply_rem_result-returns-clause-placement-goal,
+    coll_live-apply_rem_result-returns-clause-preserves-goal,
+    coll_live-apply_pop_result-returns-clause-placement-goal,
+    coll_live-apply_pop_result-returns-clause-preserves-goal,
+    coll_live-apply_pop_result-returns-clause-output-goal,
+    coll_live-run_hash-prove-goal,
+    coll_live-run_hash-returns-clause-placement-goal,
+    coll_live-run_list-prove-goal,
+    coll_live-run_list-returns-clause-placement-goal,
+    coll_live-run_set-prove-goal,
+    coll_live-run_set-returns-clause-placement-goal,
+    coll_live-run_zset-prove-goal,
+    coll_live-run_zset-returns-clause-placement-goal,
+    coll_live-dispatch-returns-clause-keyed-goal
 from Rattle.ratdis.specs.Key use cache-Entry, filter-KeyedBucket
 from Rattle.ratdis.specs.Store use KeyedRow, KeyedSound, PlacedFor
 from Rattle.ratdis.specs.Map use Unique, OnlyAt
@@ -5441,11 +5472,11 @@ volatile-access_retime-returns-clause-preserves known len16 uniq =
 pub volatile-access_arith-returns-clause-placement {𝓁} : volatile-access_arith-returns-clause-placement-goal {𝓁}
 volatile-access_arith-returns-clause-placement known same_b placed =
     let a = known.args in
-    let dl = known.if-hit-2.deadline in
+    let dl = known.if-hit-3.deadline in
     let dl_ok : ((dl ≤ 9223372036854775807) ⊎ (dl ≡ 18446744073709551615)) × (0 < dl) =
-        elim known.if-hit-2.branch [
+        elim known.if-hit-3.branch [
             inl hit ↦
-                let h = known.requires.selection.2 hit.if-hit-2.is in
+                let h = known.requires.selection.2 hit.if-hit-3.is in
                 let old_at : get_elem? a.bucket.old.cells a.i ≡ Some hit.element-value.value =
                     grind only (hit.rows-then-hit.ensures.value, hit.element-value.is) in
                 let old_r = placed a.i hit.element-value.value old_at in
@@ -5720,16 +5751,36 @@ volatile-access-returns-clause-output known =
           | inr rest2 ↦ elim rest2.after-if-not-get.branch [
                 inl blk ↦ (view_missing known.after-if-nx.q.now.view a.three, blk.absent.ensures.value,
                     view_missing_nonempty known.after-if-nx.q.now.view a.three)
-              | inr rest3 ↦ elim rest3.if-hit.branch [
-                    inl hit ↦ (view_found known.after-if-nx.q.now.view hit.as_slice.result.now hit.element-value.value.deadline a.now,
-                        hit.present.ensures.value,
-                        view_found_nonempty known.after-if-nx.q.now.view hit.as_slice.result.now hit.element-value.value.deadline a.now)
+              | inr rest3 ↦ elim rest3.if-hit-else-not-get.branch [
+                    inl hit ↦ elim hit.after-match-view-then-hit.branch [
+                        inl k ↦ k.write_type.ensures.output
+                      | inr pres ↦
+                            (view_found known.after-if-nx.q.now.view pres.as_slice.result.now pres.element-value.value.deadline a.now,
+                             pres.present.ensures.value,
+                             view_found_nonempty known.after-if-nx.q.now.view pres.as_slice.result.now pres.element-value.value.deadline a.now)
+                    ]
                   | inr miss ↦ (view_missing known.after-if-nx.q.now.view a.three, miss.absent-else-hit.ensures.value,
                         view_missing_nonempty known.after-if-nx.q.now.view a.three)
                 ]
             ]
         ]
     ]
+
+pub volatile-read_exists-probe-hit-requires-clause-skipped {𝓁} : volatile-read_exists-probe-hit-requires-clause-skipped-goal {𝓁}
+volatile-read_exists-probe-hit-requires-clause-skipped known j e j_lt at bit =
+    let s = known.requires.seed in
+    let k0 = s.0 in
+    let k1 = s.1 in
+    let s_cur = known.loop-k.invariant.4 k0 k1 s.2 s.3 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let b = known.locate_any-loc.result.0 in
+    let row = s_cur.1 b known.element-value.value
+        (grind only (known.element-value.is, known.deref_mut-bucket.ensures.before, loc_eq, with_elements)) in
+    let adj = known.adjust.ensures.value in
+    let sk = known.mask-mask.ensures.skipped j e j_lt (grind only (at, known.rows.ensures.value)) bit in
+    let fp_eq : known.locate_any-loc.result.1 ≡ sip_fingerprint k0 k1 known.element-request-args.value.now =
+        grind only (known.locate_any-loc.ensures.fingerprint, known.loop-k.invariant.2, s.2) in
+    (sk.0, λ same. sk.1 (grind only (same, adj, row.0, row.1, fp_eq)))
 
 pub volatile-read_exists-loop-k-preserved {𝓁} : volatile-read_exists-loop-k-preserved-goal {𝓁}
 volatile-read_exists-loop-k-preserved known =
@@ -5785,7 +5836,10 @@ volatile-read_mget-loop-m-preserved known =
     let loc_eq = known.locate_any-loc.ensures.unchanged in
     let adj = known.adjust.ensures.value in
     let end_b : known.borrow-bucket.new ≡ known.borrow-adjust.new =
-        elim known.if-hit.branch [ inl h ↦ h.end-bucket | inr m ↦ m.end-bucket ] in
+        elim known.after-if-hit.branch [
+            inl h ↦ h.end-bucket
+          | inr m ↦ elim m.not-then-hit.branch [ inl z ↦ z.end-bucket | inr z ↦ z.end-bucket ]
+        ] in
     let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
         KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
         λ k0 k1 seed_eq s0.
@@ -5805,7 +5859,7 @@ volatile-read_mget-loop-m-preserved known =
      grind only (loc_eq, cur.invariant.2),
      grind only (loc_eq, cur.invariant.3),
      keyed_pres,
-     elim known.if-hit.branch [
+     elim known.after-if-hit.branch [
          inl h ↦ (prev.0 ++ Rattle.ratdis.specs.View.bulk h.element-value-2.value.value,
              h.out-is ∙ h.bulk.ensures.exact
                  ∙ ap (λ v. cur.out ++ Rattle.ratdis.specs.View.bulk v) h.as_slice.ensures.value
@@ -5816,6 +5870,22 @@ volatile-read_mget-loop-m-preserved known =
              grind only (prev.1, m.out-is, m.absent.ensures.value, append_assoc),
              grind only (prev.2, length-append))
      ])
+
+pub volatile-erase_multi-probe-i-requires-clause-skipped {𝓁} : volatile-erase_multi-probe-i-requires-clause-skipped-goal {𝓁}
+volatile-erase_multi-probe-i-requires-clause-skipped known j e j_lt at bit =
+    let s = known.requires.seed in
+    let k0 = s.0 in
+    let k1 = s.1 in
+    let s_cur = known.loop-m.invariant.5 k0 k1 s.2 s.3 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let b = known.locate_any-loc.result.0 in
+    let row = s_cur.1 b known.element-value.value
+        (grind only (known.element-value.is, known.deref_mut-bucket.ensures.before, loc_eq, with_elements)) in
+    let adj = known.adjust.ensures.value in
+    let sk = known.mask-mask.ensures.skipped j e j_lt (grind only (at, known.rows.ensures.value)) bit in
+    let fp_eq : known.locate_any-loc.result.1 ≡ sip_fingerprint k0 k1 known.element-request-args.value.now =
+        grind only (known.locate_any-loc.ensures.fingerprint, known.loop-m.invariant.3, s.2) in
+    (sk.0, λ same. sk.1 (grind only (same, adj, row.0, row.1, fp_eq)))
 
 pub volatile-erase_multi-loop-m-preserved {𝓁} : volatile-erase_multi-loop-m-preserved-goal {𝓁}
 volatile-erase_multi-loop-m-preserved known =
@@ -6139,3 +6209,493 @@ volatile-execute-returns-clause-output _ known =
          λ h _ _ _. absurd (nc.4 h),
          λ h _. absurd (nc.5 h),
          λ h _ _ _. absurd (nc.4 h)))
+
+pub volatile-execute-returns-then-dispatch-clause-protocol {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    volatile-execute-returns-then-dispatch-clause-protocol-goal {𝓁}
+volatile-execute-returns-then-dispatch-clause-protocol _ known =
+    let nc = known.dispatch.ensures.not_ctl known.if-dispatch.is in
+    let eq = known.end-session in
+    (grind only eq,
+     λ c. absurd (grind only (eq, known.requires.open, c)),
+     λ t. elim t [
+         inl q ↦ absurd (nc.2 q.0)
+       | inr rest ↦ elim rest [ inl m ↦ absurd (nc.7 m) | inr w ↦ absurd (nc.8 w) ]
+     ],
+     λ h. absurd (nc.6 h),
+     λ _ _. grind only eq,
+     λ h _. absurd (nc.5 h))
+
+pub command-impl-Store-execute-returns-then-is_collection-clause-protocol {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ →
+    command-impl-Store-execute-returns-then-is_collection-clause-protocol-goal {𝓁}
+command-impl-Store-execute-returns-then-is_collection-clause-protocol _ known =
+    let nc0 = known.is_collection.ensures.not_ctl known.if-is_collection.is in
+    let same : Rattle.ratdis.specs.Dispatch.fold known.element-request-args.value.now ≡ Rattle.ratdis.specs.Dispatch.name known.args.request.now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    let eq = known.end-session in
+    (grind only eq,
+     λ c. absurd (grind only (eq, known.requires.open, c)),
+     λ t. elim t [
+         inl q ↦ absurd (nc0.2 (same ∙ q.0))
+       | inr rest ↦ elim rest [ inl m ↦ absurd (nc0.7 (same ∙ m)) | inr w ↦ absurd (nc0.8 (same ∙ w)) ]
+     ],
+     λ h. absurd (nc0.6 (same ∙ h)),
+     λ _ _. grind only eq,
+     λ h _. absurd (nc0.5 (same ∙ h)))
+
+pub coll_live-write_header_byte-returns-clause-output {𝓁} : coll_live-write_header_byte-returns-clause-output-goal {𝓁}
+coll_live-write_header_byte-returns-clause-output known =
+    let rep = ([ known.args.tag ] ++ of_natural known.args.n) ++ [ 13, 10 ] in
+    (rep,
+     grind only (with_exact_clones, known.push.ensures.value, known.decimal.ensures.exact,
+         known.extend_from_slice.ensures.value, append_assoc),
+     grind only length-append)
+
+pub coll_live-write_score_line-returns-clause-output {𝓁} : coll_live-write_score_line-returns-clause-output-goal {𝓁}
+coll_live-write_score_line-returns-clause-output known =
+    let rep = ([ 58 ] ++ known.as_slice.result.now) ++ [ 13, 10 ] in
+    (rep,
+     grind only (with_exact_clones, known.push.ensures.value, known.extend_from_slice.ensures.value,
+         known.extend_from_slice-2.ensures.value, append_assoc),
+     grind only length-append)
+
+pub coll_live-write_score_reply-returns-clause-output {𝓁} : coll_live-write_score_reply-returns-clause-output-goal {𝓁}
+coll_live-write_score_reply-returns-clause-output known =
+    elim known.if-three.branch [
+        inl t ↦
+            let rep = ([ 44 ] ++ t.as_slice.result.now) ++ [ 13, 10 ] in
+            (rep,
+             grind only (with_exact_clones, t.push.ensures.value, t.extend_from_slice.ensures.value,
+                 t.extend_from_slice-then-three.ensures.value, append_assoc),
+             grind only length-append)
+      | inr f ↦
+            (Rattle.ratdis.specs.View.bulk f.as_slice-else-three.result.now,
+             f.bulk.ensures.exact,
+             grind only length-append)
+    ]
+
+pub coll_live-store_value-returns-then-i-eq16-clause-placement {𝓁} : coll_live-store_value-returns-then-i-eq16-clause-placement-goal {𝓁}
+coll_live-store_value-returns-then-i-eq16-clause-placement known same_b placed =
+    let a = known.args in
+    let un = known.evict_slot-v.ensures.unchanged in
+    let vlen : length a.encoded.now ≤ 4096 = grind only (known.len.ensures.value, known.if-len-gt4096.is) in
+    let res : ResidentFor (Some (known.borrow-evict_slot.new.k0, known.borrow-evict_slot.new.k1)) a.b
+        (record { key = a.key.now; value = a.encoded.now; deadline = 18446744073709551615 }) =
+        (known.requires.key_fit, vlen, inr refl, (λ _. grind only (same_b, un)), (λ z. absurd (omega only z))) in
+    let pl = known.install.ensures.placement a.b (grind only (placed, un)) res in
+    grind only (pl, known.set_kind.ensures.meta, known.install.ensures.meta, un)
+
+pub coll_live-store_value-returns-then-i-eq16-clause-preserves {𝓁} : coll_live-store_value-returns-then-i-eq16-clause-preserves-goal {𝓁}
+coll_live-store_value-returns-then-i-eq16-clause-preserves known len16 uniq =
+    let a = known.args in
+    let un = known.evict_slot-v.ensures.unchanged in
+    let miss = known.requires.selection.3 (grind only (known.requires.selection.2, known.if-i-eq16.is)) in
+    let full = known.requires.selection.4 known.if-i-eq16.is in
+    let only_at = keyed_only_at_evict known.borrow-evict_slot.new.cells a.key.now a.now known.evict_slot-v.result
+        (grind only (len16, un)) (grind only (full, un)) (grind only (miss, un)) in
+    (grind only (known.set_kind.ensures.meta, known.install.ensures.size, known.evict_slot-v.ensures.bound, len16, un),
+     grind only (known.set_kind.ensures.meta, known.install.ensures.unique 0 (grind only (uniq, un)) only_at))
+
+pub coll_live-store_value-returns-clause-placement {𝓁} : coll_live-store_value-returns-clause-placement-goal {𝓁}
+coll_live-store_value-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let dl = known.if-hit.deadline in
+    let dl_ok : ((dl ≤ 9223372036854775807) ⊎ (dl ≡ 18446744073709551615)) × (0 < dl) =
+        elim known.if-hit.branch [
+            inl hit ↦
+                let h = known.requires.selection.2 hit.if-hit.is in
+                let old_at : get_elem? a.bucket.old.cells a.i ≡ Some hit.element-value.value =
+                    grind only (hit.rows.ensures.value, hit.element-value.is) in
+                let old_r = placed a.i hit.element-value.value old_at in
+                let live : a.now < hit.element-value.value.deadline = grind only (h.2, h.4, old_at) in
+                grind only (hit.deadline-is, hit.keep_deadline-deadline.ensures.value, old_r.2, live)
+          | inr miss ↦ grind only (miss.deadline-is)
+        ] in
+    let vlen : length a.encoded.now ≤ 4096 = grind only (known.len.ensures.value, known.if-len-gt4096.is) in
+    let res : ResidentFor (Some (a.bucket.old.k0, a.bucket.old.k1)) a.b
+        (record { key = a.key.now; value = a.encoded.now; deadline = dl }) =
+        (known.requires.key_fit, vlen, dl_ok.0, (λ _. same_b), (λ z. absurd (omega only (z, dl_ok.1)))) in
+    let pl = known.install-2.ensures.placement a.b placed res in
+    grind only (pl, known.set_kind-2.ensures.meta, known.install-2.ensures.meta)
+
+pub coll_live-store_value-returns-clause-preserves {𝓁} : coll_live-store_value-returns-clause-preserves-goal {𝓁}
+coll_live-store_value-returns-clause-preserves known len16 uniq =
+    (grind only (known.set_kind-2.ensures.meta, known.install-2.ensures.size, known.requires.selection.1, known.if-i-eq16.is, len16),
+     grind only (known.set_kind-2.ensures.meta, known.install-2.ensures.unique 0 uniq (known.requires.selection.6 len16 uniq)))
+
+pub coll_live-write_hgetall-loop-idx-preserved {𝓁} : coll_live-write_hgetall-loop-idx-preserved-goal {𝓁}
+coll_live-write_hgetall-loop-idx-preserved known =
+    let prev = known.loop-idx.invariant.1 in
+    let k = Rattle.ratdis.specs.View.bulk known.as_slice.result.now in
+    let v = Rattle.ratdis.specs.View.bulk known.as_slice-2.result.now in
+    (omega only (known.loop-idx-test.is, known.len-2.ensures.value, known.idx.is),
+     (prev.0 ++ (k ++ v),
+      known.bulk-2.ensures.exact
+          ∙ ap (λ xs. xs ++ v) known.bulk.ensures.exact
+          ∙ append_assoc known.loop-idx.out k v
+          ∙ ap (λ xs. xs ++ (k ++ v)) prev.1
+          ∙ append_assoc known.args.out.old prev.0 (k ++ v),
+      grind only (prev.2, length-append)))
+
+pub coll_live-write_hmget-loop-idx-preserved {𝓁} : coll_live-write_hmget-loop-idx-preserved-goal {𝓁}
+coll_live-write_hmget-loop-idx-preserved known =
+    let prev = known.loop-idx.invariant.1 in
+    (omega only (known.loop-idx-test.is, known.len-2.ensures.value, known.idx.is),
+     elim known.match-vals.branch [
+         inl s ↦
+             let v = Rattle.ratdis.specs.View.bulk s.as_slice.result.now in
+             (prev.0 ++ v,
+              s.out-is ∙ s.bulk.ensures.exact
+                  ∙ ap (λ xs. xs ++ v) prev.1
+                  ∙ append_assoc known.args.out.old prev.0 v,
+              grind only (prev.2, length-append))
+       | inr n ↦
+             let r = n.write_null.ensures.output in
+             (prev.0 ++ r.0,
+              n.out-is ∙ r.1
+                  ∙ ap (λ xs. xs ++ r.0) prev.1
+                  ∙ append_assoc known.args.out.old prev.0 r.0,
+              grind only (prev.2, length-append))
+     ])
+
+pub coll_live-write_bulks-loop-idx-preserved {𝓁} : coll_live-write_bulks-loop-idx-preserved-goal {𝓁}
+coll_live-write_bulks-loop-idx-preserved known =
+    let prev = known.loop-idx.invariant.1 in
+    let v = Rattle.ratdis.specs.View.bulk known.as_slice.result.now in
+    (omega only (known.loop-idx-test.is, known.len-2.ensures.value, known.idx.is),
+     (prev.0 ++ v,
+      known.bulk.ensures.exact
+          ∙ ap (λ xs. xs ++ v) prev.1
+          ∙ append_assoc known.args.out.old prev.0 v,
+      grind only (prev.2, length-append)))
+
+pub coll_live-write_zrange-loop-idx-preserved {𝓁} : coll_live-write_zrange-loop-idx-preserved-goal {𝓁}
+coll_live-write_zrange-loop-idx-preserved known =
+    let prev = known.loop-idx.invariant.1 in
+    (omega only (known.loop-idx-test.is, known.len-2.ensures.value, known.idx.is),
+     elim known.after-match-entries.branch [
+         inl s ↦
+             let m = Rattle.ratdis.specs.View.bulk s.as_slice.result.now in
+             let sc = s.write_score_reply.ensures.output in
+             elim s.if-three.branch [
+                 inl t ↦
+                     let hdr = [ 42, 50, 13, 10 ] in
+                     let t_eq : s.if-three.out ≡ known.loop-idx.out ++ hdr =
+                         grind only (with_exact_clones, t.out-is, t.extend_from_slice.ensures.value) in
+                     (prev.0 ++ (hdr ++ (m ++ sc.0)),
+                      s.out-is ∙ sc.1
+                          ∙ ap (λ xs. xs ++ sc.0) s.bulk.ensures.exact
+                          ∙ append_assoc s.if-three.out m sc.0
+                          ∙ ap (λ xs. xs ++ (m ++ sc.0)) t_eq
+                          ∙ append_assoc known.loop-idx.out hdr (m ++ sc.0)
+                          ∙ ap (λ xs. xs ++ (hdr ++ (m ++ sc.0))) prev.1
+                          ∙ append_assoc known.args.out.old prev.0 (hdr ++ (m ++ sc.0)),
+                      grind only (prev.2, length-append))
+               | inr f ↦
+                     (prev.0 ++ (m ++ sc.0),
+                      s.out-is ∙ sc.1
+                          ∙ ap (λ xs. xs ++ sc.0) s.bulk.ensures.exact
+                          ∙ append_assoc s.if-three.out m sc.0
+                          ∙ ap (λ xs. xs ++ (m ++ sc.0)) f.out-is
+                          ∙ ap (λ xs. xs ++ (m ++ sc.0)) prev.1
+                          ∙ append_assoc known.args.out.old prev.0 (m ++ sc.0),
+                      grind only (prev.2, length-append))
+             ]
+       | inr n ↦
+             let m = Rattle.ratdis.specs.View.bulk n.as_slice-else-entries.result.now in
+             (prev.0 ++ m,
+              n.out-is ∙ n.bulk-else-entries.ensures.exact
+                  ∙ ap (λ xs. xs ++ m) prev.1
+                  ∙ append_assoc known.args.out.old prev.0 m,
+              grind only (prev.2, length-append))
+     ])
+
+pub coll_live-apply_mut_result-returns-clause-placement {𝓁} : coll_live-apply_mut_result-returns-clause-placement-goal {𝓁}
+coll_live-apply_mut_result-returns-clause-placement known same_b placed =
+    elim known.match-res.branch [
+        inl e ↦ grind only (placed, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ some.store_value.ensures.placement same_b placed
+          | inr none ↦ elim none.if-hit.branch [
+                inl h ↦ h.erase.ensures.placement known.args.b placed
+              | inr m ↦ grind only (placed, m.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_mut_result-returns-clause-preserves {𝓁} : coll_live-apply_mut_result-returns-clause-preserves-goal {𝓁}
+coll_live-apply_mut_result-returns-clause-preserves known len16 uniq =
+    elim known.match-res.branch [
+        inl e ↦ grind only (len16, uniq, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ some.store_value.ensures.preserves len16 uniq
+          | inr none ↦ elim none.if-hit.branch [
+                inl h ↦ (grind only (h.erase.ensures.size, len16), h.erase.ensures.unique 0 uniq)
+              | inr m ↦ grind only (len16, uniq, m.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_rem_result-returns-clause-placement {𝓁} : coll_live-apply_rem_result-returns-clause-placement-goal {𝓁}
+coll_live-apply_rem_result-returns-clause-placement known same_b placed =
+    elim known.match-res.branch [
+        inl e ↦ grind only (placed, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ elim some.if-removed-eq0.branch [
+                inl z ↦ grind only (placed, z.end-bucket)
+              | inr nz ↦ nz.store_value.ensures.placement same_b placed
+            ]
+          | inr none ↦ elim none.if-hit.branch [
+                inl h ↦ h.erase.ensures.placement known.args.b placed
+              | inr m ↦ grind only (placed, m.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_rem_result-returns-clause-preserves {𝓁} : coll_live-apply_rem_result-returns-clause-preserves-goal {𝓁}
+coll_live-apply_rem_result-returns-clause-preserves known len16 uniq =
+    elim known.match-res.branch [
+        inl e ↦ grind only (len16, uniq, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ elim some.if-removed-eq0.branch [
+                inl z ↦ grind only (len16, uniq, z.end-bucket)
+              | inr nz ↦ nz.store_value.ensures.preserves len16 uniq
+            ]
+          | inr none ↦ elim none.if-hit.branch [
+                inl h ↦ (grind only (h.erase.ensures.size, len16), h.erase.ensures.unique 0 uniq)
+              | inr m ↦ grind only (len16, uniq, m.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_pop_result-returns-clause-placement {𝓁} : coll_live-apply_pop_result-returns-clause-placement-goal {𝓁}
+coll_live-apply_pop_result-returns-clause-placement known same_b placed =
+    elim known.match-res.branch [
+        inl e ↦ grind only (placed, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ elim some.match-res-in-Some.branch [
+                inl enc ↦ enc.store_value.ensures.placement same_b placed
+              | inr no_enc ↦ elim no_enc.if-hit.branch [
+                    inl h ↦ h.erase.ensures.placement known.args.b placed
+                  | inr m ↦ grind only (placed, m.end-bucket)
+                ]
+            ]
+          | inr none ↦ elim none.match-res-in-None.branch [
+                inl nn ↦ elim nn.if-hit-in-None.branch [
+                    inl h ↦ h.erase-then-hit.ensures.placement known.args.b placed
+                  | inr m ↦ grind only (placed, m.end-bucket)
+                ]
+              | inr bad ↦ grind only (placed, bad.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_pop_result-returns-clause-preserves {𝓁} : coll_live-apply_pop_result-returns-clause-preserves-goal {𝓁}
+coll_live-apply_pop_result-returns-clause-preserves known len16 uniq =
+    elim known.match-res.branch [
+        inl e ↦ grind only (len16, uniq, e.end-bucket)
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ elim some.match-res-in-Some.branch [
+                inl enc ↦ enc.store_value.ensures.preserves len16 uniq
+              | inr no_enc ↦ elim no_enc.if-hit.branch [
+                    inl h ↦ (grind only (h.erase.ensures.size, len16), h.erase.ensures.unique 0 uniq)
+                  | inr m ↦ grind only (len16, uniq, m.end-bucket)
+                ]
+            ]
+          | inr none ↦ elim none.match-res-in-None.branch [
+                inl nn ↦ elim nn.if-hit-in-None.branch [
+                    inl h ↦ (grind only (h.erase-then-hit.ensures.size, len16), h.erase-then-hit.ensures.unique 0 uniq)
+                  | inr m ↦ grind only (len16, uniq, m.end-bucket)
+                ]
+              | inr bad ↦ grind only (len16, uniq, bad.end-bucket)
+            ]
+        ]
+    ]
+
+pub coll_live-apply_pop_result-returns-clause-output {𝓁} : coll_live-apply_pop_result-returns-clause-output-goal {𝓁}
+coll_live-apply_pop_result-returns-clause-output known =
+    elim known.match-res.branch [
+        inl e ↦ e.write_err.ensures.output
+      | inr ok ↦ elim ok.match-res-in-Ok.branch [
+            inl some ↦ elim some.match-res-in-Some.branch [
+                inl enc ↦ elim enc.if-store_value.branch [
+                    inl t ↦ (Rattle.ratdis.specs.View.bulk t.as_slice-then-store_value.result.now,
+                        grind only (t.bulk.ensures.exact, enc.store_value.ensures.output.0 t.if-store_value.is),
+                        grind only length-append)
+                  | inr f ↦ grind only (f.end-out, enc.store_value.ensures.output.1 f.if-store_value.is)
+                ]
+              | inr no_enc ↦
+                    (Rattle.ratdis.specs.View.bulk no_enc.as_slice-in-None.result.now,
+                     no_enc.bulk-in-None.ensures.exact,
+                     grind only length-append)
+            ]
+          | inr none ↦ elim none.match-res-in-None.branch [
+                inl nn ↦ nn.write_null.ensures.output
+              | inr bad ↦ grind only (with_exact_clones, bad.extend_from_slice.ensures.value)
+            ]
+        ]
+    ]
+
+pub coll_live-run_hash-prove {𝓁} : coll_live-run_hash-prove-goal {𝓁}
+coll_live-run_hash-prove known =
+    let arg1 : known.element-request-args.value.now ≡ (get_or known.args.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    subst (λ k. known.args.tag ≡ sip_fingerprint known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k) (sym arg1)
+        (grind only (known.requires.fingerprint, known.adjust.ensures.value))
+
+pub coll_live-run_hash-returns-clause-placement {𝓁} : coll_live-run_hash-returns-clause-placement-goal {𝓁}
+coll_live-run_hash-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let p_adj : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let arg1 : known.element-request-args.value.now ≡ (get_or a.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    let same_k : sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 known.element-request-args.value.now ≡ a.b =
+        subst (λ k. sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k ≡ a.b) (sym arg1)
+            (grind only (same_b, adj)) in
+    elim known.match-op.branch [
+        inl o0 ↦ grind only (o0.apply_mut_result.ensures.placement same_k p_adj, o0.apply_mut_result.ensures.meta, adj)
+      | inr r1 ↦ elim r1 [
+            inl o1 ↦ grind only (p_adj, o1.end-bucket, adj)
+          | inr r2 ↦ elim r2 [
+                inl o2 ↦ grind only (o2.apply_rem_result.ensures.placement same_k p_adj, o2.apply_rem_result.ensures.meta, adj)
+              | inr r3 ↦ elim r3 [
+                    inl o3 ↦ grind only (p_adj, o3.end-bucket, adj)
+                  | inr r4 ↦ elim r4 [
+                        inl o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+                      | inr r5 ↦ elim r5 [
+                            inl o5 ↦ grind only (p_adj, o5.end-bucket, adj)
+                          | inr r6 ↦ elim r6 [
+                                inl o6 ↦ grind only (p_adj, o6.end-bucket, adj)
+                              | inr o7 ↦ grind only (o7.apply_hincrby_result.ensures.placement same_k p_adj, o7.apply_hincrby_result.ensures.meta, adj)
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+pub coll_live-run_list-prove {𝓁} : coll_live-run_list-prove-goal {𝓁}
+coll_live-run_list-prove known =
+    let arg1 : known.element-request-args.value.now ≡ (get_or known.args.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    subst (λ k. known.args.tag ≡ sip_fingerprint known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k) (sym arg1)
+        (grind only (known.requires.fingerprint, known.adjust.ensures.value))
+
+pub coll_live-run_list-returns-clause-placement {𝓁} : coll_live-run_list-returns-clause-placement-goal {𝓁}
+coll_live-run_list-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let p_adj : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let arg1 : known.element-request-args.value.now ≡ (get_or a.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    let same_k : sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 known.element-request-args.value.now ≡ a.b =
+        subst (λ k. sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k ≡ a.b) (sym arg1)
+            (grind only (same_b, adj)) in
+    elim known.match-op.branch [
+        inl o0 ↦ grind only (o0.apply_mut_result.ensures.placement same_k p_adj, o0.apply_mut_result.ensures.meta, adj)
+      | inr r1 ↦ elim r1 [
+            inl o2 ↦ grind only (o2.apply_pop_result.ensures.placement same_k p_adj, o2.apply_pop_result.ensures.meta, adj)
+          | inr r2 ↦ elim r2 [
+                inl o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+              | inr r3 ↦ elim r3 [
+                    inl o5 ↦ grind only (p_adj, o5.end-bucket, adj)
+                  | inr o6 ↦ grind only (p_adj, o6.end-bucket, adj)
+                ]
+            ]
+        ]
+    ]
+
+pub coll_live-run_set-prove {𝓁} : coll_live-run_set-prove-goal {𝓁}
+coll_live-run_set-prove known =
+    let arg1 : known.element-request-args.value.now ≡ (get_or known.args.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    subst (λ k. known.args.tag ≡ sip_fingerprint known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k) (sym arg1)
+        (grind only (known.requires.fingerprint, known.adjust.ensures.value))
+
+pub coll_live-run_set-returns-clause-placement {𝓁} : coll_live-run_set-returns-clause-placement-goal {𝓁}
+coll_live-run_set-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let p_adj : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let arg1 : known.element-request-args.value.now ≡ (get_or a.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    let same_k : sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 known.element-request-args.value.now ≡ a.b =
+        subst (λ k. sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k ≡ a.b) (sym arg1)
+            (grind only (same_b, adj)) in
+    elim known.match-op.branch [
+        inl o0 ↦ grind only (o0.apply_mut_result.ensures.placement same_k p_adj, o0.apply_mut_result.ensures.meta, adj)
+      | inr r1 ↦ elim r1 [
+            inl o1 ↦ grind only (o1.apply_rem_result.ensures.placement same_k p_adj, o1.apply_rem_result.ensures.meta, adj)
+          | inr r2 ↦ elim r2 [
+                inl o2 ↦ grind only (p_adj, o2.end-bucket, adj)
+              | inr r3 ↦ elim r3 [
+                    inl o3 ↦ grind only (p_adj, o3.end-bucket, adj)
+                  | inr o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+                ]
+            ]
+        ]
+    ]
+
+pub coll_live-run_zset-prove {𝓁} : coll_live-run_zset-prove-goal {𝓁}
+coll_live-run_zset-prove known =
+    let arg1 : known.element-request-args.value.now ≡ (get_or known.args.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    subst (λ k. known.args.tag ≡ sip_fingerprint known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k) (sym arg1)
+        (grind only (known.requires.fingerprint, known.adjust.ensures.value))
+
+pub coll_live-run_zset-returns-clause-placement {𝓁} : coll_live-run_zset-returns-clause-placement-goal {𝓁}
+coll_live-run_zset-returns-clause-placement known same_b placed =
+    let a = known.args in
+    let adj = known.adjust.ensures.value in
+    let p_adj : PlacedFor (Some (known.borrow-adjust.new.k0, known.borrow-adjust.new.k1)) known.borrow-adjust.new.cells a.b =
+        grind only (placed, adj) in
+    let arg1 : known.element-request-args.value.now ≡ (get_or a.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    let same_k : sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 known.element-request-args.value.now ≡ a.b =
+        subst (λ k. sip_bucket known.borrow-adjust.new.k0 known.borrow-adjust.new.k1 k ≡ a.b) (sym arg1)
+            (grind only (same_b, adj)) in
+    elim known.match-op.branch [
+        inl o0 ↦ grind only (o0.apply_mut_result.ensures.placement same_k p_adj, o0.apply_mut_result.ensures.meta, adj)
+      | inr r1 ↦ elim r1 [
+            inl o1 ↦ grind only (o1.apply_rem_result.ensures.placement same_k p_adj, o1.apply_rem_result.ensures.meta, adj)
+          | inr r2 ↦ elim r2 [
+                inl o2 ↦ grind only (p_adj, o2.end-bucket, adj)
+              | inr r3 ↦ elim r3 [
+                    inl o3 ↦ grind only (p_adj, o3.end-bucket, adj)
+                  | inr o4 ↦ grind only (p_adj, o4.end-bucket, adj)
+                ]
+            ]
+        ]
+    ]
+
+pub coll_live-dispatch-returns-clause-keyed {𝓁} : coll_live-dispatch-returns-clause-keyed-goal {𝓁}
+coll_live-dispatch-returns-clause-keyed known =
+    let a = known.args in
+    let b = known.locate_any-loc.result.0 in
+    let loc_eq = known.locate_any-loc.ensures.unchanged in
+    let arg1 : known.element-request-args.value.now ≡ (get_or a.request.now.args 1 record { now = [] }).now =
+        grind only (known.element-request-args.is, known.ranges.request-args-length) in
+    let keyed_pres : (k0 k1 : ℕ) → a.cache.old.seed ≡ Some (k0, k1) →
+        KeyedSound k0 k1 a.cache.old.keyed → KeyedSound k0 k1 known.borrow-deref_mut.new =
+        λ k0 k1 seed_eq s0.
+            let row = s0.1 b known.element-value.value
+                (grind only (known.element-value.is, known.deref_mut.ensures.before, loc_eq, with_elements)) in
+            let same_b : sip_bucket known.element-value.value.k0 known.element-value.value.k1 (get_or a.request.now.args 1 record { now = [] }).now ≡ b =
+                subst (λ k. sip_bucket known.element-value.value.k0 known.element-value.value.k1 k ≡ b) arg1
+                    (grind only (known.locate_any-loc.ensures.value, seed_eq, row.0, row.1)) in
+            let s_upd = keyed_sound_preserved_at k0 k1 b known.deref_mut.result.old
+                known.element-value.value known.borrow-run_kind.new
+                (grind only (s0, loc_eq, known.deref_mut.ensures.before, with_elements))
+                known.element-value.is
+                known.run_kind.ensures.meta.0
+                known.run_kind.ensures.meta.1
+                (known.run_kind.ensures.placement same_b)
+                known.run_kind.ensures.preserves in
+            grind only (s_upd, known.end-value, known.deref_mut.ensures.after, with_elements) in
+    (grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, loc_eq),
+     grind only (known.end-cache, keyed_pres))
